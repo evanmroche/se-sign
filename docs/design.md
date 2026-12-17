@@ -600,7 +600,8 @@ name the key, and every candidate is a GitHub signing key.
   plugged in, even when they are not in the ssh-agent.
 - A request for a YubiKey key that is not in the agent, or a YubiKey signature that fails, shows
   the card with a PIN field. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
-  `ssh-add -s <PKCS#11 library>`, as `yk-load` does) and signs; the YubiKey then wants a touch.
+  `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load))
+  and signs. The YubiKey then wants a touch.
 - The PIN goes to `ssh-add`'s askpass helper through a pipe: the desk writes it to `ssh-add`'s
   stdin, and `ssh-add` starts `se-sign-desk` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), which
   inherits that stdin and prints the line. The PIN is never in arguments, the environment, a

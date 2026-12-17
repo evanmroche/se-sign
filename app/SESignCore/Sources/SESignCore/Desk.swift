@@ -32,7 +32,8 @@ public extension DeskApprover {
     func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? { nil }
 }
 
-/// Loads the YubiKey into the macOS ssh-agent, as `yk-load` does (`ssh-add -s <PKCS#11 library>`).
+/// Loads the YubiKey into the macOS ssh-agent with the steps of yk-load
+/// (https://github.com/evanmroche/yk-load): `ssh-add -e`, then `ssh-add -s <PKCS#11 library>`.
 /// The PIN goes to ssh-add's askpass helper through a pipe, never through arguments, the
 /// environment, or a file. The helper is se-sign-desk itself, run with SESIGN_ASKPASS=1.
 public enum YubiKeyLoader {

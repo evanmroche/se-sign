@@ -21,7 +21,8 @@ and the Secure Enclave signs.
   15 seconds while you are at the Mac.
 - **Your own Mac too.** `se-sign-mac on` routes every SSH login and git signature on a Mac
   through SE Sign, so an agent there cannot use your YubiKey without a prompt. If the YubiKey
-  is not loaded, the card asks for its PIN.
+  is not loaded, the card asks for its PIN and loads it with the same steps as
+  [yk-load](https://github.com/evanmroche/yk-load).
 
 ## How it works
 

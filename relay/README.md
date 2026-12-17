@@ -101,6 +101,7 @@ There are two ways to use the relay on a Mac:
   `gpg.ssh.program` and `se-sign.prefer`. Shells and apps pick it up when they start, so open
   a new shell and restart apps that run agents. Your shell must not set `SSH_AUTH_SOCK` to a
   fixed path. To load a YubiKey into the macOS ssh-agent while the route is on, use
+  [yk-load](https://github.com/evanmroche/yk-load), which always picks the macOS agent, or
   `SSH_AUTH_SOCK=$(se-sign-mac real-sock) ssh-add -s <PKCS#11 library>`. The desk signer
   always uses the macOS ssh-agent, never the relay. This shows you each request and lets you
   refuse it. It does not stop a program that runs as you from using the macOS ssh-agent
