@@ -145,8 +145,12 @@ The desk updates from its source. There are no release downloads.
   the next try. When a step fails, the
   installed app stays as it was, and Settings shows the error. The desk keeps the replaced app
   at `.se-sign-desk-previous.app` until the new app reaches a relay.
-- Automatic rollback: when the new app starts 3 times and reaches no relay, the desk swaps the
+- Automatic rollback: the new app can crash 3 times in a row before it reaches a relay, with
+  less than 5 minutes between launches. Then the next launch rolls back. The desk swaps the
   previous app back, restores its commit in `source.json`, and restarts.
+- The desk keeps the commit that rolled back in `failed-commit`. A check skips that commit, and
+  Settings shows "Skipped <commit>: it crashed at launch". The desk deletes the file when a
+  different commit installs and reaches a relay. `./install.sh --mac` deletes it too.
 - When the commit of the installed app and the commit in `source.json` differ, Settings shows
   "Installed app and source.json disagree". The desk then checks updates against the commit of
   the installed app.
