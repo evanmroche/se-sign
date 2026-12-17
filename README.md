@@ -1,0 +1,83 @@
+# SE Sign
+
+Approve SSH logins and git signatures for AI coding agents from your iPhone, with keys that
+never leave the Secure Enclave.
+
+An agent on a server runs `ssh` or `git commit -S` as usual. SE Sign's relay answers as the
+agent's `ssh-agent`. Your phone gets a notification, checks what is about to be signed, and
+shows it: the host and user for a login (verified from the server's `session-bind` signature),
+or the commit for a git signature (verified by hashing the payload). You approve with Face ID,
+and the Secure Enclave signs.
+
+- **Keys stay in hardware.** P-256 keys in the iPhone's Secure Enclave, passcode-bound, this
+  device only, never backed up or exported. Face ID on every signature.
+- **The phone checks, the server only asks.** Text the server could fake is labeled as its
+  claim. A request whose bytes do not match what is shown is refused.
+- **Time-limited access.** For SSH, pick 15 minutes to 8 hours on the card. The phone signs an
+  OpenSSH certificate, and the server enforces the end time.
+- **More than one signer.** A Mac can pair as a second device and sign with a YubiKey (touch) or
+  its own Secure Enclave (Touch ID). A login goes to the device that holds its key. A git
+  signature goes to every device at once, and the first answer wins: the phone stays quiet for
+  15 seconds while you are at the Mac.
+- **Your own Mac too.** `se-sign-mac on` routes every SSH login and git signature on a Mac
+  through SE Sign, so an agent there cannot use your YubiKey without a prompt. If the YubiKey
+  is not loaded, the card asks for its PIN.
+
+## How it works
+
+```
+agent on a server  --ssh-agent protocol-->  se-sign relay  --push-->  iPhone
+                                                 ^                       |
+                                                 +--- HTTPS (signed) ----+
+```
+
+The relay never holds a private key. Every API call from the phone is signed by a Secure
+Enclave transport key, and every relay response is signed by the relay's Ed25519 key, which the
+phone pins at pairing. The full contract is [docs/design.md](docs/design.md).
+
+## Parts
+
+| Path | What |
+|------|------|
+| `relay/` | The relay (Go): the agent socket, the phone's API, push, `se-sign cert`, and the git wrapper `se-sign-git`. Linux and macOS. |
+| `app/` | The iOS app (Swift), its notification extensions, the shared `SESignCore` package, and `se-sign-desk` for the Mac. |
+| `contrib/` | Example host-side scripts: an unlock helper that uses certificates, and a session cap that ends sessions at the certificate's end time. |
+| `e2e/` | A Linux test: containers with OpenSSH 9.6 and 10.0 run the relay, a login, an unlock, and git signing. |
+| `docs/design.md` | The design and the wire contract. |
+
+## Requirements
+
+- An iPhone with Face ID on iOS 17 or later, and an Apple Developer account (push needs one).
+- A server reachable from the phone over HTTPS. A private network such as Tailscale plus a
+  reverse proxy works well. The relay itself speaks plain HTTP behind the proxy.
+- Go 1.23 for the relay. Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for the app.
+
+## Quick start
+
+1. **Your settings.** Copy `app/build.env.example` to `~/.config/se-sign/build.env` and set your
+   Apple team ID, bundle ID, and App Group. The build reads it. Nothing personal goes in the repo.
+2. **The app.** `app/build.sh` generates the project and builds. Install it on your iPhone, allow
+   notifications, and create the keys.
+3. **The relay.** Build it (`cd relay && go build ./cmd/...`), then on the server run
+   `relay/deploy/install.sh <name> <https URL> <proxy IP> <user>`. Put your APNs key in
+   `/etc/se-sign/apns.p8` for push.
+4. **Pair.** `sudo se-sign pair` on the server prints a link. Open it on the phone.
+5. **Use it.** Point the agent at the relay: `SSH_AUTH_SOCK=/run/se-sign/agent.sock`. For git,
+   run `se-sign-git-setup` and sign with `git commit -S`.
+
+Details: [relay/README.md](relay/README.md), [app/README.md](app/README.md).
+
+## Status
+
+SE Sign is a personal project, shared as is. It runs daily for one person, on one iPhone and one
+Mac. Expect rough edges, and read the code before you trust it with real access. Issues and pull
+requests are welcome; answers may be slow.
+
+## Security
+
+Read [SECURITY.md](SECURITY.md) for the threat model, what SE Sign does and does not protect,
+and how to report a problem.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

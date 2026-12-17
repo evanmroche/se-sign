@@ -1,0 +1,9 @@
+{
+  "name": "build-vm",
+  "url": "https://signer.example.com",
+  "listen": "0.0.0.0:7443",
+  "allow_from": [],
+  "ntfy_url": "",
+  "timeout_seconds": 30,
+  "rate": {"max": 20, "window_seconds": 600}
+}

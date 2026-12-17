@@ -1,0 +1,55 @@
+# SE Sign relay. Install at /etc/systemd/system/se-sign.service.
+[Unit]
+Description=SE Sign relay (ssh-agent signed on the iPhone)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=se-sign
+Group=se-sign
+ExecStart=/usr/local/bin/se-sign serve
+Restart=on-failure
+RestartSec=2
+
+# /run/se-sign: agent.sock (0660, group se-sign) and control.sock (0600).
+# The directory is 0750 so members of the se-sign group can reach agent.sock.
+RuntimeDirectory=se-sign
+RuntimeDirectoryMode=0750
+# /var/lib/se-sign: relay.key and pairing.json.
+StateDirectory=se-sign
+StateDirectoryMode=0700
+UMask=0077
+
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+# Do not set these. The relay reads the caller's /proc/<pid> entries, and the
+# caller runs as another user:
+#   ProtectProc=invisible or ProcSubset=pid with hidepid would hide them.
+#   PrivateUsers=yes would map the caller's uid to nobody in SO_PEERCRED.
+# Without CAP_SYS_PTRACE the relay cannot read another user's /proc/<pid>/exe
+# and cwd links. Those two caller fields then stay empty, by design. cmdline,
+# comm, and stat stay readable.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,105 @@
+# SE Sign: the iOS app
+
+The app holds the Secure Enclave keys, pairs with relays, and shows each request in the
+long-press view of its notification. The contract with the relay is `../docs/design.md`.
+
+## Layout
+
+| Path | What |
+|------|------|
+| `SESignCore/` | Swift package: wire parsing, the checks, keys, the relay client, the card. Used by all three targets. |
+| `SESignCore/Sources/SESignCore/Methods/` | One `RequestCheck` per method (`login`, `git`). See "Adding a method" in the design. |
+| `App/` | The app: waiting requests, relays, keys, trusted hosts, history. |
+| `Service/` | Notification service extension: fetches and checks the request, writes the banner. |
+| `Content/` | Notification content extension: the card, Approve with Face ID, Deny. |
+
+## Build and install (on the Mac)
+
+Each developer's settings live in one file, `~/.config/se-sign/build.env` (or the file in
+`$SESIGN_BUILD_ENV`). It holds plain `KEY=value` lines:
+
+| Key | Required | Default | What |
+|-----|----------|---------|------|
+| `SESIGN_TEAM_ID` | yes | | Your Apple Developer team ID |
+| `SESIGN_BUNDLE_ID` | yes | | The app's bundle ID. The extensions add `.service` and `.content`. The relay's APNs topic is this ID. |
+| `SESIGN_APP_GROUP` | no | `group.<SESIGN_BUNDLE_ID>` | The App Group of the app and its extensions |
+| `SESIGN_KEY_PREFIX` | no | `<SESIGN_BUNDLE_ID>` | The first part of the Secure Enclave key tags (`<prefix>.login`, `.git`, `.ssh-ca`, `.transport`). Do not change it after you make keys on a phone. |
+| `SESIGN_URL_SCHEME` | no | `sesign` | The scheme that opens pairing links. The relay writes `sesign://` links. |
+| `SESIGN_DEVICE` | no | | Your iPhone's UDID, for `install` (`xcrun devicectl list devices`) |
+
+```bash
+mkdir -p ~/.config/se-sign
+cp app/build.env.example ~/.config/se-sign/build.env   # then put in your own values
+app/build.sh            # signed build for a generic iOS device
+app/build.sh install    # signed build for SESIGN_DEVICE, then install it on the iPhone
+app/build.sh sim        # unsigned simulator build (CI; uses build.env.example with no dotfile)
+```
+
+`build.sh` needs XcodeGen (`brew install xcodegen`). It exports the values, runs
+`xcodegen generate`, and builds with `-allowProvisioningUpdates`. Extra arguments go to
+`xcodebuild`, for example `app/build.sh build -configuration Release`. The first signed build
+registers the App Group and the bundle IDs with your team. Debug builds use the development
+APNs server. Release builds (TestFlight) use production.
+
+## Tests
+
+```bash
+cd app/SESignCore
+swift test
+```
+
+The end-to-end test runs against the real relay when both binaries are built:
+
+```bash
+(cd ../../relay && go build -o /tmp/se-sign ./cmd/se-sign && go build -o /tmp/se-sign-git ./cmd/se-sign-git)
+SESIGN_RELAY_BIN=/tmp/se-sign SESIGN_GIT_BIN=/tmp/se-sign-git swift test --filter RelayIntegrationTests
+```
+
+It pairs with software keys, signs a commit with `ssh-keygen -Y sign` through `se-sign-git`,
+approves it, and verifies the result with `ssh-keygen -Y verify`.
+
+## SE Sign Desk (macOS, the YubiKey as a second signer)
+
+`se-sign-desk` makes the Mac a second signer device (design: "Several signer devices"). It
+pairs with a relay like the phone does, fetches requests for its own keys, runs the same checks
+(`SESignCore`), shows a window like the iPhone card with what is to be signed, and on **Approve** signs with the
+YubiKey through the owner's ssh-agent, or with the Mac's own Secure Enclave keys. A YubiKey
+signature needs a touch.
+
+| Key | Where it lives | Approve with | Checked like |
+|-----|----------------|--------------|--------------|
+| `yk-git` | YubiKey PIV 9c ("Digital Signature"), through the ssh-agent | a touch | `git` |
+| `yk-login` | YubiKey PIV 9a ("PIV Authentication"), through the ssh-agent | a touch | `login` |
+| `mac-git` | The Mac's Secure Enclave | Touch ID | `git` |
+| `mac-login` | The Mac's Secure Enclave | Touch ID | `login` |
+
+- `pair` registers the YubiKey keys in the agent (if it is plugged in) and the Mac's own keys
+  (made once). `--no-yubikey` and `--no-enclave` leave either out.
+- No private key can leave either device. The desk's transport key is a Secure Enclave key too.
+- A YubiKey request while the YubiKey is out is refused at once, with the reason.
+- Mac Secure Enclave keys work only while the Mac is unlocked.
+- It polls every paired relay every 2 seconds (the Mac has no push).
+- A refused request shows the reason, and the desk answers Deny. A window that times out is a
+  Deny, and so are Esc and the close button.
+
+Install, pair, and use:
+
+```bash
+app/desk/install.sh                         # build, install to ~/.local/bin, start the LaunchAgent se-sign.desk
+# on the relay host: sudo se-sign pair   (copy the link)
+~/.local/bin/se-sign-desk pair '<link>'     # registers yk-git and yk-login as device mac-desk
+~/.local/bin/se-sign-desk list
+~/.local/bin/se-sign-desk try          # opens the approval window with a sample, signs nothing
+# on the relay host, to sign a commit with the YubiKey instead of the phone:
+git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add -L | grep ' yubikey-yk-git$')"
+```
+
+The desk keeps its state (paired relays, keys, host pins, the transport key, the icon) in
+`~/.config/se-sign/desk`, mode `0700`. On its first run it moves the state of an older install
+from `~/Library/Application Support/SE Sign Desk` there, and `install.sh` replaces the older
+LaunchAgent label. `$SESIGN_DESK_HOME` sets another folder (tests use it).
+
+The YubiKey must be loaded in the agent (`ssh-add -s <PKCS#11 library>`, for example the one
+from `yubico-piv-tool`). Tests: `DeskTests` runs against a real
+`ssh-agent` with a software key, and against the real relay with `SESIGN_RELAY_BIN` and
+`SESIGN_GIT_BIN` set.

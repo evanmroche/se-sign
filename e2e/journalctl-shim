@@ -1,0 +1,5 @@
+#!/bin/sh
+# Test stand-in for journalctl on the host container. sshd writes to /var/log/sshd.log with -E.
+# Prints the message part of each line, like `journalctl -o cat`. Filters are ignored. Lines keep
+# sshd's CR LF ends, so the test also covers the cap's own CR handling.
+sed -E 's/^[A-Z][a-z]{2} +[0-9]+ [0-9:]+ [^ ]+ [^:]+: //' /var/log/sshd.log 2>/dev/null

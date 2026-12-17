@@ -1,0 +1,12 @@
+# The server (the SSH target), as far as SE Sign sees it: Debian 13 with OpenSSH 10, root login
+# by key, and the session cap from contrib/host.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server iproute2 procps curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd /root/.ssh /etc/se-sign && chmod 700 /root/.ssh
+# sshd logs to a file here (no journald in a container). A journalctl shim reads it for the cap.
+# The cap pins PATH, so the shim goes where journalctl normally is.
+RUN printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nLogLevel INFO\n' > /etc/ssh/sshd_config.d/10-test.conf
+COPY journalctl-shim /usr/bin/journalctl
+COPY se-sign-session-cap /usr/local/sbin/se-sign-session-cap
+COPY session-cap.conf /etc/se-sign/session-cap.conf
+CMD ["/usr/sbin/sshd", "-D", "-E", "/var/log/sshd.log"]

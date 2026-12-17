@@ -1,0 +1,241 @@
+import Foundation
+import LocalAuthentication
+import Security
+
+/// The phone's Secure Enclave keys (design: "Keys"). The private keys never leave it.
+/// The raw value is the last part of the keychain tag: "<SESignKeyPrefix>.<raw value>".
+public enum PhoneKey: String, CaseIterable {
+    case login = "login"
+    case git = "git"
+    case sshCA = "ssh-ca"
+    case transport = "transport"
+
+    /// The first part of every key tag. The build writes SESIGN_KEY_PREFIX (by default the bundle
+    /// ID) into each target's Info.plist as SESignKeyPrefix. Do not change it after keys exist:
+    /// the app then no longer finds them.
+    public static var keyPrefix: String {
+        (Bundle.main.object(forInfoDictionaryKey: "SESignKeyPrefix") as? String) ?? ""
+    }
+
+    /// The keychain tag for a prefix, for example "com.example.sesign.login".
+    public func tagString(prefix: String = PhoneKey.keyPrefix) -> String { "\(prefix).\(rawValue)" }
+
+    public var comment: String {
+        switch self {
+        case .login: return "iphone-se-sign-login"
+        case .git: return "iphone-se-sign-git"
+        case .sshCA: return "iphone-se-sign-ca"
+        case .transport: return "iphone-se-sign-transport"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .login: return "SSH login key"
+        case .git: return "Git signing key"
+        case .sshCA: return "SSH access key (certificates)"
+        case .transport: return "Transport key"
+        }
+    }
+
+    var tag: Data { Data(tagString().utf8) }
+
+    /// The key name the relay and the checks use ("login", "git"). Nil for the transport key.
+    public var name: String? {
+        switch self {
+        case .login: return "login"
+        case .git: return "git"
+        case .sshCA: return "ssh-ca"
+        case .transport: return nil
+        }
+    }
+
+    /// The keys that sign for a method. Each one needs a RequestCheck with the same name.
+    public static var signing: [PhoneKey] { allCases.filter { $0.name != nil } }
+
+    public init?(name: String) {
+        guard let k = PhoneKey.signing.first(where: { $0.name == name }) else { return nil }
+        self = k
+    }
+}
+
+public struct KeyError: Error, CustomStringConvertible {
+    public let description: String
+    /// True when the owner canceled Face ID.
+    public var canceled = false
+    init(_ d: String, canceled: Bool = false) {
+        description = d
+        self.canceled = canceled
+    }
+}
+
+public enum Keys {
+    /// "<TEAM>.<SESIGN_BUNDLE_ID>". The build writes it into each target's Info.plist.
+    public static var keychainGroup: String {
+        (Bundle.main.object(forInfoDictionaryKey: "SESignKeychainGroup") as? String) ?? ""
+    }
+
+    /// Makes a new key. It replaces any key with the same name.
+    public static func create(_ k: PhoneKey) throws {
+        delete(k)
+        var err: Unmanaged<CFError>?
+        // Login and git keys: Face ID on every use, and a new enrolment kills them.
+        // Transport key: no Face ID, readable after the first unlock, so the service extension
+        // can fetch requests while the phone is locked.
+        let flags: SecAccessControlCreateFlags = k == .transport ? [.privateKeyUsage] : [.privateKeyUsage, .biometryCurrentSet]
+        // Signing keys: usable only while a passcode is set, on this device only. Removing the
+        // passcode deletes them, and they are never backed up or synced. The transport key needs
+        // "after first unlock" for the service extension, and iOS has no passcode-bound form of that.
+        let access = k == .transport ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+        guard let ac = SecAccessControlCreateWithFlags(nil, access, flags, &err) else {
+            throw err!.takeRetainedValue() as Error
+        }
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecAttrAccessGroup as String: keychainGroup,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: k.tag,
+                kSecAttrAccessControl as String: ac,
+                kSecAttrAccessGroup as String: keychainGroup,
+            ] as [String: Any],
+        ]
+        guard SecKeyCreateRandomKey(attrs as CFDictionary, &err) != nil else {
+            throw err!.takeRetainedValue() as Error
+        }
+    }
+
+    public static func delete(_ k: PhoneKey) {
+        let q: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: k.tag,
+                                kSecAttrAccessGroup as String: keychainGroup]
+        SecItemDelete(q as CFDictionary)
+    }
+
+    static func load(_ k: PhoneKey) -> SecKey? {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrApplicationTag as String: k.tag,
+            kSecAttrAccessGroup as String: keychainGroup,
+            kSecReturnRef as String: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let item else { return nil }
+        return (item as! SecKey)
+    }
+
+    public static func exists(_ k: PhoneKey) -> Bool { load(k) != nil }
+
+    /// "akpu" -> "passcode set, this device only". The code is the first field of the access
+    /// control's description, for example "<SecAccessControlRef: akpu;od(...)>".
+    static func protectionText(_ ac: Any?) -> String {
+        guard let ac else { return "unknown" }
+        let d = String(describing: ac)
+        guard let r = d.range(of: "SecAccessControlRef: ") else { return "unknown" }
+        let code = String(d[r.upperBound...].prefix { $0 != ";" && $0 != ">" })
+        let names: [String: String] = [
+            "akpu": "passcode set, this device only (no backup)",
+            "aku": "when unlocked, this device only (no backup)",
+            "cku": "after first unlock, this device only (no backup)",
+            "dku": "always, this device only",
+            "ak": "when unlocked (CAN SYNC OR BACK UP)",
+            "ck": "after first unlock (CAN SYNC OR BACK UP)",
+            "dk": "always (CAN SYNC OR BACK UP)",
+        ]
+        return "\(names[code] ?? "unknown") [\(code)]"
+    }
+
+    /// What the keychain itself reports about a key, so the owner can check it on the phone.
+    /// Reading attributes needs no Face ID.
+    public static func details(_ k: PhoneKey) -> [(String, String)] {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: k.tag,
+            kSecAttrAccessGroup as String: keychainGroup,
+            kSecReturnAttributes as String: true,
+            kSecReturnRef as String: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let attrs = item as? [String: Any] else { return [("Status", "missing")] }
+        var out: [(String, String)] = []
+        let token = attrs[kSecAttrTokenID as String] as? String
+        out.append(("Stored in", token == (kSecAttrTokenIDSecureEnclave as String) ? "Secure Enclave" : "NOT the Secure Enclave (\(token ?? "none"))"))
+        if let ref = attrs[kSecValueRef as String] {
+            let key = ref as! SecKey
+            // The private key must not be exportable. For a Secure Enclave key this call fails.
+            var err: Unmanaged<CFError>?
+            let exported = SecKeyCopyExternalRepresentation(key, &err) != nil
+            out.append(("Private key export", exported ? "POSSIBLE" : "refused"))
+        }
+        if let ac = attrs[kSecAttrAccessControl as String] {
+            let d = String(describing: ac)
+            let bio = d.contains("pbioc") ? "Face ID, current enrolment only" : (d.contains("pbio") ? "Face ID" : "none")
+            out.append(("Biometry", bio))
+            out.append(("Policy", d.replacingOccurrences(of: "<SecAccessControlRef: ", with: "").replacingOccurrences(of: ">", with: "")))
+        }
+        // The protection class iOS enforces lives in the access control, set at creation. For a
+        // Secure Enclave key the plain kSecAttrAccessible attribute reads as a placeholder ("dk").
+        out.append(("Accessible", Self.protectionText(attrs[kSecAttrAccessControl as String])))
+        if let sync = attrs[kSecAttrSynchronizable as String] as? Bool { out.append(("iCloud Keychain", sync ? "SYNCED" : "not synced")) }
+        else { out.append(("iCloud Keychain", "not synced")) }
+        out.append(("Access group", (attrs[kSecAttrAccessGroup as String] as? String) ?? "?"))
+        return out
+    }
+
+    /// The X9.63 public point (65 bytes). Reading it needs no Face ID.
+    public static func publicPoint(_ k: PhoneKey) -> Data? {
+        guard let priv = load(k), let pub = SecKeyCopyPublicKey(priv) else { return nil }
+        return SecKeyCopyExternalRepresentation(pub, nil) as Data?
+    }
+
+    public static func publicKeyBlob(_ k: PhoneKey) -> Data? {
+        publicPoint(k).map { SSHSignature.p256PublicKeyBlob(x963: $0) }
+    }
+
+    /// The `authorized_keys` line, for example "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-login".
+    public static func sshLine(_ k: PhoneKey) -> String? {
+        guard let blob = publicKeyBlob(k), let key = try? SSHPublicKey(blob: blob) else { return nil }
+        return key.line(comment: k.comment)
+    }
+
+    public static func fingerprint(_ k: PhoneKey) -> String? {
+        publicKeyBlob(k).flatMap { try? SSHPublicKey(blob: $0) }?.fingerprint
+    }
+
+    /// Signs with the key. For login and git, the Secure Enclave shows Face ID itself.
+    /// Returns the DER ECDSA signature over SHA-256(data).
+    public static func signDER(_ k: PhoneKey, _ data: Data, reason: String? = nil) throws -> Data {
+        guard let key = load(k) else { throw KeyError("The \(k.label.lowercased()) is missing. Create the keys in the app.") }
+        var err: Unmanaged<CFError>?
+        guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, data as CFData, &err) as Data? else {
+            let e = err!.takeRetainedValue() as Error as NSError
+            let canceled = e.domain == LAErrorDomain && [LAError.userCancel.rawValue, LAError.appCancel.rawValue,
+                                                         LAError.systemCancel.rawValue].contains(e.code)
+            throw KeyError(canceled ? "Face ID was canceled." : e.localizedDescription, canceled: canceled)
+        }
+        return sig
+    }
+
+    /// Signs `data` for the relay's client and returns the SSH signature blob.
+    public static func sshSign(_ k: PhoneKey, _ data: Data) throws -> Data {
+        guard k != .transport else { throw KeyError("The transport key does not sign requests") }
+        return try SSHSignature.ecdsaP256Blob(der: try signDER(k, data))
+    }
+}
+
+/// Signs the phone's API calls. The app uses the Secure Enclave transport key. Tests use a software key.
+public protocol TransportSigner {
+    /// The X9.63 public point of the transport key.
+    var publicPoint: Data? { get }
+    /// A DER ECDSA P-256 SHA-256 signature.
+    func sign(_ data: Data) throws -> Data
+}
+
+public struct EnclaveTransportSigner: TransportSigner {
+    public init() {}
+    public var publicPoint: Data? { Keys.publicPoint(.transport) }
+    public func sign(_ data: Data) throws -> Data { try Keys.signDER(.transport, data) }
+}

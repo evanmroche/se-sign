@@ -1,0 +1,91 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+)
+
+// Config is /etc/se-sign/config.json. It holds no secrets.
+type Config struct {
+	Name           string      `json:"name"`
+	URL            string      `json:"url"`
+	Listen         string      `json:"listen"`
+	AllowFrom      []string    `json:"allow_from"`
+	APNs           *APNsConfig `json:"apns"`
+	NtfyURL        string      `json:"ntfy_url"`
+	TimeoutSeconds int         `json:"timeout_seconds"`
+	Rate           RateConfig  `json:"rate"`
+}
+
+// APNsConfig names the push key and the app it pushes to.
+type APNsConfig struct {
+	KeyFile string `json:"key_file"`
+	KeyID   string `json:"key_id"`
+	TeamID  string `json:"team_id"`
+	Topic   string `json:"topic"`
+}
+
+// RateConfig caps how many requests the relay creates in a window.
+type RateConfig struct {
+	Max           int `json:"max"`
+	WindowSeconds int `json:"window_seconds"`
+}
+
+// LoadConfig reads and checks a config file. Unknown fields are an error, so a
+// typo does not silently drop a setting.
+func LoadConfig(path string) (Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var c Config
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := c.Check(); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Check fills in defaults and refuses a config that cannot work.
+func (c *Config) Check() error {
+	if c.Name == "" {
+		return errors.New("name is empty")
+	}
+	if u, err := url.Parse(c.URL); err != nil || u.Scheme == "" || u.Host == "" {
+		return errors.New("url is not an absolute URL")
+	}
+	if c.Listen == "" {
+		return errors.New("listen is empty")
+	}
+	for _, a := range c.AllowFrom {
+		if net.ParseIP(a) == nil {
+			return fmt.Errorf("allow_from: %q is not an IP address", a)
+		}
+	}
+	if c.TimeoutSeconds == 0 {
+		c.TimeoutSeconds = 60
+	}
+	if c.Rate.Max == 0 {
+		c.Rate.Max = 20
+	}
+	if c.Rate.WindowSeconds == 0 {
+		c.Rate.WindowSeconds = 600
+	}
+	if c.TimeoutSeconds < 0 || c.Rate.Max < 0 || c.Rate.WindowSeconds < 0 {
+		return errors.New("timeout_seconds and rate values must be positive")
+	}
+	if c.APNs != nil && (c.APNs.KeyID == "" || c.APNs.TeamID == "" || c.APNs.Topic == "") {
+		// The topic is the app's bundle ID. There is no safe default.
+		return errors.New("apns: key_id, team_id, and topic must all be set")
+	}
+	return nil
+}

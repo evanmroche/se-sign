@@ -1,0 +1,690 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math"
+	"net"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/se-sign/relay/internal/caller"
+	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+)
+
+// ssh-agent message numbers (draft-miller-ssh-agent).
+const (
+	agentFailure          = 5
+	agentSuccess          = 6
+	agentRequestIDs       = 11
+	agentIdentitiesAnswer = 12
+	agentSignRequest      = 13
+	agentSignResponse     = 14
+	agentExtension        = 27
+	agentExtensionFailure = 28
+)
+
+// Extension names.
+const (
+	extSessionBind = "session-bind@openssh.com"
+	extPayload     = "payload@se-sign.evanmroche.com"
+	extCert        = "cert@se-sign.evanmroche.com"
+	extSignAny     = "sign-any@se-sign.evanmroche.com"
+)
+
+// Size limits.
+const (
+	maxPayload  = 1 << 20
+	maxMsg      = maxPayload + 1024
+	maxSignData = 64 << 10
+	maxBinds    = 16
+	maxSessID   = 128
+)
+
+// agentConn is the state the relay keeps per agent connection.
+type agentConn struct {
+	caller  caller.Info
+	binds   []Bind
+	pending bool
+}
+
+// ServeAgent accepts agent connections until the listener closes.
+func (s *Server) ServeAgent(l net.Listener) error {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return err
+		}
+		go s.handleAgentConn(c)
+	}
+}
+
+func (s *Server) handleAgentConn(nc net.Conn) {
+	defer nc.Close()
+	// At most agentMax connections at once. An extra one is closed at once.
+	if !s.addConn() {
+		return
+	}
+	defer s.dropConn()
+	uc, ok := nc.(*net.UnixConn)
+	if !ok {
+		return
+	}
+	// Refuse a caller whose credentials the kernel will not give.
+	info, err := caller.Get(uc)
+	if err != nil {
+		s.Log.Printf("agent: no caller credentials: %v", err)
+		return
+	}
+	// At most agentMaxUID connections at once per uid.
+	if !s.addConnUID(info.UID) {
+		s.Log.Printf("agent: too many connections for uid=%d", info.UID)
+		return
+	}
+	defer s.dropConnUID(info.UID)
+	st := &agentConn{caller: info, binds: []Bind{}}
+	for {
+		// An idle connection is closed. The deadline covers only the wait for
+		// the next message, so a request waiting for the phone is not cut.
+		if err := nc.SetReadDeadline(time.Now().Add(s.agentIdle)); err != nil {
+			return
+		}
+		msg, err := readFrame(nc)
+		if err != nil {
+			return
+		}
+		if err := writeFrame(nc, s.handleAgentMsg(st, msg)); err != nil {
+			return
+		}
+	}
+}
+
+// addConn counts a new agent connection, or refuses it over the total cap.
+func (s *Server) addConn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conns >= s.agentMax {
+		return false
+	}
+	s.conns++
+	return true
+}
+
+func (s *Server) dropConn() {
+	s.mu.Lock()
+	s.conns--
+	s.mu.Unlock()
+}
+
+// addConnUID counts a connection for uid, or refuses it over the per-uid cap.
+func (s *Server) addConnUID(uid uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connsUID[uid] >= s.agentMaxUID {
+		return false
+	}
+	s.connsUID[uid]++
+	return true
+}
+
+func (s *Server) dropConnUID(uid uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connsUID[uid]--; s.connsUID[uid] <= 0 {
+		delete(s.connsUID, uid)
+	}
+}
+
+// readFrame reads one length-prefixed agent message. A message over maxMsg
+// ends the connection.
+func readFrame(r io.Reader) ([]byte, error) {
+	var lb [4]byte
+	if _, err := io.ReadFull(r, lb[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(lb[:])
+	if n == 0 || n > maxMsg {
+		return nil, errors.New("agent: bad message length")
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func writeFrame(w io.Writer, b []byte) error {
+	out := sshwire.AppendUint32(make([]byte, 0, 4+len(b)), uint32(len(b)))
+	_, err := w.Write(append(out, b...))
+	return err
+}
+
+var failure = []byte{agentFailure}
+var success = []byte{agentSuccess}
+
+func (s *Server) handleAgentMsg(st *agentConn, msg []byte) []byte {
+	body := msg[1:]
+	switch msg[0] {
+	case agentRequestIDs:
+		if len(body) != 0 {
+			return failure
+		}
+		return s.identities()
+	case agentSignRequest:
+		r := sshwire.NewReader(body)
+		keyBlob := r.String()
+		data := r.String()
+		flags := r.Uint32()
+		if r.Done() != nil || len(data) > maxSignData {
+			return failure
+		}
+		return s.sign(st, keyBlob, data, flags)
+	case agentExtension:
+		r := sshwire.NewReader(body)
+		name := r.String()
+		if r.Err() != nil {
+			return failure
+		}
+		contents := body[4+len(name):]
+		switch string(name) {
+		case extSessionBind:
+			return s.sessionBind(st, contents)
+		case extPayload:
+			return s.storePayload(st, contents)
+		case extCert:
+			return s.certify(st, contents)
+		case extPick:
+			return s.pick(st, contents)
+		case extSignAny:
+			return s.signAny(st, contents)
+		}
+		// Unknown extensions get a plain FAILURE, as the design says.
+		return failure
+	}
+	// Add, remove, lock, and every other message are refused.
+	return failure
+}
+
+// identities lists every key of every paired device, sorted by name, or
+// none when no device is paired. Key names are unique across devices.
+func (s *Server) identities() []byte {
+	s.mu.Lock()
+	ds := s.devices
+	s.mu.Unlock()
+	var keys []pairedKey
+	for _, d := range ds {
+		keys = append(keys, d.keys...)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].name < keys[j].name })
+	out := sshwire.AppendUint32([]byte{agentIdentitiesAnswer}, uint32(len(keys)))
+	for _, k := range keys {
+		out = sshwire.AppendString(out, k.blob)
+		out = sshwire.AppendString(out, []byte(k.comment))
+	}
+	return out
+}
+
+// parseSignature parses an SSH signature blob: string format, string blob.
+// Trailing bytes are refused.
+func parseSignature(b []byte) (*ssh.Signature, error) {
+	r := sshwire.NewReader(b)
+	format := r.String()
+	blob := r.String()
+	if err := r.Done(); err != nil {
+		return nil, err
+	}
+	return &ssh.Signature{Format: string(format), Blob: append([]byte(nil), blob...)}, nil
+}
+
+// sessionBind stores a bind only when the host key's signature over the
+// session ID verifies.
+func (s *Server) sessionBind(st *agentConn, contents []byte) []byte {
+	r := sshwire.NewReader(contents)
+	hostKey := r.String()
+	sessID := r.String()
+	sigBlob := r.String()
+	fwd := r.Bool()
+	if r.Done() != nil || len(sessID) == 0 || len(sessID) > maxSessID || len(st.binds) >= maxBinds {
+		return failure
+	}
+	pub, err := ssh.ParsePublicKey(hostKey)
+	if err != nil {
+		return failure
+	}
+	sig, err := parseSignature(sigBlob)
+	if err != nil {
+		return failure
+	}
+	if err := pub.Verify(sessID, sig); err != nil {
+		return failure
+	}
+	enc := base64.StdEncoding
+	st.binds = append(st.binds, Bind{
+		HostKey:    enc.EncodeToString(hostKey),
+		SessionID:  enc.EncodeToString(sessID),
+		Signature:  enc.EncodeToString(sigBlob),
+		Forwarding: fwd,
+	})
+	return success
+}
+
+// storePayload keeps a git payload for the caller's uid, keyed by SHA-512,
+// for 120 seconds. At most maxPayloadsUID per uid. The oldest goes first.
+func (s *Server) storePayload(st *agentConn, contents []byte) []byte {
+	r := sshwire.NewReader(contents)
+	p := r.String()
+	if r.Done() != nil || len(p) > maxPayload {
+		return failure
+	}
+	now := s.Now()
+	sum := sha512.Sum512(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.payloads[st.caller.UID]
+	if m == nil {
+		m = map[[sha512.Size]byte]payloadEntry{}
+		s.payloads[st.caller.UID] = m
+	}
+	for len(m) >= maxPayloadsUID {
+		var oldest [sha512.Size]byte
+		var t time.Time
+		for h, e := range m {
+			if t.IsZero() || e.expires.Before(t) {
+				oldest, t = h, e.expires
+			}
+		}
+		delete(m, oldest)
+	}
+	m[sum] = payloadEntry{data: append([]byte(nil), p...), expires: now.Add(payloadKeep)}
+	return success
+}
+
+// sshsigHash reads the hash from an sshsig signed-data blob. It returns nil
+// unless the blob is well formed and uses sha512.
+func sshsigHash(data []byte) []byte {
+	if !bytes.HasPrefix(data, []byte("SSHSIG")) {
+		return nil
+	}
+	r := sshwire.NewReader(data[6:])
+	r.String() // namespace
+	r.String() // reserved
+	alg := r.String()
+	h := r.String()
+	if r.Done() != nil || string(alg) != "sha512" || len(h) != sha512.Size {
+		return nil
+	}
+	return h
+}
+
+// sign creates a request, waits for the phone, and returns its signature or FAILURE.
+func (s *Server) sign(st *agentConn, keyBlob, data []byte, flags uint32) []byte {
+	// Only a paired key can be asked for.
+	find := func(d *Device) *pairedKey { return d.findBlob(keyBlob) }
+	sig, ok := s.submit(st, find, data, flags, false)
+	if !ok {
+		return failure
+	}
+	return sshwire.AppendString([]byte{agentSignResponse}, sig)
+}
+
+// certify handles cert@se-sign.evanmroche.com: string key name, string public
+// key blob. The phone signs an OpenSSH user certificate for the blob with the
+// named key. The reply is SUCCESS followed by string certificate blob.
+func (s *Server) certify(st *agentConn, contents []byte) []byte {
+	r := sshwire.NewReader(contents)
+	name := r.String()
+	blob := r.String()
+	if r.Done() != nil || len(blob) > maxSignData {
+		s.refuse(st, "bad cert request")
+		return failure
+	}
+	// The key to certify must parse, and must not be a certificate itself.
+	pub, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		s.refuse(st, "bad key to certify")
+		return failure
+	}
+	if _, isCert := pub.(*ssh.Certificate); isCert {
+		s.refuse(st, "key to certify is a certificate")
+		return failure
+	}
+	find := func(d *Device) *pairedKey { return d.findName(string(name)) }
+	cert, ok := s.submit(st, find, blob, 0, true)
+	if !ok {
+		return failure
+	}
+	return sshwire.AppendString([]byte{agentSuccess}, cert)
+}
+
+// refuse writes the journal line for a request refused before it was made.
+func (s *Server) refuse(st *agentConn, why string) {
+	c := st.caller
+	s.Log.Printf("request id=- key=- user=%s uid=%d pid=%d exe=%q result=refused(%s) ms=0", c.User, c.UID, c.PID, c.Exe, why)
+}
+
+// target is one device and the key on it that a request asks for.
+type target struct {
+	d *Device
+	k *pairedKey
+}
+
+// findTargets returns the device that holds the key find picks, as a one-item list, or nil.
+func (s *Server) findTargetsLocked(find func(*Device) *pairedKey) []target {
+	// Key names and blobs are unique across devices, so at most one matches.
+	for _, d := range s.devices {
+		if k := find(d); k != nil {
+			return []target{{d, k}}
+		}
+	}
+	return nil
+}
+
+// submit asks for one signature (or certificate) from the paired key that find picks.
+func (s *Server) submit(st *agentConn, find func(*Device) *pairedKey, data []byte, flags uint32, cert bool) ([]byte, bool) {
+	s.mu.Lock()
+	ts := s.findTargetsLocked(find)
+	s.mu.Unlock()
+	if len(ts) == 0 {
+		s.mu.Lock()
+		none := len(s.devices) == 0
+		s.mu.Unlock()
+		if none {
+			s.refuse(st, "not paired")
+		} else {
+			s.refuse(st, "unknown key")
+		}
+		return nil, false
+	}
+	sig, _, _, ok := s.submitGroup(st, ts, data, flags, cert)
+	return sig, ok
+}
+
+// submitGroup creates one request per target, pushes to each device, waits until one is
+// approved or denied, or all end, and returns the approved signature (or certificate) blob
+// with the key that made it. made is false when no request was made (a refusal). ok is false
+// on any refusal, denial, expiry, or failure.
+func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint32, cert bool) (sig []byte, key *pairedKey, made, ok bool) {
+	start := s.Now()
+	c := st.caller
+
+	s.mu.Lock()
+	if len(s.devices) == 0 {
+		s.mu.Unlock()
+		s.refuse(st, "not paired")
+		return nil, nil, false, false
+	}
+	// The targets must still be paired: the list was made outside the lock.
+	for _, t := range ts {
+		if !s.hasDeviceLocked(t.d) {
+			s.mu.Unlock()
+			s.refuse(st, "unknown key")
+			return nil, nil, false, false
+		}
+	}
+	// One pending request per connection.
+	if st.pending {
+		s.mu.Unlock()
+		s.refuse(st, "connection busy")
+		return nil, nil, false, false
+	}
+	// At most 3 pending requests per uid.
+	if s.pendingForUIDLocked(c.UID) >= maxPendingPerUID {
+		s.mu.Unlock()
+		s.refuse(st, "too many pending for uid")
+		return nil, nil, false, false
+	}
+	// At most rate.max requests per window in total, and half of that per uid. A group counts once.
+	if why := s.rateAllowLocked(start, c.UID); why != "" {
+		s.mu.Unlock()
+		s.refuse(st, why)
+		return nil, nil, false, false
+	}
+	expires := start.Add(s.Timeout)
+	g := &reqGroup{done: make(chan struct{})}
+	// Any key can sign an sshsig blob, so look up a payload for every key.
+	// A certificate request never carries a payload.
+	var payload *string
+	if h := sshsigHash(data); h != nil && !cert {
+		var key [sha512.Size]byte
+		copy(key[:], h)
+		if e, ok := s.payloads[c.UID][key]; ok && start.Before(e.expires) {
+			v := base64.StdEncoding.EncodeToString(e.data)
+			payload = &v
+		}
+	}
+	for _, t := range ts {
+		var others []string
+		for _, o := range ts {
+			if o.d != t.d {
+				others = append(others, o.d.Device)
+			}
+		}
+		s.seq++
+		r := &request{
+			Request: Request{
+				ID:        newID(),
+				Relay:     s.cfg.Name,
+				RK:        s.rk,
+				State:     StatePending,
+				Created:   start.Unix(),
+				Expires:   int64(math.Ceil(float64(expires.UnixNano()) / 1e9)),
+				Key:       t.k.name,
+				Device:    t.d.Device,
+				PublicKey: base64.StdEncoding.EncodeToString(t.k.blob),
+				Data:      base64.StdEncoding.EncodeToString(data),
+				Flags:     flags,
+				Caller:    c,
+				Binds:     append([]Bind{}, st.binds...),
+				Payload:   payload,
+				Others:    others,
+			},
+			seq:   s.seq,
+			uid:   c.UID,
+			pub:   t.k.pub,
+			tk:    t.d.tkRaw,
+			data:  append([]byte(nil), data...),
+			cert:  cert,
+			done:  make(chan struct{}),
+			group: g,
+		}
+		g.members = append(g.members, r)
+		s.reqs[r.ID] = r
+	}
+	st.pending = true
+	// A device whose owner is at it right now goes first. The others get their push after
+	// escalateAfter, unless the group has ended by then. With nobody active, all go at once.
+	anyActive := false
+	for _, t := range ts {
+		if s.activeLocked(t.d, t.k.name, start) {
+			anyActive = true
+		}
+	}
+	var pushes []pushTo
+	for i, t := range ts {
+		if t.d.APNsToken == "" {
+			continue
+		}
+		var delay time.Duration
+		if anyActive && len(ts) > 1 && !s.activeLocked(t.d, t.k.name, start) {
+			delay = s.escalateAfter
+		}
+		pushes = append(pushes, pushTo{t.d.APNsEnv, t.d.APNsToken, g.members[i].ID, delay})
+	}
+	s.mu.Unlock()
+
+	pushed := &pushedSet{}
+	if s.Push != nil {
+		for _, p := range pushes {
+			n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: g.members[0].Expires}
+			go func(p pushTo) {
+				if p.delay > 0 {
+					select {
+					case <-g.done:
+						return
+					case <-time.After(p.delay):
+					}
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				// Counted as sent even on an error: APNs may still deliver it.
+				pushed.add(p)
+				if err := s.Push.Send(ctx, p.env, p.token, n); err != nil {
+					s.Log.Printf("push id=%s: %v", n.ID, err)
+				}
+			}(p)
+		}
+	}
+
+	t := time.NewTimer(s.Timeout)
+	select {
+	case <-g.done:
+	case <-t.C:
+		s.mu.Lock()
+		for _, r := range g.members {
+			s.finishLocked(r, StateExpired, "no answer in time", nil)
+		}
+		s.mu.Unlock()
+	}
+	t.Stop()
+
+	// Every banner this request put on a device goes away now that it has ended: answered here
+	// or elsewhere, denied, or expired. A device that got no banner gets no clear push.
+	if s.Push != nil {
+		for _, p := range pushed.list() {
+			go func(p pushTo) {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				n := apns.Notification{ID: p.id, RK: s.rk}
+				if err := s.Push.Clear(ctx, p.env, p.token, n); err != nil {
+					s.Log.Printf("clear push id=%s: %v", n.ID, err)
+				}
+			}(p)
+		}
+	}
+
+	s.mu.Lock()
+	w := g.winner
+	state := StateExpired
+	ids, devs := []string{}, []string{}
+	for _, r := range g.members {
+		ids = append(ids, r.ID)
+		devs = append(devs, r.Device)
+		if r.State == StateDenied {
+			state = StateDenied
+		}
+	}
+	if w != nil {
+		sig, state = w.sig, StateApproved
+		for _, t := range ts {
+			if t.d.Device == w.Device {
+				key = t.k
+			}
+		}
+	} else if g.members[0].State != StateExpired && state != StateDenied {
+		state = g.members[0].State
+	}
+	st.pending = false
+	s.mu.Unlock()
+
+	who := strings.Join(devs, ",")
+	keyName := g.members[0].Key
+	if w != nil {
+		who, keyName = w.Device, w.Key
+	}
+	s.Log.Printf("request id=%s key=%s device=%q user=%s uid=%d pid=%d exe=%q result=%s ms=%d",
+		strings.Join(ids, ","), keyName, who, c.User, c.UID, c.PID, c.Exe, state, s.Now().Sub(start).Milliseconds())
+	if w == nil {
+		return nil, nil, true, false
+	}
+	return sig, key, true, true
+}
+
+// pushTo is one alert push a request sends.
+type pushTo struct {
+	env, token string
+	id         string
+	delay      time.Duration
+}
+
+// pushedSet records the alert pushes sent, from several goroutines.
+type pushedSet struct {
+	mu sync.Mutex
+	ps []pushTo
+}
+
+func (p *pushedSet) add(x pushTo) { p.mu.Lock(); p.ps = append(p.ps, x); p.mu.Unlock() }
+func (p *pushedSet) list() []pushTo {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]pushTo(nil), p.ps...)
+}
+
+// signAny handles sign-any@se-sign.evanmroche.com: string candidate key names ("yk-git,git"),
+// string data, uint32 flags. The data must be an sshsig blob, which any key may sign. The
+// relay asks every device that holds a candidate at once, at most one key per device, and
+// skips a device whose fresh presence report says the key cannot sign now. The first
+// approval wins. The reply is SUCCESS, string key name, string public key blob, string
+// signature blob. A request that was made and then denied, expired, or failed answers
+// EXTENSION_FAILURE, so the client knows not to ask again another way. A request that could
+// not be made answers FAILURE.
+func (s *Server) signAny(st *agentConn, contents []byte) []byte {
+	r := sshwire.NewReader(contents)
+	list := r.String()
+	data := r.String()
+	flags := r.Uint32()
+	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents || len(data) > maxSignData {
+		s.refuse(st, "bad sign-any request")
+		return failure
+	}
+	if sshsigHash(data) == nil {
+		s.refuse(st, "sign-any data is not an sshsig blob")
+		return failure
+	}
+	names := strings.Split(string(list), ",")
+	if len(names) > maxPickNames {
+		s.refuse(st, "too many candidates")
+		return failure
+	}
+	now := s.Now()
+	s.mu.Lock()
+	var ts []target
+	seen := map[*Device]bool{}
+	for _, n := range names {
+		if !keyNameRE.MatchString(n) {
+			continue
+		}
+		for _, d := range s.devices {
+			k := d.findName(n)
+			if k == nil || seen[d] || !s.mayAskLocked(d, n, now) {
+				continue
+			}
+			seen[d] = true
+			ts = append(ts, target{d, k})
+		}
+	}
+	s.mu.Unlock()
+	if len(ts) == 0 {
+		s.refuse(st, "no candidate key can sign now")
+		return failure
+	}
+	sig, k, made, ok := s.submitGroup(st, ts, data, flags, false)
+	if !made {
+		return failure
+	}
+	if !ok {
+		return []byte{agentExtensionFailure}
+	}
+	out := sshwire.AppendString([]byte{agentSuccess}, []byte(k.name))
+	out = sshwire.AppendString(out, k.blob)
+	return sshwire.AppendString(out, sig)
+}

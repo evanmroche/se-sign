@@ -1,0 +1,11 @@
+# /etc/se-sign/unlock.conf, read by se-sign-unlock and se-sign-lock. KEY=value, one per line.
+# Every value here is the default. Environment variables SE_SIGN_<KEY> win over this file.
+
+# The SSH host alias of the server. The ssh config file must define it.
+HOST=server
+# The ssh config file, passed with -F, so ~/.ssh/config is never read. Keep it root-owned.
+SSH_CONFIG=/etc/ssh/ssh_config
+# The relay's agent socket.
+SOCK=/run/se-sign/agent.sock
+# The name of the paired CA key on the phone.
+CA_KEY=ssh-ca

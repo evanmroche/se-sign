@@ -1,0 +1,209 @@
+#if os(macOS)
+import AppKit
+import Foundation
+import SESignCore
+
+// se-sign-desk: the Mac as a second SE Sign signer, with the YubiKey (design: "Several signer
+// devices"). It signs only through the owner's ssh-agent, after a dialog and a touch.
+//   se-sign-desk pair '<sesign://pair link>' [--device mac-desk] [--no-enclave] [--no-yubikey]
+//       pairs the YubiKey keys in the agent (yk-git, yk-login) and the Mac's own Secure Enclave
+//       keys (mac-git, mac-login, made once, Touch ID on each use)
+//   se-sign-desk run              poll every paired relay and ask (the LaunchAgent runs this)
+//   se-sign-desk list             paired relays and keys
+//   se-sign-desk forget <relay>   forget a paired relay here (run `se-sign unpair mac-desk` there)
+//   se-sign-desk trust <SHA256:fp> <name>   name a host key for yk-login requests
+
+// ssh-add's askpass helper (YubiKeyLoader): print the PIN that the desk wrote to our stdin.
+// ssh-add starts us with SESIGN_ASKPASS=1 and its own stdin, which is the desk's pipe.
+if ProcessInfo.processInfo.environment["SESIGN_ASKPASS"] == "1" {
+    if let line = readLine(strippingNewline: true) { print(line) }
+    exit(0)
+}
+
+// One line at a time to the log, even when stdout is a file (the LaunchAgent's log).
+setvbuf(stdout, nil, _IOLBF, 0)
+let args = Array(CommandLine.arguments.dropFirst())
+let store = DeskStore()
+/// The ssh-agent that holds the YubiKey. In order: $SESIGN_DESK_AGENT, the macOS ssh-agent that
+/// launchd starts for the login session, then $SSH_AUTH_SOCK and launchctl's value. A relay
+/// socket is never used: with SSH_AUTH_SOCK pointed at a local relay (se-sign-mac on), the desk
+/// would send each request back to the relay that asked for it.
+let sock: String = {
+    let env = ProcessInfo.processInfo.environment
+    if let s = env["SESIGN_DESK_AGENT"], !s.isEmpty { return s }
+    if let s = launchdAgentSocket() { return s }
+    for s in [env["SSH_AUTH_SOCK"] ?? "", launchctlGetenv("SSH_AUTH_SOCK")] where !s.isEmpty && !isRelaySocket(s) {
+        return s
+    }
+    return ""
+}()
+
+/// The macOS ssh-agent socket: /private/var/run/com.apple.launchd.*/Listeners, owned by this user.
+func launchdAgentSocket() -> String? {
+    let dir = "/private/var/run"
+    let fm = FileManager.default
+    guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
+    for n in names.sorted() where n.hasPrefix("com.apple.launchd.") {
+        let path = "\(dir)/\(n)/Listeners"
+        var st = stat()
+        if lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK, st.st_uid == getuid() { return path }
+    }
+    return nil
+}
+
+func launchctlGetenv(_ name: String) -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = ["getenv", name]
+    let out = Pipe()
+    p.standardOutput = out
+    try? p.run()
+    p.waitUntilExit()
+    return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+}
+
+/// True for an SE Sign relay's agent socket (the default path, or any socket named agent.sock in
+/// a se-sign folder).
+func isRelaySocket(_ path: String) -> Bool {
+    let p = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    return p.hasSuffix("/agent.sock") && p.contains("se-sign")
+}
+
+func die(_ s: String) -> Never {
+    FileHandle.standardError.write(Data("se-sign-desk: \(s)\n".utf8))
+    exit(1)
+}
+
+func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
+    let l: PairingLink
+    do { l = try PairingLink(link) } catch { die("\(error)") }
+    var stored: [DeskStore.DeskKey] = []
+    // YubiKey keys from the agent, if one is plugged in and loaded.
+    if yubikey, !sock.isEmpty, let ids = try? AgentClient(socketPath: sock).identities() {
+        for (name, id) in DeskKeys.pick(from: ids).sorted(by: { $0.key < $1.key }) {
+            guard let k = try? SSHPublicKey(blob: id.blob) else { continue }
+            stored.append(.init(name: name, line: k.line(comment: "yubikey-\(name)"), source: .agent))
+            print("key \(name): \(k.fingerprint) (YubiKey, \(id.comment))")
+        }
+    }
+    if yubikey && stored.isEmpty { print("no YubiKey keys in the agent (plug it in, then add it with ssh-add -s <PKCS#11 library>)") }
+    // The Mac's own Secure Enclave keys, made once and kept.
+    if enclave {
+        for name in ["mac-git", "mac-login"] {
+            do {
+                let k = try store.keys.first(where: { $0.name == name && $0.isEnclave }) ?? store.makeEnclaveKey(name)
+                stored.append(k)
+                print("key \(name): \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?") (Mac Secure Enclave, Touch ID)")
+            } catch {
+                print("key \(name): not made (\(error))")
+            }
+        }
+    }
+    guard !stored.isEmpty else { die("no keys to pair: plug in the YubiKey, or let the Mac make its own (omit --no-enclave)") }
+    var keys: [String: String] = [:]
+    for k in stored { keys[k.name] = k.line }
+    do {
+        let t = try store.transport()
+        let res = try await RelayClient(relay: l.relay, signer: t).pair(code: l.code, device: device, apnsToken: "",
+                                                                         apnsEnv: "development", keys: keys,
+                                                                         transportKey: t.publicPoint!)
+        guard res.rk == l.relay.rk else { die("the relay answered with another identity") }
+        try store.saveRelays(store.relays.filter { $0.rk != l.relay.rk } + [l.relay])
+        try store.saveKeys(stored)
+        print("paired \(l.name) (rk \(res.rk)) as \(device), keys: \(stored.map(\.name).joined(separator: ", "))")
+    } catch {
+        die("\(error)")
+    }
+}
+
+func run() async {
+    // With no agent, the Mac's own keys still work. YubiKey requests then fail with a reason.
+    let t: TransportSigner
+    do { t = try store.transport() } catch { die("\(error)") }
+    print("YubiKey agent: \(sock.isEmpty ? "none" : sock)")
+    let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: PanelApprover(), transport: t)
+    print("se-sign-desk: watching \(store.relays.map(\.name).joined(separator: ", "))")
+    while true {
+        for line in await desk.pollOnce() { print(line) }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+    }
+}
+
+switch args.first {
+case "pair":
+    guard args.count >= 2 else { die("usage: se-sign-desk pair '<link>' [--device name]") }
+    var device = "mac-desk"
+    if let i = args.firstIndex(of: "--device"), i + 1 < args.count { device = args[i + 1] }
+    await pair(args[1], device: device, enclave: !args.contains("--no-enclave"), yubikey: !args.contains("--no-yubikey"))
+case "run":
+    // AppKit runs on the main thread for the approval window. The desk polls in the background.
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    if let icon = NSImage(contentsOf: store.dir.appendingPathComponent("SESign.icns")) { app.applicationIconImage = icon }
+    Task.detached { await run() }
+    app.run()
+case "try":
+    // Opens the real approval window with a sample request, and prints the answer. Signs nothing.
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let sample = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
+                        title: "Sample request (signs nothing)",
+                        rows: [.init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
+                               .init("folder.fill", "Repo", "/home/agent/project", .vmSays),
+                               .init("server.rack", "Relay", "build-vm")],
+                        body: [], unknownHostKey: nil, relayName: "build-vm")
+    let req = try! JSONDecoder().decode(SignRequest.self, from: Data("""
+    {"id":"sample","relay":"build-vm","rk":"","state":"pending","created":0,"expires":0,"key":"yk-git",
+     "public_key":"","data":""}
+    """.utf8))
+    Thread.detachNewThread {
+        let ok = PanelApprover().ask(sample, request: req, timeout: 60)
+        print(ok ? "answer: Approve" : "answer: Deny")
+        exit(0)
+    }
+    app.run()
+case "preview":
+    // Renders sample cards to PNG files, to see the window without a request.
+    let out = args.count > 1 ? args[1] : "."
+    let rows: [Review.Row] = [
+        .init("person.fill", "Author", "Ada Lovelace <ada@example.com>, 16 Dec 2026 17:40"),
+        .init("tree", "Tree", "4b825dc642", .mono),
+        .init("arrow.triangle.merge", "Parent", "96fd32cd82", .mono),
+        .init("folder.fill", "Repo", "/home/agent/project", .vmSays),
+        .init("terminal", "Caller", "git < bash < agent, as agent, pid 4123", .vmSays),
+        .init("server.rack", "Relay", "build-vm"),
+    ]
+    let git = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
+                     title: "Fix the pod timer drift", rows: rows, body: ["The timer now uses the monotonic clock."],
+                     unknownHostKey: nil, relayName: "build-vm")
+    var refused = git
+    refused.status = .refused("Payload does not match")
+    for (name, v, mode, hint) in [("desk-card-git.png", git, DeskCardView.Mode.ask, "Approve, then touch the YubiKey."),
+                                  ("desk-card-refused.png", refused, DeskCardView.Mode.refused("Payload does not match"), ""),
+                                  ("desk-card-pin.png", git, DeskCardView.Mode.pin("The YubiKey is not loaded. Enter its PIN to load it and approve."), "")] {
+        if let d = await DeskCardRenderer.png(v, mode: mode, hint: hint) {
+            try? d.write(to: URL(fileURLWithPath: out).appendingPathComponent(name))
+            print("wrote \(out)/\(name)")
+        }
+    }
+case "list":
+    for r in store.relays { print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)") }
+    for k in store.keys {
+        print("key   \(k.name)  \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?")  \(k.isEnclave ? "Mac Secure Enclave (Touch ID)" : "YubiKey via ssh-agent")")
+    }
+case "forget":
+    guard args.count == 2 else { die("usage: se-sign-desk forget <relay name>") }
+    do { try store.saveRelays(store.relays.filter { $0.name != args[1] }) } catch { die("\(error)") }
+    print("forgot \(args[1]). On that VM, run: sudo se-sign unpair mac-desk")
+case "trust":
+    guard args.count == 3, args[1].hasPrefix("SHA256:") else { die("usage: se-sign-desk trust SHA256:<fp> <name>") }
+    var p = store.pins
+    p[args[1]] = args[2]
+    do { try store.savePins(p) } catch { die("\(error)") }
+    print("trusted \(args[1]) as \(args[2])")
+default:
+    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | list | forget <relay> | trust SHA256:<fp> <name>")
+    exit(args.isEmpty ? 0 : 1)
+}
+#endif

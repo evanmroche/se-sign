@@ -1,0 +1,388 @@
+// Command se-sign-git is git's gpg.ssh.program. For "-Y sign" it sends the
+// payload file (the last argument) to the agent with the
+// payload@se-sign.evanmroche.com extension, so the phone can show the commit,
+// then runs ssh-keygen with the same arguments. When se-sign.prefer (or
+// $SE_SIGN_PREFER) is set, it asks the relay to sign with whichever of those
+// keys the owner approves first (sign-any@se-sign.evanmroche.com) and writes the
+// signature file itself. A relay without sign-any gets the older pick
+// (pick@se-sign.evanmroche.com) and ssh-keygen. Every other mode goes straight to
+// ssh-keygen.
+package main
+
+import (
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+)
+
+const (
+	defaultKeygen = "/usr/bin/ssh-keygen"
+	extPayload    = "payload@se-sign.evanmroche.com"
+	extPick       = "pick@se-sign.evanmroche.com"
+	extSignAny    = "sign-any@se-sign.evanmroche.com"
+	agentFailure  = 5
+	agentExtFail  = 28
+	maxPayload    = 1 << 20
+	maxReply      = 64 << 10
+	agentSuccess  = 6
+	agentExt      = 27
+)
+
+func main() {
+	args := os.Args[1:]
+	keygen := os.Getenv("SE_SIGN_SSH_KEYGEN")
+	if keygen == "" {
+		keygen = defaultKeygen
+	}
+	if isSign(args) {
+		// If the payload does not reach the relay, sign nothing.
+		if err := sendPayload(args[len(args)-1]); err != nil {
+			fmt.Fprintln(os.Stderr, "se-sign-git:", err)
+			os.Exit(1)
+		}
+		if pref := preference(); pref != "" {
+			switch err := signAny(args, pref); {
+			case err == nil:
+				os.Exit(0)
+			case errors.Is(err, errNoSignAny):
+				// An older relay: pick a key, then ssh-keygen.
+			default:
+				// The request was made and not approved. Do not ask again another way.
+				fmt.Fprintln(os.Stderr, "se-sign-git:", err)
+				os.Exit(1)
+			}
+		}
+		if tmp := pickKey(args); tmp != "" {
+			// The temp key file must go after ssh-keygen ends, so run it as a
+			// child, not with exec.
+			code := runKeygen(keygen, args)
+			os.Remove(tmp)
+			os.Exit(code)
+		}
+	}
+	err := syscall.Exec(keygen, append([]string{keygen}, args...), os.Environ())
+	fmt.Fprintln(os.Stderr, "se-sign-git: cannot run ssh-keygen:", err)
+	os.Exit(1)
+}
+
+// runKeygen runs ssh-keygen and returns its exit code.
+func runKeygen(keygen string, args []string) int {
+	cmd := exec.Command(keygen, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &ee) && ee.ExitCode() > 0:
+		return ee.ExitCode()
+	}
+	fmt.Fprintln(os.Stderr, "se-sign-git: cannot run ssh-keygen:", err)
+	return 1
+}
+
+// preference returns $SE_SIGN_PREFER, else git's se-sign.prefer, else "".
+func preference() string {
+	if v := strings.TrimSpace(os.Getenv("SE_SIGN_PREFER")); v != "" {
+		return v
+	}
+	git := "/usr/bin/git"
+	if _, err := os.Stat(git); err != nil {
+		if git, err = exec.LookPath("git"); err != nil {
+			return ""
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, git, "config", "--get", "se-sign.prefer").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// keyArg returns the index of the -f value in args, or -1.
+func keyArg(args []string) int {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-f" {
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// pickKey asks the agent for the preferred key. On success it writes the key
+// to a private temp file, puts that file in place of the -f value in args,
+// and returns its path. On any failure it changes nothing and returns "".
+func pickKey(args []string) string {
+	pref := preference()
+	if pref == "" {
+		return ""
+	}
+	i := keyArg(args)
+	if i < 0 {
+		return ""
+	}
+	name, blob, err := askPick(pref)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "se-sign-git: no pick (%v), signing with the configured key\n", err)
+		return ""
+	}
+	pub, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "se-sign-git: the picked key does not parse, signing with the configured key")
+		return ""
+	}
+	f, err := os.CreateTemp("", ".se-sign-git-key-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "se-sign-git: cannot write the picked key:", err)
+		return ""
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) + " se-sign-" + name + "\n"
+	// CreateTemp makes the file 0600.
+	if _, err := f.WriteString(line); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return ""
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return ""
+	}
+	args[i] = f.Name()
+	return f.Name()
+}
+
+// askPick sends pick@se-sign.evanmroche.com and returns the chosen name and blob.
+func askPick(pref string) (string, []byte, error) {
+	msg := []byte{agentExt}
+	msg = sshwire.AppendString(msg, []byte(extPick))
+	msg = sshwire.AppendString(msg, []byte(pref))
+	reply, err := roundTrip(msg)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(reply) == 0 || reply[0] != agentSuccess {
+		return "", nil, errors.New("the agent refused the pick")
+	}
+	r := sshwire.NewReader(reply[1:])
+	name := r.String()
+	blob := r.String()
+	if r.Done() != nil || len(name) == 0 || len(blob) == 0 {
+		return "", nil, errors.New("bad pick reply")
+	}
+	return string(name), blob, nil
+}
+
+// roundTrip sends one agent message on a new connection and returns the reply.
+func roundTrip(msg []byte) ([]byte, error) { return roundTripWait(msg, 15*time.Second) }
+
+// roundTripWait is roundTrip with its own deadline.
+func roundTripWait(msg []byte, wait time.Duration) ([]byte, error) {
+	sock := os.Getenv("SSH_AUTH_SOCK")
+	if sock == "" {
+		return nil, errors.New("SSH_AUTH_SOCK is not set")
+	}
+	c, err := net.DialTimeout("unix", sock, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(wait))
+	frame := sshwire.AppendUint32(nil, uint32(len(msg)))
+	if _, err := c.Write(append(frame, msg...)); err != nil {
+		return nil, err
+	}
+	var lb [4]byte
+	if _, err := io.ReadFull(c, lb[:]); err != nil {
+		return nil, err
+	}
+	n := sshwire.NewReader(lb[:]).Uint32()
+	if n == 0 || n > maxReply {
+		return nil, errors.New("bad agent reply length")
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(c, b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// isSign reports whether the arguments hold "-Y sign".
+func isSign(args []string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-Y" && args[i+1] == "sign" {
+			return true
+		}
+	}
+	return false
+}
+
+func sendPayload(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxPayload {
+		return errors.New("payload file is not a regular file of at most 1 MiB")
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(payload) > maxPayload {
+		return errors.New("payload file is over 1 MiB")
+	}
+	sock := os.Getenv("SSH_AUTH_SOCK")
+	if sock == "" {
+		return errors.New("SSH_AUTH_SOCK is not set")
+	}
+	c, err := net.DialTimeout("unix", sock, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+
+	msg := []byte{agentExt}
+	msg = sshwire.AppendString(msg, []byte(extPayload))
+	msg = sshwire.AppendString(msg, payload)
+	frame := sshwire.AppendUint32(nil, uint32(len(msg)))
+	if _, err := c.Write(append(frame, msg...)); err != nil {
+		return err
+	}
+	var hdr [5]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return err
+	}
+	n := sshwire.NewReader(hdr[:4]).Uint32()
+	// Only a one-byte SSH_AGENT_SUCCESS counts.
+	if n != 1 || hdr[4] != agentSuccess {
+		return errors.New("the agent refused the payload")
+	}
+	return nil
+}
+
+// errNoSignAny means the relay did not take sign-any (an older relay, or nothing it could ask).
+var errNoSignAny = errors.New("the relay cannot sign-any")
+
+// signArgs reads the namespace (-n) and the file to sign (the last argument) from
+// "ssh-keygen -Y sign" arguments.
+func signArgs(args []string) (ns, file string, err error) {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-n" {
+			ns = args[i+1]
+		}
+	}
+	if ns == "" {
+		return "", "", errors.New("no -n namespace")
+	}
+	return ns, args[len(args)-1], nil
+}
+
+// signedData is the sshsig blob a key signs: MAGIC, namespace, reserved, hash algorithm, hash
+// (PROTOCOL.sshsig). se-sign-git always uses sha512, as ssh-keygen does by default.
+func signedData(ns string, msg []byte) []byte {
+	sum := sha512.Sum512(msg)
+	b := []byte("SSHSIG")
+	b = sshwire.AppendString(b, []byte(ns))
+	b = sshwire.AppendString(b, nil)
+	b = sshwire.AppendString(b, []byte("sha512"))
+	return sshwire.AppendString(b, sum[:])
+}
+
+// armor builds the "-----BEGIN SSH SIGNATURE-----" file that ssh-keygen -Y sign writes.
+func armor(pub, ns, sig []byte) []byte {
+	b := []byte("SSHSIG")
+	b = sshwire.AppendUint32(b, 1)
+	b = sshwire.AppendString(b, pub)
+	b = sshwire.AppendString(b, ns)
+	b = sshwire.AppendString(b, nil)
+	b = sshwire.AppendString(b, []byte("sha512"))
+	b = sshwire.AppendString(b, sig)
+	enc := base64.StdEncoding.EncodeToString(b)
+	var out strings.Builder
+	out.WriteString("-----BEGIN SSH SIGNATURE-----\n")
+	for len(enc) > 70 {
+		out.WriteString(enc[:70] + "\n")
+		enc = enc[70:]
+	}
+	out.WriteString(enc + "\n-----END SSH SIGNATURE-----\n")
+	return []byte(out.String())
+}
+
+// signAny asks the relay to sign with the first of the preferred keys that the owner
+// approves, checks the signature, and writes it where ssh-keygen would: FILE.sig, or stdout
+// for "-".
+func signAny(args []string, pref string) error {
+	ns, file, err := signArgs(args)
+	if err != nil {
+		return errNoSignAny
+	}
+	var msg []byte
+	if file == "-" {
+		return errNoSignAny // git always passes a file; leave stdin to ssh-keygen
+	}
+	if msg, err = os.ReadFile(file); err != nil {
+		return err
+	}
+	data := signedData(ns, msg)
+	req := []byte{agentExt}
+	req = sshwire.AppendString(req, []byte(extSignAny))
+	req = sshwire.AppendString(req, []byte(pref))
+	req = sshwire.AppendString(req, data)
+	req = sshwire.AppendUint32(req, 0)
+	// The owner has 60 seconds to answer.
+	reply, err := roundTripWait(req, 90*time.Second)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(reply) == 1 && reply[0] == agentFailure:
+		return errNoSignAny
+	case len(reply) == 1 && reply[0] == agentExtFail:
+		return errors.New("not approved (denied, expired, or failed)")
+	case len(reply) == 0 || reply[0] != agentSuccess:
+		return errors.New("bad sign-any reply")
+	}
+	r := sshwire.NewReader(reply[1:])
+	name, blob, sig := r.String(), r.String(), r.String()
+	if r.Done() != nil || len(name) == 0 {
+		return errors.New("bad sign-any reply")
+	}
+	pub, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		return errors.New("the signing key does not parse")
+	}
+	sr := sshwire.NewReader(sig)
+	format, sb := sr.String(), sr.String()
+	if sr.Done() != nil || pub.Verify(data, &ssh.Signature{Format: string(format), Blob: sb}) != nil {
+		return errors.New("the signature does not verify")
+	}
+	out, err := os.OpenFile(file+".sig", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(armor(blob, []byte(ns), sig)); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Signed with %s through SE Sign\n", name)
+	return nil
+}

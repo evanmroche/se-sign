@@ -1,0 +1,159 @@
+#!/bin/bash
+# se-sign-session-cap: the server-side end of an SE Sign unlock window. Run it as root every
+# minute (se-sign-session-cap.timer). It ends SSH connections from the relay machine (SRC) that
+# are past their window, by killing that connection's sshd processes. Nothing on the relay
+# machine can stop it. Connections from every other source are never touched.
+#
+# Why: sshd checks a certificate only at login, so an open master connection outlives the
+# certificate. ControlPersist counts idle time only, and the relay machine's own lock timer
+# runs as the agent's user, which the agent can stop.
+#
+# Windows:
+# - A connection that logged in with a certificate from the pinned SE Sign CA ends at the
+#   certificate's own end time, which you picked on the phone. The end time comes from sshd's
+#   own "Accepted publickey" line for the connection's client port, matched whole: the key ID
+#   holds "until=<unix>", and the line must end with the pinned CA fingerprint. The end is
+#   never later than login + HARD_MAX.
+# - Optional: a connection that logged in with the per-login key (LOGIN_FP_FILE) skips the
+#   time picker on the phone, so it gets a short cap (LOGIN_MAX).
+# - Every other connection from SRC ends after MAX_AGE.
+# - No connection from SRC outlives HARD_MAX (at most 8h05m).
+#
+# Settings: /etc/se-sign/session-cap.conf (KEY=value lines). See session-cap.conf.example.
+#   se-sign-session-cap [-c FILE] [--dry-run]
+#   --dry-run reports what it would end, ends nothing, and sends nothing.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CEILING=29100   # 8h05m: the relay refuses certificates longer than 8h05m.
+
+CONF=/etc/se-sign/session-cap.conf
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    -c) CONF=${2:?-c needs a file}; shift 2 ;;
+    *) echo "usage: se-sign-session-cap [-c FILE] [--dry-run]" >&2; exit 2 ;;
+  esac
+done
+die() { echo "se-sign-session-cap: $*" >&2; exit 1; }
+[ -r "$CONF" ] || die "cannot read $CONF"
+
+# conf_get KEY prints the last KEY=value in the config. Optional quotes around the value go.
+conf_get() {
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" | tail -n 1 |
+    sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+num() { [[ "$2" =~ ^[0-9]+$ ]] || die "$1 must be a number of seconds, not '$2'"; }
+
+SRC=$(conf_get SRC)
+RELAY_NAME=$(conf_get RELAY_NAME)
+CA_FP_FILE=$(conf_get CA_FP_FILE); CA_FP_FILE=${CA_FP_FILE:-/etc/se-sign/ca.fp}
+SSH_USER=$(conf_get USER); SSH_USER=${SSH_USER:-root}
+SSH_PORT=$(conf_get PORT); SSH_PORT=${SSH_PORT:-22}
+MAX_AGE=$(conf_get MAX_AGE); MAX_AGE=${MAX_AGE:-14700}       # 4h05m
+HARD_MAX=$(conf_get HARD_MAX); HARD_MAX=${HARD_MAX:-$CEILING}
+SSHD_UNIT=$(conf_get SSHD_UNIT); SSHD_UNIT=${SSHD_UNIT:-ssh.service}
+LOGIN_FP_FILE=$(conf_get LOGIN_FP_FILE)
+LOGIN_MAX=$(conf_get LOGIN_MAX); LOGIN_MAX=${LOGIN_MAX:-900}  # 15 min
+NTFY_URL=$(conf_get NTFY_URL)
+
+[[ "$SRC" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "SRC must be the relay machine's IPv4 address, not '$SRC'"
+[ -z "$RELAY_NAME" ] || [[ "$RELAY_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad RELAY_NAME '$RELAY_NAME'"
+[[ "$SSH_USER" =~ ^[a-z_][a-z0-9_.-]*$ ]] || die "bad USER '$SSH_USER'"
+[[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "bad PORT '$SSH_PORT'"
+[[ "$SSHD_UNIT" =~ ^[A-Za-z0-9@._-]+$ ]] || die "bad SSHD_UNIT '$SSHD_UNIT'"
+num MAX_AGE "$MAX_AGE"; num HARD_MAX "$HARD_MAX"; num LOGIN_MAX "$LOGIN_MAX"
+[ "$HARD_MAX" -le "$CEILING" ] || HARD_MAX=$CEILING
+[ "$MAX_AGE" -le "$HARD_MAX" ] || MAX_AGE=$HARD_MAX
+
+# The SE Sign CA key's fingerprint (SHA256:...), one line. No file or no RELAY_NAME: no
+# certificate windows, and certificate logins keep MAX_AGE.
+CA_FP=""
+[ -n "$RELAY_NAME" ] && [ -r "$CA_FP_FILE" ] && CA_FP=$(head -n 1 "$CA_FP_FILE" | tr -d ' \r\n')
+LOGIN_FP=""
+[ -n "$LOGIN_FP_FILE" ] && [ -r "$LOGIN_FP_FILE" ] && LOGIN_FP=$(head -n 1 "$LOGIN_FP_FILE" | tr -d ' \r\n')
+
+dur() { printf '%dh%02dm' $(($1 / 3600)) $((($1 % 3600) / 60)); }
+
+notify() {
+  [ "$DRY_RUN" = 1 ] && return 0
+  [ -n "$NTFY_URL" ] || return 0
+  curl -sf -m 10 -H "Title: $1" -H "Tags: lock" -d "$2" "$NTFY_URL" >/dev/null || true
+}
+
+# Regex-safe forms of the values that go into the log patterns.
+src_re=${SRC//./\\.}
+name_re=${RELAY_NAME//./\\.}
+
+found=0
+# One line per established connection to the local SSH port from $SRC.
+while read -r line; do
+  [ -n "$line" ] || continue
+  peer=$(awk '{print $4}' <<<"$line")
+  [ "${peer%:*}" = "$SRC" ] || continue          # exact source match, never a prefix
+  pids=$(grep -oE 'pid=[0-9]+' <<<"$line" | cut -d= -f2 | sort -un)
+  [ -n "$pids" ] || continue
+  # Session age = age of the oldest sshd process on this socket (the [priv] monitor).
+  age=0; sshd_pids=""
+  for p in $pids; do
+    comm=$(cat "/proc/$p/comm" 2>/dev/null) || continue
+    case "$comm" in sshd|sshd-session) ;; *) continue ;; esac
+    sshd_pids="$sshd_pids $p"
+    a=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+    [ -n "$a" ] && [ "$a" -gt "$age" ] && age=$a
+  done
+  [ -n "$sshd_pids" ] || continue
+  found=$((found + 1))
+  # Is this an SE Sign certificate login, or a per-login key login? Read only sshd's own
+  # "Accepted" line for this client port, logged within 2 minutes of the connection's start,
+  # and match the whole line. A client can put its own text into sshd's log (a certificate key
+  # ID on a failed attempt), so the match is anchored, takes the first matching line after the
+  # start, and caps the end at login + HARD_MAX.
+  until=""
+  login_key=0
+  if [ -n "$CA_FP" ] || [ -n "$LOGIN_FP" ]; then
+    port=${peer##*:}
+    start=$(( $(date +%s) - age ))
+    lre="^Accepted publickey for ${SSH_USER} from ${src_re} port ${port} ssh2: ECDSA (SHA256:[A-Za-z0-9+/]+)$"
+    re="^Accepted publickey for ${SSH_USER} from ${src_re} port ${port} ssh2: (ED25519|ECDSA)-CERT SHA256:[A-Za-z0-9+/]+ ID se-sign ${name_re} req=[A-Za-z0-9_-]+ until=([0-9]+) \\(serial [0-9]+\\) CA ECDSA (SHA256:[A-Za-z0-9+/]+)$"
+    while IFS= read -r l; do
+      l=${l%$'\r'}   # sshd's own log file ends lines with CR LF
+      if [ -n "$CA_FP" ] && [[ "$l" =~ $re ]] && [ "${BASH_REMATCH[3]}" = "$CA_FP" ]; then
+        until=${BASH_REMATCH[2]}
+        [ "$until" -gt $((start + HARD_MAX)) ] && until=$((start + HARD_MAX))
+        break
+      fi
+      if [ -n "$LOGIN_FP" ] && [[ "$l" =~ $lre ]] && [ "${BASH_REMATCH[1]}" = "$LOGIN_FP" ]; then
+        login_key=1
+        break
+      fi
+    done < <(journalctl _UID=0 _SYSTEMD_UNIT="$SSHD_UNIT" --since "@$((start - 5))" --until "@$((start + 120))" -o cat 2>/dev/null)
+  fi
+  now=$(date +%s)
+  reason=""
+  if [ "$age" -gt "$HARD_MAX" ]; then
+    reason="ceiling $(dur "$HARD_MAX")"
+  elif [ -n "$until" ]; then
+    [ "$now" -ge "$until" ] && reason="certificate window ended $(date -d "@$until" +%H:%M)"
+  elif [ "$login_key" = 1 ]; then
+    [ "$age" -gt "$LOGIN_MAX" ] && reason="per-login key cap $(dur "$LOGIN_MAX")"
+  elif [ "$age" -gt "$MAX_AGE" ]; then
+    reason="cap $(dur "$MAX_AGE")"
+  fi
+  if [ -z "$reason" ]; then
+    echo "keep: $peer age $(dur "$age") pids${sshd_pids}${until:+ until $(date -d "@$until" +%H:%M)}"
+    continue
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "DRY RUN would end: $peer age $(dur "$age") pids${sshd_pids} ($reason)"
+    continue
+  fi
+  echo "ending: $peer age $(dur "$age") pids${sshd_pids} ($reason)"
+  # shellcheck disable=SC2086
+  kill -TERM $sshd_pids 2>/dev/null
+  sleep 3
+  for p in $sshd_pids; do kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null; done
+  notify "$(hostname): SE Sign session ended by the host cap" \
+    "Ended SSH from $peer after $(dur "$age") ($reason). The relay machine did not close it first."
+done < <(ss -tnpH state established "( sport = :$SSH_PORT and dst $SRC )")
+echo "checked $found connection(s) from $SRC"

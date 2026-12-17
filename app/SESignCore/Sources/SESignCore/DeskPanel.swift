@@ -1,0 +1,337 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+/// The desk's approval window: the same card as the iPhone's notification, drawn in SwiftUI in a
+/// floating panel. Deny is the safe default: Esc, the close button, and a timeout all deny.
+public struct DeskCardView: View {
+    public enum Mode { case ask, refused(String), pin(String) }
+
+    @State private var review: Review
+    let mode: Mode
+    let hint: String
+    let onAnswer: (Bool) -> Void
+    /// Pins the unknown host key under a name and returns the review checked again, or nil.
+    let onTrust: ((String) -> Review?)?
+    @State private var hostName: String
+    /// Called after the card's size may have changed (a trust adds or removes rows).
+    var onResize: (() -> Void)?
+    /// For .pin: called with the PIN on "Unlock and approve".
+    var onPIN: ((String) -> Void)?
+    @State private var pin = ""
+    @FocusState private var pinFocused: Bool
+
+    public init(review: Review, mode: Mode, hint: String, onAnswer: @escaping (Bool) -> Void,
+                onTrust: ((String) -> Review?)? = nil, onResize: (() -> Void)? = nil,
+                onPIN: ((String) -> Void)? = nil) {
+        _review = State(initialValue: review)
+        _hostName = State(initialValue: review.suggestedHostName ?? "")
+        self.mode = mode
+        self.hint = hint
+        self.onAnswer = onAnswer
+        self.onTrust = onTrust
+        self.onResize = onResize
+        self.onPIN = onPIN
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            rows
+            if case .ask = mode, review.unknownHostKey != nil, onTrust != nil { trustRow }
+            if !review.body.isEmpty {
+                Text(review.body.prefix(12).joined(separator: "\n"))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            footer
+        }
+        .padding(18)
+        .frame(width: 460)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.08)))
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            DeskTile(size: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(review.kindLabel).font(.caption.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
+                Text(review.title).font(.title3.weight(.semibold)).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            Text(review.relayName).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(review.rows.enumerated()), id: \.offset) { i, row in
+                if i > 0 { Divider().padding(.leading, 44) }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: row.icon).foregroundStyle(iconColor(row.style)).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(row.label).foregroundStyle(.secondary)
+                        if row.style == .vmSays {
+                            Text("VM says").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                        }
+                    }
+                    .frame(width: 76, alignment: .leading)
+                    Text(row.value)
+                        .font(row.style == .mono || row.label == "Host key" ? .system(.callout, design: .monospaced) : .callout)
+                        .fontWeight(.medium)
+                        .foregroundStyle(valueColor(row.style))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+            }
+        }
+        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// Names an unknown host, so later logins to it show its name in green.
+    private var trustRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.shield").foregroundStyle(.secondary).frame(width: 22)
+            TextField("Host name", text: $hostName)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(trust)
+            Button(action: trust) {
+                Text(hostName.isEmpty ? "Trust host" : "Trust as \u{201C}\(hostName)\u{201D}").lineLimit(1)
+            }
+            .disabled(hostName.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func submitPIN() {
+        guard !pin.isEmpty else { return }
+        let p = pin
+        pin = ""
+        onPIN?(p)
+    }
+
+    private func trust() {
+        let name = hostName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name.count <= 64, let again = onTrust?(name) else { return }
+        review = again
+        DispatchQueue.main.async { onResize?() }
+    }
+
+    @ViewBuilder private var footer: some View {
+        switch mode {
+        case .refused(let why):
+            HStack(spacing: 10) {
+                Image(systemName: "xmark.octagon.fill").font(.title3)
+                Text("Refused: \(why)").font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { onAnswer(false) } label: { Text("OK").foregroundStyle(.primary) }
+                    .buttonStyle(CardButton(fill: Color(nsColor: .tertiaryLabelColor).opacity(0.35)))
+                    .frame(width: 90)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .foregroundStyle(.red)
+        case .pin(let note):
+            VStack(alignment: .leading, spacing: 8) {
+                if !note.isEmpty {
+                    Label(note, systemImage: "lock.fill")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(note.hasPrefix("That did not work") ? .red : .orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "key.fill").foregroundStyle(.secondary).frame(width: 22)
+                    // A secure field: the PIN is never shown, and it goes to ssh-add through a pipe.
+                    SecureField("YubiKey PIN", text: $pin)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($pinFocused)
+                        .onSubmit(submitPIN)
+                }
+                HStack(spacing: 10) {
+                    Button { onAnswer(false) } label: {
+                        Text("Deny").foregroundStyle(.red)
+                    }
+                    .buttonStyle(CardButton(fill: Color(nsColor: .tertiaryLabelColor).opacity(0.35)))
+                    .keyboardShortcut(.cancelAction)
+                    Button(action: submitPIN) {
+                        Label("Unlock and approve", systemImage: "key.fill").foregroundStyle(.white)
+                    }
+                    .buttonStyle(CardButton(fill: .green))
+                    .disabled(pin.isEmpty)
+                }
+                Text("Then touch the YubiKey. Return approves, Esc denies.").font(.caption).foregroundStyle(.secondary)
+            }
+            .onAppear { DispatchQueue.main.async { pinFocused = true } }
+        case .ask:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Button { onAnswer(false) } label: {
+                        Text("Deny").foregroundStyle(.red)
+                    }
+                    .buttonStyle(CardButton(fill: Color(nsColor: .tertiaryLabelColor).opacity(0.35)))
+                    .keyboardShortcut(.cancelAction)
+                    Button { onAnswer(true) } label: {
+                        Label("Approve", systemImage: hint.contains("Touch ID") ? "touchid" : "key.fill").foregroundStyle(.white)
+                    }
+                    .buttonStyle(CardButton(fill: .green))
+                    // Return approves and Esc denies. Safe: the key still needs a YubiKey touch or
+                    // Touch ID after Approve.
+                    .keyboardShortcut(.defaultAction)
+                }
+                Text(hint + " Return approves, Esc denies.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func iconColor(_ s: Review.Row.Style) -> Color { s == .danger ? .red : (s == .warning ? .orange : .secondary) }
+    private func valueColor(_ s: Review.Row.Style) -> Color {
+        switch s {
+        case .danger: return .red
+        case .warning: return .orange
+        case .vmSays: return .secondary
+        default: return .primary
+        }
+    }
+}
+
+/// A large rounded button like the iPhone card's, drawn in SwiftUI so it looks the same in the
+/// window and in rendered previews.
+struct CardButton: ButtonStyle {
+    let fill: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(fill.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+    }
+}
+
+/// The app icon as a view: a white signature on an orange tile, as on the iPhone.
+struct DeskTile: View {
+    let size: CGFloat
+    var body: some View {
+        Image(systemName: "signature")
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
+    }
+}
+
+/// Shows the card in a floating panel on the main thread and waits for the answer. Call it from a
+/// background thread: the desk polls off the main thread while AppKit runs on it.
+public final class PanelApprover: DeskApprover {
+    public init() {}
+    /// Closes the card on screen, on the main thread. Set while a card is up.
+    private var closeCurrent: (() -> Void)?
+    private var trustHandler: ((String) -> Review?)?
+
+    public func offerTrust(_ handler: ((String) -> Review?)?) { trustHandler = handler }
+
+    public func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool {
+        var hint = request.key.hasPrefix("mac-") ? "Approve, then use Touch ID." : "Approve, then touch the YubiKey."
+        if let others = request.others, !others.isEmpty {
+            hint += " Also on \(others.joined(separator: ", "))."
+        }
+        return show(review, mode: .ask, hint: hint, timeout: timeout)
+    }
+
+    public func dismiss() {
+        DispatchQueue.main.async { [weak self] in self?.closeCurrent?() }
+    }
+
+    public func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? {
+        var got: String?
+        let ok = show(review, mode: .pin(note), hint: "", timeout: timeout, pin: { got = $0 })
+        return ok ? got : nil
+    }
+
+    public func tellRefused(_ review: Review, reason: String) {
+        _ = show(review, mode: .refused(reason), hint: "", timeout: 30)
+    }
+
+    private func show(_ review: Review, mode: DeskCardView.Mode, hint: String, timeout: TimeInterval,
+                      pin: ((String) -> Void)? = nil) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        var answer = false
+        var panel: NSPanel?
+        DispatchQueue.main.async {
+            let finish: (Bool) -> Void = { ok in
+                guard panel != nil else { return }
+                answer = ok
+                panel?.orderOut(nil)
+                panel = nil
+                self.closeCurrent = nil
+                done.signal()
+            }
+            var resize: (() -> Void)?
+            let view = DeskCardView(review: review, mode: mode, hint: hint, onAnswer: finish,
+                                    onTrust: self.trustHandler, onResize: { resize?() },
+                                    onPIN: { p in pin?(p); finish(true) })
+            let host = NSHostingView(rootView: view)
+            let p = DeskNSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                                // Borderless: only the card shows, with no title bar buttons. Deny,
+                                // Esc, and the timeout close it.
+                                styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            p.onClose = { finish(false) }
+            self.closeCurrent = { finish(false) }
+            p.isMovableByWindowBackground = true
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.level = .floating
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            p.hasShadow = true
+            p.contentView = host
+            p.setContentSize(host.fittingSize)
+            resize = { [weak p, weak host] in
+                guard let p, let host else { return }
+                var f = p.frame
+                let size = host.fittingSize
+                f.origin.y += f.size.height - size.height
+                f.size = size
+                p.setFrame(f, display: true)
+            }
+            p.center()
+            panel = p
+            NSApp.activate(ignoringOtherApps: true)
+            p.makeKeyAndOrderFront(nil)
+            // No field starts focused, so Return reaches Approve, not the host name field. The
+            // PIN card focuses its PIN field itself.
+            if case .pin = mode {} else { DispatchQueue.main.async { p.makeFirstResponder(nil) } }
+        }
+        // No answer in time is a Deny.
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            DispatchQueue.main.sync { panel?.orderOut(nil); panel = nil }
+            return false
+        }
+        return answer
+    }
+}
+
+/// A panel that can take keyboard focus (for Esc), and reports its close button as Deny.
+final class DeskNSPanel: NSPanel {
+    var onClose: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override func close() {
+        onClose?()
+        super.close()
+    }
+}
+
+/// Renders the card to a PNG, for previews and tests.
+@MainActor
+public enum DeskCardRenderer {
+    public static func png(_ review: Review, mode: DeskCardView.Mode, hint: String) -> Data? {
+        let r = ImageRenderer(content: DeskCardView(review: review, mode: mode, hint: hint, onAnswer: { _ in })
+            .environment(\.colorScheme, .dark).padding(24).background(Color.black.opacity(0.85)))
+        r.scale = 2
+        guard let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+}
+#endif

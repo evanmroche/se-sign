@@ -1,0 +1,38 @@
+name: relay-build
+on:
+  push:
+    paths: ["relay/**", "contrib/**", "e2e/**", ".github/workflows/relay-build.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Static builds
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o dist/linux-$arch/ ./cmd/...
+          done
+          ls -l dist/*
+      - name: Shellcheck
+        working-directory: .
+        run: |
+          shellcheck contrib/vm/se-sign-unlock contrib/vm/se-sign-lock contrib/host/se-sign-session-cap \
+            e2e/run.sh e2e/start-vm e2e/journalctl-shim \
+            relay/deploy/install.sh relay/deploy/macos/install.sh relay/deploy/se-sign-git-setup

@@ -1,0 +1,20 @@
+# The relay machine, as far as SE Sign sees it: Ubuntu 24.04 with OpenSSH 9.6, the relay as
+# se-sign, the agent user "agent" (uid 1000) in the se-sign group, and the unlock helper from
+# contrib/vm.
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client git ca-certificates procps \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system se-sign && useradd --system --gid se-sign --home-dir /var/lib/se-sign --shell /usr/sbin/nologin se-sign \
+ && (userdel -r ubuntu 2>/dev/null || true) && useradd -m -u 1000 agent && usermod -aG se-sign agent \
+ && mkdir -p /etc/se-sign /var/lib/se-sign /run/se-sign \
+ && chown se-sign:se-sign /var/lib/se-sign /run/se-sign && chmod 0700 /var/lib/se-sign && chmod 0750 /run/se-sign
+# se-sign-unlock arms a systemd user timer. There is no systemd here, so these succeed and do nothing.
+RUN printf '#!/bin/sh\nexit 0\n' > /usr/bin/systemd-run && chmod +x /usr/bin/systemd-run \
+ && printf '#!/bin/sh\nexit 0\n' > /usr/bin/systemctl && chmod +x /usr/bin/systemctl
+COPY se-sign se-sign-git /usr/local/bin/
+COPY se-sign-unlock se-sign-lock /usr/local/bin/
+COPY unlock.conf /etc/se-sign/unlock.conf
+COPY 50-se-sign.conf /etc/ssh/ssh_config.d/50-se-sign.conf
+COPY config.json /etc/se-sign/config.json
+COPY start-vm /usr/local/bin/start-vm
+CMD ["/usr/local/bin/start-vm"]

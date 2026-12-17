@@ -1,0 +1,111 @@
+import CryptoKit
+import Foundation
+
+/// The Request object from the relay (design: "The Request object").
+public struct SignRequest: Codable, Equatable, Identifiable {
+    public struct Caller: Codable, Equatable {
+        public var uid: Int?
+        public var user: String?
+        public var pid: Int?
+        public var exe: String?
+        public var cmdline: String?
+        public var cwd: String?
+        public var chain: [String]?
+    }
+
+    public struct Bind: Codable, Equatable {
+        public var hostKey: String
+        public var sessionID: String
+        public var signature: String
+        public var forwarding: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case hostKey = "host_key", sessionID = "session_id", signature, forwarding
+        }
+    }
+
+    public var id: String
+    public var relay: String
+    public var rk: String
+    public var state: String
+    public var created: Int
+    public var expires: Int
+    public var key: String
+    public var publicKey: String
+    public var data: String
+    public var flags: UInt32?
+    public var caller: Caller?
+    public var binds: [Bind]?
+    public var payload: String?
+    public var result: String?
+    /// The paired device the request belongs to (design: "Several signer devices").
+    public var device: String?
+    /// The other devices asked for the same signature at once (a sign-any request). The first
+    /// Approve or Deny on any of them ends it on all.
+    public var others: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, relay, rk, state, created, expires, key, publicKey = "public_key", data, flags, caller,
+             binds, payload, result, device, others
+    }
+}
+
+/// A paired relay, as the app stores it.
+public struct Relay: Codable, Equatable, Identifiable, Hashable {
+    public var name: String
+    public var url: URL
+    /// The relay's Ed25519 public key, raw 32 bytes, base64url.
+    public var key: String
+    public var paired: Date
+
+    public var id: String { rk }
+
+    /// The first 8 bytes of SHA-256 of the relay key, as hex (design: "Relay identity").
+    public var rk: String { Relay.rk(for: Data(base64URL: key) ?? Data()) }
+
+    public static func rk(for key: Data) -> String { Data(SHA256.hash(data: key).prefix(8)).hex }
+
+    public init(name: String, url: URL, key: String, paired: Date = Date()) {
+        self.name = name
+        self.url = url
+        self.key = key
+        self.paired = paired
+    }
+}
+
+/// A `sesign://pair?...` link (design: "Relay identity and pairing").
+public struct PairingLink: Equatable {
+    public var name: String
+    public var url: URL
+    public var key: Data
+    public var code: String
+
+    public init(_ s: String) throws {
+        guard let c = URLComponents(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme == "sesign", c.host == "pair" else { throw WireError("not an SE Sign pairing link") }
+        var q: [String: String] = [:]
+        for item in c.queryItems ?? [] { q[item.name] = item.value }
+        guard q["v"] == "1" else { throw WireError("unsupported pairing link version") }
+        // The name becomes the certificate principal, so it is kept simple (security review M3).
+        guard let name = q["name"], (1...32).contains(name.count),
+              name.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }) else {
+            throw WireError("pairing link name must be 1 to 32 of a-z, 0-9, and -")
+        }
+        // The relay URL must be HTTPS: the phone talks to it through a TLS front (a reverse proxy or Tailscale Serve).
+        guard let u = q["url"].flatMap(URL.init(string:)), u.scheme == "https", u.host != nil else {
+            throw WireError("pairing link URL must be https")
+        }
+        guard let k = q["key"].flatMap({ Data(base64URL: $0) }), k.count == 32 else {
+            throw WireError("pairing link key must be 32 bytes")
+        }
+        guard let code = q["code"], let cb = Data(base64URL: code), cb.count == 16 else {
+            throw WireError("pairing link code must be 16 bytes")
+        }
+        self.name = name
+        self.url = u
+        self.key = k
+        self.code = code
+    }
+
+    public var relay: Relay { Relay(name: name, url: url, key: key.base64URL) }
+}

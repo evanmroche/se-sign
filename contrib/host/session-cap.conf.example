@@ -1,0 +1,27 @@
+# /etc/se-sign/session-cap.conf, read by se-sign-session-cap. KEY=value, one per line.
+
+# Required: the relay machine's IPv4 address, as the server sees it. Only connections from this
+# address are checked.
+SRC=10.0.0.30
+# The relay's name (its config.json "name"). Certificate key IDs read
+# "se-sign <RELAY_NAME> req=<id> until=<unix>". Empty: no certificate windows.
+RELAY_NAME=build-vm
+# The SE Sign CA key's fingerprint, one line: ssh-keygen -lf ssh-ca.pub | awk '{print $2}'
+CA_FP_FILE=/etc/se-sign/ca.fp
+# The user the relay machine logs in as.
+USER=root
+# The local SSH port.
+PORT=22
+# Cap for connections without an SE Sign certificate, in seconds (4h05m).
+MAX_AGE=14700
+# Ceiling for every connection, in seconds. At most 29100 (8h05m).
+HARD_MAX=29100
+# The sshd unit whose journal holds the "Accepted publickey" lines (sshd.service on some
+# distributions).
+SSHD_UNIT=ssh.service
+# Optional: the per-login key's fingerprint, one line, and its cap in seconds (15 min).
+# Logins with that key skip the time picker on the phone. Empty: they keep MAX_AGE.
+LOGIN_FP_FILE=
+LOGIN_MAX=900
+# Optional: an ntfy topic URL that gets a message each time the cap ends a connection.
+NTFY_URL=

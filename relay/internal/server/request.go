@@ -1,0 +1,233 @@
+package server
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"sort"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/evanmroche/se-sign/relay/internal/caller"
+)
+
+// Request states.
+const (
+	StatePending  = "pending"
+	StateApproved = "approved"
+	StateDenied   = "denied"
+	StateExpired  = "expired"
+	StateFailed   = "failed"
+)
+
+// Bind is one session-bind@openssh.com that the client sent.
+type Bind struct {
+	HostKey    string `json:"host_key"`
+	SessionID  string `json:"session_id"`
+	Signature  string `json:"signature"`
+	Forwarding bool   `json:"forwarding"`
+}
+
+// Request is the JSON object the phone reads.
+type Request struct {
+	ID        string      `json:"id"`
+	Relay     string      `json:"relay"`
+	RK        string      `json:"rk"`
+	State     string      `json:"state"`
+	Created   int64       `json:"created"`
+	Expires   int64       `json:"expires"`
+	Key       string      `json:"key"`
+	Device    string      `json:"device"`
+	PublicKey string      `json:"public_key"`
+	Data      string      `json:"data"`
+	Flags     uint32      `json:"flags"`
+	Caller    caller.Info `json:"caller"`
+	Binds     []Bind      `json:"binds"`
+	Payload   *string     `json:"payload"`
+	Result    *string     `json:"result"`
+	// Others names the other devices asked for the same signature at the same time (a
+	// sign-any request). The first answer from any of them ends it on all of them.
+	Others []string `json:"others,omitempty"`
+}
+
+// request is a Request plus the relay's private state. Guard it with Server.mu.
+type request struct {
+	Request
+	seq   uint64
+	uid   uint32
+	pub   ssh.PublicKey
+	tk    []byte // the transport key of the device that holds the key
+	data  []byte
+	sig   []byte // the signature blob, or the certificate blob when cert is set
+	cert  bool   // a cert@se-sign.evanmroche.com request: data is the key to certify
+	done  chan struct{}
+	ended time.Time
+	group *reqGroup
+}
+
+// reqGroup is the set of requests one client waits on: one per device asked. The first
+// approval or denial ends the others. Guard it with Server.mu.
+type reqGroup struct {
+	members []*request
+	winner  *request
+	closed  bool
+	done    chan struct{}
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// finishLocked ends a pending request and wakes the waiting client.
+func (s *Server) finishLocked(r *request, state, result string, sig []byte) {
+	if r.State != StatePending {
+		return
+	}
+	r.State = state
+	if result != "" {
+		r.Result = &result
+	}
+	r.sig = sig
+	r.ended = s.Now()
+	close(r.done)
+	s.groupUpdateLocked(r)
+}
+
+// groupUpdateLocked ends r's group when r was approved or denied, or when no member is
+// still pending. The other members end as failed, with the reason.
+func (s *Server) groupUpdateLocked(r *request) {
+	g := r.group
+	if g == nil || g.closed {
+		return
+	}
+	switch r.State {
+	case StateApproved, StateDenied:
+		g.closed = true
+		if r.State == StateApproved {
+			g.winner = r
+		}
+		for _, m := range g.members {
+			if m != r {
+				s.finishLocked(m, StateFailed, r.State+" on "+r.Device, nil)
+			}
+		}
+		close(g.done)
+		return
+	}
+	for _, m := range g.members {
+		if m.State == StatePending {
+			return
+		}
+	}
+	g.closed = true
+	close(g.done)
+}
+
+// failAllLocked fails every pending request, for example on unpair.
+func (s *Server) failAllLocked(result string) {
+	for _, r := range s.reqs {
+		s.finishLocked(r, StateFailed, result, nil)
+	}
+}
+
+// failDeviceLocked fails the pending requests of one device.
+func (s *Server) failDeviceLocked(d *Device, result string) {
+	for _, r := range s.reqs {
+		if r.ownedBy(d) {
+			s.finishLocked(r, StateFailed, result, nil)
+		}
+	}
+}
+
+// ownedBy reports whether the request belongs to device d.
+func (r *request) ownedBy(d *Device) bool {
+	return d != nil && bytes.Equal(r.tk, d.tkRaw)
+}
+
+// pendingLocked lists the pending requests of device d, oldest first.
+func (s *Server) pendingLocked(d *Device) []Request {
+	var rs []*request
+	for _, r := range s.reqs {
+		if r.State == StatePending && r.ownedBy(d) {
+			rs = append(rs, r)
+		}
+	}
+	sort.Slice(rs, func(i, j int) bool { return rs[i].seq < rs[j].seq })
+	out := make([]Request, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Request)
+	}
+	return out
+}
+
+// pendingForUIDLocked counts the pending client requests of uid. The requests of one group
+// count once.
+func (s *Server) pendingForUIDLocked(uid uint32) int {
+	groups := map[*reqGroup]bool{}
+	n := 0
+	for _, r := range s.reqs {
+		if r.State != StatePending || r.uid != uid {
+			continue
+		}
+		if r.group != nil {
+			if groups[r.group] {
+				continue
+			}
+			groups[r.group] = true
+		}
+		n++
+	}
+	return n
+}
+
+// rateEntry is one request the rate limit counted.
+type rateEntry struct {
+	t   time.Time
+	uid uint32
+}
+
+func (s *Server) pruneRate(now time.Time) {
+	cut := 0
+	for cut < len(s.rateLog) && now.Sub(s.rateLog[cut].t) >= s.rateWindow {
+		cut++
+	}
+	s.rateLog = s.rateLog[cut:]
+}
+
+// rateMaxUID is the per-uid cap: half of rate.max, at least 1.
+func (s *Server) rateMaxUID() int {
+	return max(s.rateMax/2, 1)
+}
+
+// rateAllowLocked enforces the request caps per window. It records the
+// request only when it allows it, so refused requests do not count. The
+// first refusal by the total cap in a window sends one ntfy. It returns the
+// reason for a refusal, or "" when it allows the request.
+func (s *Server) rateAllowLocked(now time.Time, uid uint32) string {
+	s.pruneRate(now)
+	n := 0
+	for _, e := range s.rateLog {
+		if e.uid == uid {
+			n++
+		}
+	}
+	// One uid gets at most half of the slots, so it cannot lock out the others.
+	if n >= s.rateMaxUID() {
+		return "rate limit for uid"
+	}
+	// At most rate.max requests per window in total.
+	if len(s.rateLog) >= s.rateMax {
+		if s.Notify != nil && (s.lastNotice.IsZero() || now.Sub(s.lastNotice) >= s.rateWindow) {
+			s.lastNotice = now
+			go s.Notify("SE Sign on " + s.cfg.Name + ": more than the allowed requests in the window. The relay refuses new requests.")
+		}
+		return "rate limit"
+	}
+	s.rateLog = append(s.rateLog, rateEntry{t: now, uid: uid})
+	return ""
+}

@@ -1,0 +1,58 @@
+import SESignCore
+import UserNotifications
+
+/// Runs when a push arrives. It fetches the request from the paired relay, checks it, and writes
+/// the banner. The push itself holds only the request ID (design: "Push").
+final class NotificationService: UNNotificationServiceExtension {
+    private var handler: ((UNNotificationContent) -> Void)?
+    private var content: UNMutableNotificationContent?
+
+    override func didReceive(_ request: UNNotificationRequest,
+                             withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
+        handler = contentHandler
+        // A new push is a good moment to drop banners whose requests have expired.
+        Banners.sweepExpired()
+        guard let c = request.content.mutableCopy() as? UNMutableNotificationContent else {
+            contentHandler(request.content)
+            return
+        }
+        content = c
+        c.categoryIdentifier = "SIGN_REQUEST"
+        c.threadIdentifier = "se-sign"
+        let info = request.content.userInfo
+        guard let rid = info["rid"] as? String, let rk = info["rk"] as? String else {
+            done(title: "SE Sign", body: "A push with no request in it.")
+            return
+        }
+        // An unknown relay is dropped: only paired relays can put text on the screen.
+        guard let relay = Store.relay(rk: rk) else {
+            done(title: "SE Sign", body: "A request from a relay that is not paired. Ignored.")
+            return
+        }
+        c.subtitle = relay.name
+        Task {
+            do {
+                let signed = try await RelayClient(relay: relay).fetch(rid)
+                let r = try signed.request()
+                let review = Checks.review(r, relay: relay, context: Store.checkContext())
+                c.userInfo["signed"] = try JSONEncoder().encode(signed)
+                done(title: review.bannerTitle, body: review.bannerBody)
+            } catch {
+                done(title: "Request from \(relay.name)", body: "Cannot fetch it: \(error). Open SE Sign to retry.")
+            }
+        }
+    }
+
+    private func done(title: String, body: String) {
+        guard let c = content, let h = handler else { return }
+        c.title = title
+        c.body = body
+        handler = nil
+        h(c)
+    }
+
+    /// iOS is about to kill the extension. Show what we have.
+    override func serviceExtensionTimeWillExpire() {
+        done(title: "SE Sign request", body: "Press and hold to review.")
+    }
+}

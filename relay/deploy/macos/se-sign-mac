@@ -1,0 +1,146 @@
+#!/bin/sh
+# Routes every SSH login and git signature on this Mac through the local SE Sign relay, so each
+# one waits for an approval on a signer device (the desk card or the phone) instead of a silent
+# YubiKey touch. This covers your own ssh and git too, not only agents.
+#   se-sign-mac on         switch on now, and again at each login
+#   se-sign-mac off        switch off and put back what "on" changed
+#   se-sign-mac status     show what is in effect
+#   se-sign-mac real-sock  print the macOS ssh-agent socket (the YubiKey's agent)
+# What "on" changes:
+#   - launchctl setenv SSH_AUTH_SOCK <relay socket>: apps and shells started after this use
+#     the relay. A running app keeps its old value until it restarts.
+#   - git config --global gpg.ssh.program se-sign-git, and se-sign.prefer (SE_SIGN_PREFER,
+#     default yk-git,git). The old values are saved and put back by "off".
+#   - a LaunchAgent (se-sign.route) that runs "se-sign-mac login" at each login, because
+#     launchd forgets setenv values at logout.
+# Limits: this shows you each request and lets you refuse it. It is not a wall against a
+# program that runs as you: such a program can still talk to the macOS ssh-agent directly.
+# Only POSIX sh, launchctl, git, and ssh-add.
+set -eu
+
+state=$HOME/.local/state/se-sign
+relay_sock=${SE_SIGN_SOCK:-$state/run/agent.sock}
+saved=$state/route.saved
+flag=$state/route.on
+label=se-sign.route
+plist=$HOME/Library/LaunchAgents/$label.plist
+domain=gui/$(id -u)
+prefer=${SE_SIGN_PREFER:-yk-git,git}
+self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+if [ -n "${SE_SIGN_GIT:-}" ]; then
+  prog=$SE_SIGN_GIT
+elif [ -x "$HOME/.local/bin/se-sign-git" ]; then
+  prog=$HOME/.local/bin/se-sign-git
+else
+  prog=$(command -v se-sign-git || true)
+fi
+
+# real_sock prints the macOS ssh-agent socket that launchd made for this login session.
+real_sock() {
+  for s in /private/var/run/com.apple.launchd.*/Listeners; do
+    # stat -f %u is macOS stat: the owner's uid.
+    [ -S "$s" ] && [ "$(stat -f %u "$s")" = "$(id -u)" ] && { echo "$s"; return 0; }
+  done
+  return 1
+}
+
+# apply points launchd at the relay. It refuses when the relay is not up, so a broken relay
+# never leaves you with no ssh-agent at all.
+apply() {
+  [ -S "$relay_sock" ] || { echo "the relay socket $relay_sock is missing; is se-sign.relay running?" >&2; return 1; }
+  SSH_AUTH_SOCK=$relay_sock ssh-add -l >/dev/null 2>&1 || {
+    rc=$?
+    # 1 = the agent answered with no keys, which still means it is up.
+    [ "$rc" = 1 ] || { echo "the relay at $relay_sock does not answer" >&2; return 1; }
+  }
+  launchctl setenv SSH_AUTH_SOCK "$relay_sock"
+}
+
+cmd=${1:-status}
+case "$cmd" in
+  on)
+    [ -n "$prog" ] && [ -x "$prog" ] || { echo "no se-sign-git found; set SE_SIGN_GIT" >&2; exit 1; }
+    mkdir -p "$state" "$HOME/Library/LaunchAgents"
+    apply
+    if [ ! -e "$saved" ]; then
+      # Save what "off" must put back, once: a second "on" must not save our own values.
+      {
+        printf 'program=%s\n' "$(git config --global --get gpg.ssh.program || true)"
+        printf 'prefer=%s\n' "$(git config --global --get se-sign.prefer || true)"
+      } > "$saved"
+    fi
+    git config --global gpg.ssh.program "$prog"
+    git config --global se-sign.prefer "$prefer"
+    : > "$flag"
+    cat > "$plist.tmp" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$label</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$self</string>
+		<string>login</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>$HOME/Library/Logs/se-sign.log</string>
+	<key>StandardErrorPath</key>
+	<string>$HOME/Library/Logs/se-sign.log</string>
+</dict>
+</plist>
+PLIST
+    mv -f "$plist.tmp" "$plist"
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    launchctl bootstrap "$domain" "$plist"
+    echo "on: SSH_AUTH_SOCK=$relay_sock, git signs with $prog (prefer $prefer)"
+    echo "Open a new shell, and restart apps that run agents, to pick it up."
+    ;;
+  login)
+    # At login the relay may still be starting: wait up to 60 s for it.
+    [ -e "$flag" ] || exit 0
+    i=0
+    while ! apply 2>/dev/null; do
+      i=$((i + 1))
+      [ "$i" -lt 30 ] || { echo "se-sign-mac: relay not up after 60 s; SSH_AUTH_SOCK left as is" >&2; exit 1; }
+      sleep 2
+    done
+    echo "se-sign-mac: SSH_AUTH_SOCK=$relay_sock"
+    ;;
+  off)
+    rm -f "$flag"
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    rm -f "$plist"
+    if real=$(real_sock); then
+      launchctl setenv SSH_AUTH_SOCK "$real"
+    else
+      launchctl unsetenv SSH_AUTH_SOCK
+    fi
+    if [ -e "$saved" ]; then
+      old_prog=$(sed -n 's/^program=//p' "$saved")
+      old_prefer=$(sed -n 's/^prefer=//p' "$saved")
+      if [ -n "$old_prog" ]; then git config --global gpg.ssh.program "$old_prog"; else git config --global --unset gpg.ssh.program || true; fi
+      if [ -n "$old_prefer" ]; then git config --global se-sign.prefer "$old_prefer"; else git config --global --unset se-sign.prefer || true; fi
+      rm -f "$saved"
+    fi
+    echo "off: SSH_AUTH_SOCK=$(launchctl getenv SSH_AUTH_SOCK), git signs with $(git config --global --get gpg.ssh.program || echo ssh-keygen)"
+    echo "Open a new shell, and restart apps that run agents, to pick it up."
+    ;;
+  status)
+    if [ -e "$flag" ]; then echo "route: on"; else echo "route: off"; fi
+    echo "launchd SSH_AUTH_SOCK: $(launchctl getenv SSH_AUTH_SOCK)"
+    echo "this shell SSH_AUTH_SOCK: ${SSH_AUTH_SOCK:-}"
+    echo "relay socket: $relay_sock $( [ -S "$relay_sock" ] && echo present || echo MISSING)"
+    echo "YubiKey agent: $(real_sock || echo none)"
+    echo "git gpg.ssh.program: $(git config --global --get gpg.ssh.program || echo '(ssh-keygen)')"
+    echo "git se-sign.prefer: $(git config --global --get se-sign.prefer || echo '(none)')"
+    ;;
+  real-sock)
+    real_sock
+    ;;
+  *)
+    sed -n 2,8p "$0" >&2; exit 2 ;;
+esac

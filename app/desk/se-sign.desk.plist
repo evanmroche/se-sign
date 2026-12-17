@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SE Sign Desk: the Mac as a second signer with the YubiKey (design: "Several signer devices").
+     Installed by app/desk/install.sh into ~/Library/LaunchAgents. HOME is filled in at install. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>se-sign.desk</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>HOME_DIR/.local/bin/se-sign-desk</string>
+    <string>run</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>HOME_DIR/Library/Logs/se-sign-desk.log</string>
+  <key>StandardErrorPath</key><string>HOME_DIR/Library/Logs/se-sign-desk.log</string>
+</dict>
+</plist>
