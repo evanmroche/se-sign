@@ -41,63 +41,95 @@ public struct DeskCardView: View {
         self.onPIN = onPIN
     }
 
+    /// The shared "Show details" setting. Off: the first rows, the caller, every warning, and the
+    /// first two message lines. On: every row and the whole message.
+    @AppStorage(Theme.showDetailsKey) private var showDetails = false
+    /// True when the card is drawn to an image, not shown in a window.
+    @Environment(\.deskCardSnapshot) private var snapshot
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
             rows
             if case .ask = mode, review.unknownHostKey != nil, onTrust != nil { trustRow }
             if !review.body.isEmpty {
-                Text(review.body.joined(separator: "\n"))
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                GroupedList {
+                    Text(review.visibleBody(showDetails: showDetails).joined(separator: "\n"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(Theme.rowPadding)
+                }
+            }
+            if review.hasDetails {
+                HStack {
+                    DetailsToggle(on: $showDetails)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 4)
             }
             if !review.durations.isEmpty, showsPicker { durationPicker }
             footer
         }
         .padding(18)
         .frame(width: 460)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.08)))
+        .background(Theme.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline))
+        // The toggle adds or removes rows: fit the panel to the card again.
+        .onChange(of: showDetails) { _, _ in DispatchQueue.main.async { onResize?() } }
+    }
+
+    private var statusColor: Color {
+        switch mode {
+        case .ask: return Theme.online
+        case .pin: return Theme.warning
+        case .refused: return Theme.danger
+        }
     }
 
     private var header: some View {
         HStack(spacing: 12) {
-            DeskTile(size: 48)
+            DeskTile(size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(review.kindLabel).font(.caption.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
-                Text(review.title).font(.title3.weight(.semibold)).lineLimit(2)
+                Text(review.kindLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(review.title).font(.headline).lineLimit(2)
             }
             Spacer(minLength: 0)
-            Text(review.relayName).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                StatusDot(statusColor)
+                Text(review.relayName).font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
-    private var rows: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(review.rows.enumerated()), id: \.offset) { i, row in
-                if i > 0 { Divider().padding(.leading, 44) }
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: row.icon).foregroundStyle(iconColor(row.style)).frame(width: 22)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(row.label).foregroundStyle(.secondary)
-                        if row.style == .vmSays {
-                            Text("VM says").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+    @ViewBuilder private var rows: some View {
+        let shown = review.visibleRows(showDetails: showDetails)
+        if !shown.isEmpty {
+            GroupedList {
+                ForEach(Array(shown.enumerated()), id: \.offset) { i, row in
+                    if i > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 44) }
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: row.icon).foregroundStyle(iconColor(row.style)).frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.label).foregroundStyle(.secondary)
+                            if row.style == .vmSays {
+                                Text("VM says").font(.caption2.weight(.medium)).foregroundStyle(Theme.warning)
+                            }
                         }
+                        .frame(width: 76, alignment: .leading)
+                        Text(row.displayValue)
+                            .font(row.isMono ? .system(.callout, design: .monospaced) : .callout)
+                            .fontWeight(.medium)
+                            .foregroundStyle(valueColor(row.style))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(width: 76, alignment: .leading)
-                    Text(row.value)
-                        .font(row.style == .mono || row.label == "Host key" ? .system(.callout, design: .monospaced) : .callout)
-                        .fontWeight(.medium)
-                        .foregroundStyle(valueColor(row.style))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.rowPadding)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9)
             }
         }
-        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     /// Names an unknown host, so later logins to it show its name in green.
@@ -125,7 +157,7 @@ public struct DeskCardView: View {
     /// One button per time, like the iPhone card. "One time" is selected first.
     private var durationPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("ALLOW FOR").font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
+            SectionLabel("Allow for")
             HStack(spacing: 6) {
                 ForEach(review.durations, id: \.self) { d in
                     let on = duration == d
@@ -136,8 +168,10 @@ public struct DeskCardView: View {
                         Text(Review.durationLabel(d)).font(.callout.weight(.semibold)).frame(maxWidth: .infinity)
                             .padding(.vertical, 7)
                             .foregroundStyle(on ? Color.white : Color.primary)
-                            .background(on ? Color.orange : Color(nsColor: .tertiaryLabelColor).opacity(0.35),
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .background(on ? Theme.accent : Theme.surface,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(on ? Color.clear : Theme.hairline))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -161,45 +195,56 @@ public struct DeskCardView: View {
         DispatchQueue.main.async { onResize?() }
     }
 
+    /// The neutral fill of Deny and OK.
+    private var neutral: Color { Color.primary.opacity(0.07) }
+
     @ViewBuilder private var footer: some View {
         switch mode {
         case .refused(let why):
             HStack(spacing: 10) {
-                Image(systemName: "xmark.octagon.fill").font(.title3)
+                Image(systemName: "xmark.octagon.fill").foregroundStyle(Theme.danger)
                 Text("Refused: \(why)").font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Button { onAnswer(false) } label: { Text("OK").foregroundStyle(.primary) }
-                    .buttonStyle(CardButton(fill: Color(nsColor: .tertiaryLabelColor).opacity(0.35)))
+                    .buttonStyle(CardButton(fill: neutral))
                     .frame(width: 90)
                     .keyboardShortcut(.cancelAction)
             }
-            .foregroundStyle(.red)
         case .pin(let note):
             VStack(alignment: .leading, spacing: 8) {
                 if !note.isEmpty {
-                    Label(note, systemImage: "lock.fill")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(note.hasPrefix("That did not work") ? .red : .orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        StatusDot(note.hasPrefix("That did not work") ? Theme.danger : Theme.warning)
+                        Text(note).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill").foregroundStyle(.secondary).frame(width: 22)
                     // A secure field: the PIN is never shown, and it goes to ssh-add through a pipe.
-                    SecureField("YubiKey PIN", text: $pin)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($pinFocused)
-                        .onSubmit(submitPIN)
+                    if snapshot {
+                        // ImageRenderer cannot draw an AppKit text field, so a preview gets a drawn one.
+                        Text("YubiKey PIN").font(.callout).foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline))
+                    } else {
+                        SecureField("YubiKey PIN", text: $pin)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($pinFocused)
+                            .onSubmit(submitPIN)
+                    }
                 }
                 HStack(spacing: 10) {
                     Button { onAnswer(false) } label: {
-                        Text("Deny").foregroundStyle(.red)
+                        Text("Deny").foregroundStyle(.primary)
                     }
-                    .buttonStyle(CardButton(fill: Color(nsColor: .tertiaryLabelColor).opacity(0.35)))
+                    .buttonStyle(CardButton(fill: neutral))
                     .keyboardShortcut(.cancelAction)
                     Button(action: submitPIN) {
                         Label("Unlock and approve", systemImage: "key.fill").foregroundStyle(.white)
                     }
-                    .buttonStyle(CardButton(fill: .green))
+                    .buttonStyle(CardButton(fill: Theme.accent))
                     .disabled(pin.isEmpty)
                 }
                 Text("Then touch the YubiKey. Return approves, Esc denies.").font(.caption).foregroundStyle(.secondary)
@@ -209,14 +254,14 @@ public struct DeskCardView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     Button { onAnswer(false) } label: {
-                        Text("Deny").foregroundStyle(.red)
+                        Text("Deny").foregroundStyle(.primary)
                     }
-                    .buttonStyle(CardButton(fill: Color(nsColor: .tertiaryLabelColor).opacity(0.35)))
+                    .buttonStyle(CardButton(fill: neutral))
                     .keyboardShortcut(.cancelAction)
                     Button { onAnswer(true) } label: {
                         Label("Approve", systemImage: hint.contains("Touch ID") ? "touchid" : "key.fill").foregroundStyle(.white)
                     }
-                    .buttonStyle(CardButton(fill: .green))
+                    .buttonStyle(CardButton(fill: Theme.accent))
                     // Return approves and Esc denies. Safe: the key still needs a YubiKey touch or
                     // Touch ID after Approve.
                     .keyboardShortcut(.defaultAction)
@@ -226,34 +271,38 @@ public struct DeskCardView: View {
         }
     }
 
-    private func iconColor(_ s: Review.Row.Style) -> Color { s == .danger ? .red : (s == .warning ? .orange : .secondary) }
+    private func iconColor(_ s: Review.Row.Style) -> Color {
+        s == .danger ? Theme.danger : (s == .warning ? Theme.warning : .secondary)
+    }
     private func valueColor(_ s: Review.Row.Style) -> Color {
         switch s {
-        case .danger: return .red
-        case .warning: return .orange
+        case .danger: return Theme.danger
+        case .warning: return Theme.warning
         case .vmSays: return .secondary
         default: return .primary
         }
     }
 }
 
-/// A large rounded button like the iPhone card's, drawn in SwiftUI so it looks the same in the
-/// window and in rendered previews.
+/// A large rounded button, drawn in SwiftUI so it looks the same in the window and in rendered
+/// previews.
 struct CardButton: ButtonStyle {
     let fill: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(fill.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background(fill.opacity(configuration.isPressed ? 0.7 : 1),
+                        in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
             .contentShape(Rectangle())
     }
 }
 
 /// The app icon as a view: a white signature on an orange tile, as on the iPhone.
-struct DeskTile: View {
+public struct DeskTile: View {
     let size: CGFloat
-    var body: some View {
+    public init(size: CGFloat) { self.size = size }
+    public var body: some View {
         Image(systemName: "signature")
             .font(.system(size: size * 0.46, weight: .semibold))
             .foregroundStyle(.white)
@@ -383,11 +432,25 @@ final class DeskNSPanel: NSPanel {
     }
 }
 
+private struct DeskCardSnapshotKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// True when a card is drawn to an image (previews and tests).
+    var deskCardSnapshot: Bool {
+        get { self[DeskCardSnapshotKey.self] }
+        set { self[DeskCardSnapshotKey.self] = newValue }
+    }
+}
+
 /// Renders the card to a PNG, for previews and tests.
 @MainActor
 public enum DeskCardRenderer {
-    public static func png(_ review: Review, mode: DeskCardView.Mode, hint: String) -> Data? {
+    public static func png(_ review: Review, mode: DeskCardView.Mode, hint: String, showDetails: Bool = false) -> Data? {
+        // A private store, so a preview never changes the owner's "Show details" setting.
+        let store = UserDefaults(suiteName: "se-sign-desk-preview") ?? .standard
+        store.set(showDetails, forKey: Theme.showDetailsKey)
         let r = ImageRenderer(content: DeskCardView(review: review, mode: mode, hint: hint, onAnswer: { _ in })
+            .defaultAppStorage(store)
+            .environment(\.deskCardSnapshot, true)
             .environment(\.colorScheme, .dark).padding(24).background(Color.black.opacity(0.85)))
         r.scale = 2
         guard let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }

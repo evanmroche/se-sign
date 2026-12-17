@@ -181,11 +181,32 @@ case "preview":
                         durations: SSHCertCheck(keyName: "yk-ca").durations)
     var refused = git
     refused.status = .refused("Payload does not match")
-    for (name, v, mode, hint) in [("desk-card-git.png", git, DeskCardView.Mode.ask, "Approve, then touch the YubiKey."),
-                                  ("desk-card-access.png", access, DeskCardView.Mode.ask, "Approve, then touch the YubiKey."),
-                                  ("desk-card-refused.png", refused, DeskCardView.Mode.refused("Payload does not match"), ""),
-                                  ("desk-card-pin.png", git, DeskCardView.Mode.pin("The YubiKey is not loaded. Enter its PIN to load it and approve."), "")] {
-        if let d = await DeskCardRenderer.png(v, mode: mode, hint: hint) {
+    // A git signature with a warning row (an extra header).
+    var gitWarn = git
+    gitWarn.rows.append(.init("exclamationmark.triangle.fill", "Header", "mergetag (1)", .warning))
+    // An SSH login with every warning and danger row, and more plain rows than the compact view shows.
+    let login = Review(method: "yk-login", status: .approvable, kindLabel: "SSH LOGIN", icon: "terminal", verb: "Log in",
+                       title: "root@unknown host",
+                       rows: [.init("person.fill", "User", "root"),
+                              .init("key.fill", "Key", "yk-login"),
+                              .init("number", "Session", "4f1c…a9e2", .mono),
+                              .init("exclamationmark.shield.fill", "Host", "Unknown host key", .danger),
+                              .init("key.horizontal", "Host key", "SHA256:q3Zx8kP1mNw2vR7tYb5cL0dF4gH6jK9sA1eU3iO8pQ", .danger),
+                              .init("exclamationmark.triangle.fill", "Service", "sftp-connection", .warning),
+                              .init("arrow.triangle.branch", "Path", "Through a forwarded agent", .danger),
+                              .init("terminal", "Caller", "ssh < bash < agent, as agent", .vmSays)],
+                       body: [], unknownHostKey: nil, relayName: "build-vm")
+    let yk = "Approve, then touch the YubiKey."
+    let cards: [(String, Review, DeskCardView.Mode, String, Bool)] = [
+        ("desk-card-git.png", git, .ask, yk, false),
+        ("desk-card-access.png", access, .ask, yk, false),
+        ("desk-card-refused.png", refused, .refused("Payload does not match"), "", false),
+        ("desk-card-pin.png", gitWarn, .pin("The YubiKey is not loaded. Enter its PIN to load it and approve."), "", false),
+        ("desk-card-login.png", login, .ask, yk, false),
+        ("desk-card-login-details.png", login, .ask, yk, true),
+    ]
+    for (name, v, mode, hint, details) in cards {
+        if let d = await DeskCardRenderer.png(v, mode: mode, hint: hint, showDetails: details) {
             try? d.write(to: URL(fileURLWithPath: out).appendingPathComponent(name))
             print("wrote \(out)/\(name)")
         }
