@@ -38,6 +38,8 @@ public struct SignRequest: Codable, Equatable, Identifiable {
     public var binds: [Bind]?
     public var payload: String?
     public var result: String?
+    /// The repo's remote URL that the git wrapper sent with the payload (VM says).
+    public var remote: String?
     /// The paired device the request belongs to (design: "Several signer devices").
     public var device: String?
     /// The other devices asked for the same signature at once (a sign-any request). The first
@@ -46,7 +48,7 @@ public struct SignRequest: Codable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, relay, rk, state, created, expires, key, publicKey = "public_key", data, flags, caller,
-             binds, payload, result, device, others
+             binds, payload, result, remote, device, others
     }
 }
 

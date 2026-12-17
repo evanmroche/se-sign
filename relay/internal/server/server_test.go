@@ -754,6 +754,47 @@ func TestGitPayload(t *testing.T) {
 	}
 }
 
+// The git wrapper can send the repo's remote after the payload. The request carries it.
+func TestGitPayloadRemote(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	c := h.client()
+	cases := []struct {
+		name, remote string
+		want         *string
+	}{
+		{"clean", "https://github.com/acme/widgets.git", ptr("https://github.com/acme/widgets.git")},
+		{"control character", "https://github.com/a\x1b[2J", nil},
+		{"bidi override", "https://github.com/\u202eevil", nil},
+		{"too long", "https://github.com/" + strings.Repeat("a", maxRemote), nil},
+		{"not UTF-8", "https://github.com/\xff", nil},
+	}
+	for i, tc := range cases {
+		payload := []byte("tree 1234\n\nCommit " + strconv.Itoa(i) + "\n")
+		resp, err := c.Extension(extPayload, ssh.Marshal(struct{ P, R []byte }{payload, []byte(tc.remote)}))
+		if err != nil || resp[0] != agentSuccess {
+			t.Fatalf("%s: payload: %v %v", tc.name, resp, err)
+		}
+		data := sshsigData(payload)
+		ch := asyncSign(c, h.gitPub, data)
+		r := h.waitPending(1)[0]
+		if r.Payload == nil || *r.Payload != base64.StdEncoding.EncodeToString(payload) {
+			t.Fatalf("%s: payload lost: %+v", tc.name, r)
+		}
+		if (r.Remote == nil) != (tc.want == nil) || (r.Remote != nil && *r.Remote != *tc.want) {
+			t.Fatalf("%s: remote %v, want %v", tc.name, r.Remote, tc.want)
+		}
+		h.answer(r.ID, false, "")
+		waitResult(t, ch)
+	}
+	// Bytes after the remote are refused.
+	if _, err := c.Extension(extPayload, ssh.Marshal(struct{ P, R, X []byte }{[]byte("p"), []byte("r"), []byte("x")})); err == nil {
+		t.Fatal("trailing bytes accepted")
+	}
+}
+
+func ptr(s string) *string { return &s }
+
 func TestRateLimit(t *testing.T) {
 	// rate.max 4 gives each uid 2 requests in the window.
 	h := newHarness(t, func(c *Config) { c.Rate.Max = 4 })

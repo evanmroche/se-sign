@@ -46,6 +46,9 @@ type Request struct {
 	Binds     []Bind      `json:"binds"`
 	Payload   *string     `json:"payload"`
 	Result    *string     `json:"result"`
+	// Remote is the URL of the repo's remote that the git wrapper sent with the payload,
+	// without credentials. The phone shows it as the VM's claim.
+	Remote *string `json:"remote,omitempty"`
 	// Others names the other devices asked for the same signature at the same time (a
 	// sign-any request). The first answer from any of them ends it on all of them.
 	Others []string `json:"others,omitempty"`

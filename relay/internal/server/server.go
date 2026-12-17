@@ -85,6 +85,7 @@ type Server struct {
 
 type payloadEntry struct {
 	data    []byte
+	remote  string // the repo's remote, as the caller claims it, or ""
 	expires time.Time
 }
 

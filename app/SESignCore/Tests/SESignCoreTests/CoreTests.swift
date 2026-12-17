@@ -71,12 +71,12 @@ final class CoreTests: XCTestCase {
     }
 
     func request(key: String, data: Data, publicKey: Data, binds: [SignRequest.Bind] = [], payload: Data? = nil,
-                 state: String = "pending", expires: Int = 2_000) -> SignRequest {
+                 remote: String? = nil, state: String = "pending", expires: Int = 2_000) -> SignRequest {
         SignRequest(id: "abc", relay: "build-vm", rk: relay.rk, state: state, created: 900, expires: expires,
                     key: key, publicKey: publicKey.base64EncodedString(), data: data.base64EncodedString(), flags: 0,
                     caller: .init(uid: 1001, user: "dev", pid: 42, exe: "/usr/bin/ssh", cmdline: "ssh server",
                                   cwd: "/home/dev/project", chain: ["ssh", "bash", "claude"]),
-                    binds: binds, payload: payload?.base64EncodedString(), result: nil)
+                    binds: binds, payload: payload?.base64EncodedString(), result: nil, remote: remote)
     }
 
     func sshsig(namespace: String = "git", hash: Data, alg: String = "sha512") -> Data {
@@ -264,6 +264,58 @@ final class CoreTests: XCTestCase {
         // Hashes, the relay, and the caller's pid are left off the card.
         XCTAssertFalse(v.rows.contains { ["Tree", "Parent", "Relay"].contains($0.label) })
         XCTAssertFalse(v.rows.contains { $0.value.contains("pid ") })
+    }
+
+    func testGitShowsRemoteAsRepo() {
+        let r = request(key: "git", data: sshsig(hash: Data(SHA512.hash(data: commit))), publicKey: gitBlob, payload: commit,
+                        remote: "git@github.com:evanmroche/pve.git")
+        let v = Checks.review(r, relay: relay, context: context())
+        XCTAssertEqual(v.status, .approvable)
+        XCTAssertEqual(v.rows.first { $0.label == "Repo" }, .init("arrow.triangle.branch", "Repo", "github.com/evanmroche/pve", .vmSays))
+        XCTAssertEqual(v.rows.first { $0.label == "Folder" }, .init("folder.fill", "Folder", "/home/dev/project", .vmSays))
+        // The folder waits for "Show details".
+        XCTAssertFalse(v.visibleRows(showDetails: false).contains { $0.label == "Folder" })
+        XCTAssertTrue(v.visibleRows(showDetails: false).contains { $0.label == "Repo" })
+        XCTAssertTrue(v.hasDetails)
+    }
+
+    /// A remote the card cannot show safely falls back to the folder, as before.
+    func testGitBadRemoteShowsFolder() {
+        for bad in ["", "   ", "https://github.com/\u{202E}evil", "https://github.com/a\nb", String(repeating: "a", count: 600)] {
+            let r = request(key: "git", data: sshsig(hash: Data(SHA512.hash(data: commit))), publicKey: gitBlob, payload: commit,
+                            remote: bad)
+            let v = Checks.review(r, relay: relay, context: context())
+            XCTAssertEqual(v.status, .approvable)
+            XCTAssertEqual(v.rows.first { $0.label == "Repo" }?.value, "/home/dev/project", "\(bad.debugDescription)")
+            XCTAssertFalse(v.rows.contains { $0.label == "Folder" })
+        }
+    }
+
+    func testGitRemoteDisplay() {
+        let cases: [(String, String)] = [
+            ("git@github.com:evanmroche/pve.git", "github.com/evanmroche/pve"),
+            ("https://github.com/evanmroche/pve", "github.com/evanmroche/pve"),
+            ("https://github.com/evanmroche/pve.git/", "github.com/evanmroche/pve"),
+            ("https://x-access-token:secret@GitHub.com/acme/w.git?x=1#y", "github.com/acme/w"),
+            ("ssh://git@github.com:22/acme/w.git", "github.com/acme/w"),
+            ("ssh://git@host.example:2222/a/b.git", "host.example:2222/a/b"),
+            ("https://git.example:8443/a/b", "git.example:8443/a/b"),
+            ("git://git.example/a.git", "git.example/a"),
+            ("host:/srv/git/w.git", "host/srv/git/w"),
+            ("file:///srv/git/w.git", "/srv/git/w"),
+            ("/srv/git/w.git", "/srv/git/w"),
+            ("../sibling", "../sibling"),
+        ]
+        for (raw, want) in cases {
+            XCTAssertEqual(GitRemote.display(raw), want, raw)
+        }
+        XCTAssertNil(GitRemote.display(""))
+        XCTAssertNil(GitRemote.display("https://a\u{200B}b/c"))
+    }
+
+    func testRequestDecodesRemote() throws {
+        let json = #"{"id":"a","relay":"r","rk":"k","state":"pending","created":1,"expires":2,"key":"git","public_key":"","data":"","remote":"https://github.com/a/b"}"#
+        XCTAssertEqual(try JSONDecoder().decode(SignRequest.self, from: Data(json.utf8)).remote, "https://github.com/a/b")
     }
 
     func testGitRefusals() {

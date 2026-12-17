@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -45,6 +47,7 @@ const (
 // Size limits.
 const (
 	maxPayload  = 1 << 20
+	maxRemote   = 512
 	maxMsg      = maxPayload + 1024
 	maxSignData = 64 << 10
 	maxBinds    = 16
@@ -280,11 +283,20 @@ func (s *Server) sessionBind(st *agentConn, contents []byte) []byte {
 
 // storePayload keeps a git payload for the caller's uid, keyed by SHA-512,
 // for 120 seconds. At most maxPayloadsUID per uid. The oldest goes first.
+// An optional second string is the repo's remote, as the caller claims it.
+// A remote that is too long or not clean text is dropped; the payload is kept.
 func (s *Server) storePayload(st *agentConn, contents []byte) []byte {
 	r := sshwire.NewReader(contents)
 	p := r.String()
-	if r.Done() != nil || len(p) > maxPayload {
+	if r.Err() != nil || len(p) > maxPayload {
 		return failure
+	}
+	var remote []byte
+	if r.Done() != nil {
+		remote = r.String()
+		if r.Done() != nil {
+			return failure
+		}
 	}
 	now := s.Now()
 	sum := sha512.Sum512(p)
@@ -305,8 +317,23 @@ func (s *Server) storePayload(st *agentConn, contents []byte) []byte {
 		}
 		delete(m, oldest)
 	}
-	m[sum] = payloadEntry{data: append([]byte(nil), p...), expires: now.Add(payloadKeep)}
+	m[sum] = payloadEntry{data: append([]byte(nil), p...), remote: cleanRemote(remote), expires: now.Add(payloadKeep)}
 	return success
+}
+
+// cleanRemote returns remote as text, or "" when it is too long, is not UTF-8, or holds a
+// control or format character (a bidi override could make it read as another URL). The
+// phone shows it as the VM's claim.
+func cleanRemote(remote []byte) string {
+	if len(remote) == 0 || len(remote) > maxRemote || !utf8.Valid(remote) {
+		return ""
+	}
+	for _, c := range string(remote) {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) {
+			return ""
+		}
+	}
+	return string(remote)
 }
 
 // sshsigHash reads the hash from an sshsig signed-data blob. It returns nil
@@ -453,13 +480,17 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 	g := &reqGroup{done: make(chan struct{})}
 	// Any key can sign an sshsig blob, so look up a payload for every key.
 	// A certificate request never carries a payload.
-	var payload *string
+	var payload, remote *string
 	if h := sshsigHash(data); h != nil && !cert {
 		var key [sha512.Size]byte
 		copy(key[:], h)
 		if e, ok := s.payloads[c.UID][key]; ok && start.Before(e.expires) {
 			v := base64.StdEncoding.EncodeToString(e.data)
 			payload = &v
+			if e.remote != "" {
+				r := e.remote
+				remote = &r
+			}
 		}
 	}
 	for _, t := range ts {
@@ -486,6 +517,7 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 				Caller:    c,
 				Binds:     append([]Bind{}, st.binds...),
 				Payload:   payload,
+				Remote:    remote,
 				Others:    others,
 			},
 			seq:   s.seq,

@@ -87,20 +87,21 @@ final class DetailsTests: XCTestCase {
     parent 96fd32cd826840a4db71b868354fdf02cadea3d8
     author Alex Doe <alex@example.com> 1797465600 -0800
     committer Alex Doe <alex@example.com> 1797465600 -0800
-    """, message: String = "Add the relay\n\nIt serves the agent socket.") -> Review {
+    """, message: String = "Add the relay\n\nIt serves the agent socket.", remote: String? = nil) -> Review {
         let payload = Data((headers + "\n\n" + message + "\n").utf8)
         let r = core.request(key: "git", data: core.sshsig(hash: Data(SHA512.hash(data: payload))),
-                             publicKey: core.gitBlob, payload: payload)
+                             publicKey: core.gitBlob, payload: payload, remote: remote)
         let v = Checks.review(r, relay: core.relay, context: core.context())
         XCTAssertEqual(v.status, .approvable)
         return v
     }
 
-    /// Every essential, warning, danger, and "VM says" row is in the compact view, and details
-    /// on shows every row.
+    /// Every essential, warning, and danger row, and every "VM says" row that is not a detail, is
+    /// in the compact view, and details on shows every row.
     func assertKeepsWhatMatters(_ v: Review, mustShow: [String], file: StaticString = #filePath, line: UInt = #line) {
         let compact = v.visibleRows(showDetails: false)
-        for r in v.rows where Review.essentialLabels.contains(r.label) || [.warning, .danger, .vmSays].contains(r.style) {
+        for r in v.rows where Review.essentialLabels.contains(r.label) || [.warning, .danger].contains(r.style)
+            || (r.style == .vmSays && !Review.detailLabels.contains(r.label)) {
             XCTAssertTrue(compact.contains(r), "\(r.label) hidden", file: file, line: line)
         }
         for label in mustShow {
@@ -135,6 +136,20 @@ final class DetailsTests: XCTestCase {
         let v = gitReview()
         assertKeepsWhatMatters(v, mustShow: ["Author", "Repo", "Caller"])
         XCTAssertFalse(v.hasDetails)
+    }
+
+    func testCommitWithRemoteHidesOnlyTheFolder() {
+        let v = gitReview(remote: "https://github.com/evanmroche/pve.git")
+        assertKeepsWhatMatters(v, mustShow: ["Author", "Repo", "Caller"])
+        XCTAssertEqual(v.visibleRows(showDetails: false).first { $0.label == "Repo" }?.value, "github.com/evanmroche/pve")
+        XCTAssertEqual(v.rows.filter { !v.visibleRows(showDetails: false).contains($0) }.map(\.label), ["Folder"])
+        XCTAssertTrue(v.hasDetails)
+    }
+
+    /// A detail label never hides a warning.
+    func testDetailLabelNeverHidesAWarning() {
+        let v = review(rows: [.init("", "Folder", "x", .warning), .init("", "Folder", "y", .vmSays)])
+        XCTAssertEqual(v.visibleRows(showDetails: false).map(\.value), ["x"])
     }
 
     func testUnknownHostLoginKeepsHostRows() {
