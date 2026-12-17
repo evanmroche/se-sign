@@ -23,13 +23,16 @@ final class DeskAppDelegate: NSObject, NSApplicationDelegate {
 
 /// A second launch of the app asks the running copy (often started by launchd) to show its
 /// window: it posts "se-sign.desk.show", and the running copy answers "se-sign.desk.shown".
+/// Both carry the new copy's nonce as the object string (userInfo can be dropped), so the new
+/// copy takes only the answer to its own request.
 enum DeskNotice {
     static let show = Notification.Name("se-sign.desk.show")
     static let shown = Notification.Name("se-sign.desk.shown")
 
-    /// In the running copy: shows the window on each request.
+    /// In the running copy: shows the window on each request, at most once a second.
     final class Listener: NSObject {
         private let onShow: @MainActor () -> Void
+        private var last = Date.distantPast
 
         init(onShow: @escaping @MainActor () -> Void) {
             self.onShow = onShow
@@ -39,28 +42,34 @@ enum DeskNotice {
         }
 
         @objc private func requested(_ n: Notification) {
+            let now = Date()
+            guard now.timeIntervalSince(last) >= 1 else { return }
+            last = now
+            let nonce = n.object as? String
             Task { @MainActor in
                 self.onShow()
-                DistributedNotificationCenter.default().postNotificationName(DeskNotice.shown, object: nil, userInfo: nil,
+                DistributedNotificationCenter.default().postNotificationName(DeskNotice.shown, object: nonce, userInfo: nil,
                                                                              deliverImmediately: true)
             }
         }
     }
 
     private final class Waiter: NSObject {
+        let nonce: String
         var shown = false
-        @objc func got(_ n: Notification) { shown = true }
+        init(nonce: String) { self.nonce = nonce }
+        @objc func got(_ n: Notification) { if n.object as? String == nonce { shown = true } }
     }
 
     /// In the new copy: asks a running copy to show its window. True when one answered in time.
     static func showRunningCopy(wait: TimeInterval) -> Bool {
-        let w = Waiter()
+        let w = Waiter(nonce: UUID().uuidString)
         let c = DistributedNotificationCenter.default()
-        c.addObserver(w, selector: #selector(Waiter.got(_:)), name: shown, object: nil, suspensionBehavior: .deliverImmediately)
+        c.addObserver(w, selector: #selector(Waiter.got(_:)), name: shown, object: w.nonce, suspensionBehavior: .deliverImmediately)
         defer { c.removeObserver(w) }
         let end = Date().addingTimeInterval(wait)
         while !w.shown, Date() < end {
-            c.postNotificationName(show, object: nil, userInfo: nil, deliverImmediately: true)
+            c.postNotificationName(show, object: w.nonce, userInfo: nil, deliverImmediately: true)
             let next = min(end, Date().addingTimeInterval(0.5))
             RunLoop.current.run(until: next)
             // run(until:) returns at once when the run loop has no source yet.
