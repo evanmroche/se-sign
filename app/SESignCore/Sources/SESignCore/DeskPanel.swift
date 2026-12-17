@@ -27,9 +27,10 @@ public struct DeskCardView: View {
 
     public init(review: Review, mode: Mode, hint: String, onAnswer: @escaping (Bool) -> Void,
                 onTrust: ((String) -> Review?)? = nil, onResize: (() -> Void)? = nil,
-                onPIN: ((String) -> Void)? = nil, onDuration: ((Int) -> Void)? = nil) {
+                onPIN: ((String) -> Void)? = nil, onDuration: ((Int) -> Void)? = nil, duration: Int? = nil) {
         _review = State(initialValue: review)
-        _duration = State(initialValue: review.durations.first)
+        // A time picked on an earlier card for this request (before the PIN card) stays picked.
+        _duration = State(initialValue: duration.flatMap { review.durations.contains($0) ? $0 : nil } ?? review.durations.first)
         self.onDuration = onDuration
         _hostName = State(initialValue: review.suggestedHostName ?? "")
         self.mode = mode
@@ -271,7 +272,17 @@ public final class PanelApprover: DeskApprover {
     /// The time picked on the last card. Written on the main thread before the card answers.
     private var picked: Int?
 
+    /// The request `picked` belongs to.
+    private var pickedFor: String?
+
     public func pickedDuration() -> Int? { picked }
+
+    /// A card for a new request forgets the time picked for the last one. A PIN card that
+    /// follows the Approve card of the same request keeps it.
+    private func forget(unless id: String) {
+        if pickedFor != id { picked = nil }
+        pickedFor = id
+    }
 
     public func offerTrust(_ handler: ((String) -> Review?)?) { trustHandler = handler }
 
@@ -280,6 +291,7 @@ public final class PanelApprover: DeskApprover {
         if let others = request.others, !others.isEmpty {
             hint += " Also on \(others.joined(separator: ", "))."
         }
+        forget(unless: request.id)
         return show(review, mode: .ask, hint: hint, timeout: timeout)
     }
 
@@ -288,6 +300,7 @@ public final class PanelApprover: DeskApprover {
     }
 
     public func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? {
+        forget(unless: request.id)
         var got: String?
         let ok = show(review, mode: .pin(note), hint: "", timeout: timeout, pin: { got = $0 })
         return ok ? got : nil
@@ -301,7 +314,9 @@ public final class PanelApprover: DeskApprover {
                       pin: ((String) -> Void)? = nil) -> Bool {
         let done = DispatchSemaphore(value: 0)
         var answer = false
-        picked = nil
+        // The PIN card follows the Approve card of the same request: it starts on the time
+        // picked there.
+        let start = picked
         var panel: NSPanel?
         DispatchQueue.main.async {
             let finish: (Bool) -> Void = { ok in
@@ -316,7 +331,7 @@ public final class PanelApprover: DeskApprover {
             let view = DeskCardView(review: review, mode: mode, hint: hint, onAnswer: finish,
                                     onTrust: self.trustHandler, onResize: { resize?() },
                                     onPIN: { p in pin?(p); finish(true) },
-                                    onDuration: { self.picked = $0 })
+                                    onDuration: { self.picked = $0 }, duration: start)
             let host = NSHostingView(rootView: view)
             let p = DeskNSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                                 // Borderless: only the card shows, with no title bar buttons. Deny,

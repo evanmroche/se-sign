@@ -41,6 +41,8 @@ public struct GitSignatureCheck: RequestCheck {
             review.kindLabel = "GIT TAG SIGNATURE"
             review.verb = "Sign tag"
             if let t = obj.headers["tag"]?.first { review.rows.append(.init("tag.fill", "Tag", t)) }
+            // Which commit the tag points at: without it, a tag on the wrong commit looks the same.
+            if let o = obj.headers["object"]?.first { review.rows.append(.init("number", "Object", String(o.prefix(10)), .mono)) }
         }
         if let a = obj.headers["author"]?.first ?? obj.headers["tagger"]?.first {
             review.rows.append(.init("person.fill", obj.isTag ? "Tagger" : "Author", GitObject.who(a)))

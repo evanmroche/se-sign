@@ -17,10 +17,11 @@ public struct SSHCertCheck: RequestCheck {
     public var durations: [Int] {
         keyName == "ssh-ca" ? [15 * 60, 3600, 4 * 3600, 8 * 3600] : [Self.oneTime, 15 * 60, 3600, 4 * 3600, 8 * 3600]
     }
-    /// "One time": a certificate that lets one login start in the next minute. Its key ID ends in
+    /// "One time": a certificate that lets one login start in the next 2 minutes (the YubiKey
+    /// touch, the relay round trip, and clock skew come out of that time). Its key ID ends in
     /// " once", so the host's session cap gives that session its normal cap, not the
     /// certificate's end time.
-    public static let oneTime = 60
+    public static let oneTime = 120
 
     public func check(_ review: inout Review, request r: SignRequest, data: Data, context c: CheckContext) {
         // The data must be a plain public key of a type we certify, never a certificate.

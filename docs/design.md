@@ -394,7 +394,7 @@ key equals `data`, its signature key equals the paired key with that name, its s
 verifies, and it is valid now. It also refuses any certificate that the phone would not build
 (security review `2026-12-16`): the one principal must be `se-sign-<relay name>`, the key ID
 must be `se-sign <relay name> req=<this request> until=<valid_before>`, optionally followed by
-` once` for a one-time certificate that must end within 2 minutes, it must end within
+` once` for a one-time certificate that must end within 3 minutes, it must end within
 8 hours 5 minutes, it must carry exactly the `permit-pty` extension, and no critical options. Otherwise `answer` gets `400` and the request stays pending.
 The `answer` body carries the certificate blob in `signature`.
 
@@ -495,10 +495,10 @@ device that holds the requested key.
 - Approve asks the ssh-agent to sign `data` with the key, then posts the signature. For `yk-ca`
   the desk builds the certificate exactly as the phone does (table above), for the time picked
   on the card, and the ssh-agent signs its bytes with the 9d key. The card offers **One time**
-  first: a certificate that ends 60 seconds after it is made, with ` once` at the end of its
-  key ID. It only lets the login start. The unlock helper keeps that master up to `ONCE_MAX`
-  (4h05m), and the session cap gives its connection `MAX_AGE`, like a connection without a
-  certificate. The relay
+  first: a certificate that ends 2 minutes after it is made, with ` once` at the end of its
+  key ID. It only lets the login start. The unlock helper closes that master 60 seconds after
+  its last session ends, and at `ONCE_MAX` (4h05m) at most. The session cap gives its
+  connection `MAX_AGE`, like a connection without a certificate. The relay
   verifies it as for the phone.
 
 ## Picking the signer by presence (`2026-12-16`)

@@ -9,5 +9,6 @@ SSH_CONFIG=/etc/ssh/ssh_config
 SOCK=/run/se-sign/agent.sock
 # The name of the paired CA key: ssh-ca (the phone) or yk-ca (the YubiKey on the Mac).
 CA_KEY=ssh-ca
-# How long a "One time" master stays up, in seconds (4h05m, the server's normal cap).
+# The longest a "One time" master stays up, in seconds (4h05m, the server's normal cap). It
+# closes sooner: 60 seconds after its last session ends. At least 60.
 ONCE_MAX=14700
