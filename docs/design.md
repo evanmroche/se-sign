@@ -447,7 +447,8 @@ the caller (VM says). The shortest time is selected by default.
 ### The client
 
 `se-sign cert -key <name> -in <key.pub> -out <cert.pub>` asks the relay over
-`$SSH_AUTH_SOCK` and writes the certificate. The unlock helper (`contrib/vm/se-sign-unlock`) makes an ephemeral Ed25519 key in
+`$SSH_AUTH_SOCK` and writes the certificate. With a comma list (`-key yk-ca,ssh-ca`) it first
+sends `pick@se-sign.evanmroche.com` and asks only the key that the relay picks by presence. The unlock helper (`contrib/vm/se-sign-unlock`) makes an ephemeral Ed25519 key in
 the user's runtime directory, gets a certificate for it, opens the master with it, and deletes
 the private key once the master is up. The master's timer ends at `valid_before`.
 

@@ -20,6 +20,10 @@ app is `../docs/design.md`.
   `$SSH_AUTH_SOCK` unless `-sock` is given, waits at most 75 seconds, and writes the
   certificate with mode `0600`. It needs no root and reads no config. On a denial or a
   timeout it prints `se-sign: certificate refused or timed out` and exits 1.
+  `-key` also takes a comma list, such as `yk-ca,ssh-ca`. The command then asks the relay for
+  a pick first (see "Picking the signer by presence"), prints `se-sign: asking <name>`, and
+  asks only the picked key. So the request goes to the Mac when you are at it with the
+  YubiKey in, and to the phone otherwise.
 - `se-sign-git`: git's `gpg.ssh.program`. It sends the commit to the relay, then runs
   `/usr/bin/ssh-keygen`.
 
