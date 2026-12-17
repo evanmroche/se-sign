@@ -44,6 +44,8 @@ public struct DeskCardView: View {
     /// The shared "Show details" setting. Off: the first rows, the caller, every warning, and the
     /// first two message lines. On: every row and the whole message.
     @AppStorage(Theme.showDetailsKey) private var showDetails = false
+    /// True when the card is drawn to an image, not shown in a window.
+    @Environment(\.deskCardSnapshot) private var snapshot
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -116,8 +118,8 @@ public struct DeskCardView: View {
                             }
                         }
                         .frame(width: 76, alignment: .leading)
-                        Text(row.value)
-                            .font(row.style == .mono || row.label == "Host key" ? .system(.callout, design: .monospaced) : .callout)
+                        Text(row.displayValue)
+                            .font(row.isMono ? .system(.callout, design: .monospaced) : .callout)
                             .fontWeight(.medium)
                             .foregroundStyle(valueColor(row.style))
                             .textSelection(.enabled)
@@ -219,10 +221,19 @@ public struct DeskCardView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill").foregroundStyle(.secondary).frame(width: 22)
                     // A secure field: the PIN is never shown, and it goes to ssh-add through a pipe.
-                    SecureField("YubiKey PIN", text: $pin)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($pinFocused)
-                        .onSubmit(submitPIN)
+                    if snapshot {
+                        // ImageRenderer cannot draw an AppKit text field, so a preview gets a drawn one.
+                        Text("YubiKey PIN").font(.callout).foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline))
+                    } else {
+                        SecureField("YubiKey PIN", text: $pin)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($pinFocused)
+                            .onSubmit(submitPIN)
+                    }
                 }
                 HStack(spacing: 10) {
                     Button { onAnswer(false) } label: {
@@ -421,11 +432,25 @@ final class DeskNSPanel: NSPanel {
     }
 }
 
+private struct DeskCardSnapshotKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// True when a card is drawn to an image (previews and tests).
+    var deskCardSnapshot: Bool {
+        get { self[DeskCardSnapshotKey.self] }
+        set { self[DeskCardSnapshotKey.self] = newValue }
+    }
+}
+
 /// Renders the card to a PNG, for previews and tests.
 @MainActor
 public enum DeskCardRenderer {
-    public static func png(_ review: Review, mode: DeskCardView.Mode, hint: String) -> Data? {
+    public static func png(_ review: Review, mode: DeskCardView.Mode, hint: String, showDetails: Bool = false) -> Data? {
+        // A private store, so a preview never changes the owner's "Show details" setting.
+        let store = UserDefaults(suiteName: "se-sign-desk-preview") ?? .standard
+        store.set(showDetails, forKey: Theme.showDetailsKey)
         let r = ImageRenderer(content: DeskCardView(review: review, mode: mode, hint: hint, onAnswer: { _ in })
+            .defaultAppStorage(store)
+            .environment(\.deskCardSnapshot, true)
             .environment(\.colorScheme, .dark).padding(24).background(Color.black.opacity(0.85)))
         r.scale = 2
         guard let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
