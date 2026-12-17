@@ -10,7 +10,7 @@ final class DeskKeyTests: XCTestCase {
     var dir = URL(fileURLWithPath: "/tmp")
     var agentPID: Int32 = 0
     var sock = ""
-    let pin = "123456"
+    let pin = "975310"  // Not a part of any test serial, so a PIN in the ykman log is a real leak.
     let serial = "12345678"
 
     @discardableResult
@@ -41,15 +41,17 @@ final class DeskKeyTests: XCTestCase {
         ssh-keygen -q -t ecdsa -b 256 -N '' -C 'Public key for Digital Signature' -f \(dir.path)/k9c && \
         ssh-keygen -q -t ecdsa -b 256 -N '' -C 'Public key for PIV Authentication' -f \(dir.path)/k9a && \
         ssh-keygen -q -t ecdsa -b 256 -N '' -C 'Public key for Key Management' -f \(dir.path)/k9d && \
-        ssh-keygen -e -m PKCS8 -f \(dir.path)/k9d.pub > \(dir.path)/new.pem && \
-        ssh-keygen -e -m PKCS8 -f \(dir.path)/k9a.pub > \(dir.path)/export-9a.pem && \
-        ssh-keygen -e -m PKCS8 -f \(dir.path)/k9c.pub > \(dir.path)/export-9c.pem && \
         echo \(serial) > \(dir.path)/serials && \
         eval $(ssh-agent -a \(sock) -s) >/dev/null && echo $SSH_AGENT_PID && \
         SSH_AUTH_SOCK=\(sock) ssh-add -q \(dir.path)/k9c \(dir.path)/k9a
         """)
         XCTAssertEqual(st, 0, out)
         agentPID = Int32(out.split(separator: "\n").first.map(String.init) ?? "0") ?? 0
+        // The PEMs ykman writes: SPKI with the named curve. macOS ssh-keygen (LibreSSL) can write
+        // the curve's full parameters instead, which ykman never does, so build them here.
+        try writePEM(from: "k9d.pub", to: "new.pem")
+        try writePEM(from: "k9a.pub", to: "export-9a.pem")
+        try writePEM(from: "k9c.pub", to: "export-9c.pem")
         try writeFakeYkman()
         // One Yubico USB device, whatever is plugged into the Mac that runs the tests.
         YubiKeyManager.usbDeviceCount = { 1 }
@@ -74,6 +76,20 @@ final class DeskKeyTests: XCTestCase {
         let calls = log.split(separator: "\n").filter { $0 != "has a tty" && $0 != "list --serials" }
         XCTAssertFalse(calls.isEmpty, "no ykman call", file: file, line: line)
         for c in calls { XCTAssertTrue(c.hasPrefix("--device \(serial) piv "), "not pinned: \(c)", file: file, line: line) }
+    }
+
+    /// Writes the public key of an OpenSSH P-256 `.pub` file as a named-curve SPKI PEM.
+    func writePEM(from pub: String, to name: String) throws {
+        let line = try String(contentsOf: dir.appendingPathComponent(pub), encoding: .utf8)
+        let parts = line.split(separator: " ")
+        let blob = try XCTUnwrap(parts.count >= 2 ? Data(base64Encoded: String(parts[1])) : nil)
+        let point = try XCTUnwrap(DeskKeyRules.p256Point(fromSSHBlob: blob))
+        let spki: [UInt8] = [0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+                             0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00]
+        let b64 = (Data(spki) + point).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        try "-----BEGIN PUBLIC KEY-----\n\(b64)\n-----END PUBLIC KEY-----\n"
+            .write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        XCTAssertEqual(DeskKeyRules.p256Point(fromPEM: try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)), point)
     }
 
     /// A fake ykman: logs its arguments, reads the PIN from stdin, and answers like ykman 5.
