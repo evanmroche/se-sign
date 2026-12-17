@@ -30,8 +30,13 @@ Each developer's settings live in one file, `~/.config/se-sign/build.env` (or th
 ```bash
 mkdir -p ~/.config/se-sign
 cp app/build.env.example ~/.config/se-sign/build.env   # then put in your own values
+./install.sh --phone    # from the repo root: checks the tools, builds, and installs on SESIGN_DEVICE
+```
+
+`./install.sh --phone` runs `app/build.sh install`. For other builds, call `build.sh` directly:
+
+```bash
 app/build.sh            # signed build for a generic iOS device
-app/build.sh install    # signed build for SESIGN_DEVICE, then install it on the iPhone
 app/build.sh sim        # unsigned simulator build (CI; uses build.env.example with no dotfile)
 ```
 
@@ -87,7 +92,7 @@ signature needs a touch.
 
 ### The menu bar app
 
-`install.sh` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent runs
+`./install.sh --mac` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent runs
 it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
 - **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
@@ -125,7 +130,7 @@ fingerprint as a second line of `/etc/se-sign/ca.fp`. On the relay host,
 Install, pair, and use:
 
 ```bash
-app/desk/install.sh                         # build, install the app and ~/.local/bin/se-sign-desk, start the LaunchAgent se-sign.desk
+./install.sh --mac                          # from the repo root: build, install the app and ~/.local/bin/se-sign-desk, start the LaunchAgent se-sign.desk
 # on the relay host: sudo se-sign pair   (copy the link)
 ~/.local/bin/se-sign-desk pair '<link>'     # registers yk-git, yk-login, and yk-ca as device mac-desk
 ~/.local/bin/se-sign-desk list
@@ -138,7 +143,7 @@ git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add
 The desk keeps its state (paired relays, keys, host pins, the transport key, the device name,
 the icons) in
 `~/.config/se-sign/desk`, mode `0700`. On its first run it moves the state of an older install
-from `~/Library/Application Support/SE Sign Desk` there, and `install.sh` replaces the older
+from `~/Library/Application Support/SE Sign Desk` there, and `./install.sh --mac` replaces the older
 LaunchAgent label. `$SESIGN_DESK_HOME` sets another folder (tests use it).
 
 The YubiKey must be loaded in the agent (`ssh-add -s <PKCS#11 library>`, for example the one
