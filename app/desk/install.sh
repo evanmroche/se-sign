@@ -4,13 +4,14 @@
 # binary), and a LaunchAgent that runs the app. Run without sudo, from anywhere.
 #   app/desk/install.sh            build, install, and start
 #   app/desk/install.sh --dry-run  print the steps, change nothing
-#   app/desk/install.sh --remove   stop and remove the LaunchAgent, the app, and the command
+#   app/desk/install.sh --remove   stop and remove the LaunchAgent, the app, the command, and
+#                                  the files of a failed install
 #   (--dry-run works with --remove too, in either order)
 #   app/desk/install.sh --stage <dir> [--commit <sha>]
 #                                  build, then write only <dir>/SE Sign Desk.app (signed ad hoc).
 #                                  No LaunchAgent, no link, no state.
-#                                  --commit sets the build (CFBundleVersion). Without it, bundle.sh
-#                                  reads the short commit from git.
+#                                  --commit sets the app's commit (SESignCommit). Without it,
+#                                  bundle.sh reads the short commit from git.
 # The root ./install.sh --mac calls this script. Use that one.
 # The desk keeps its pairing state in ~/.config/se-sign/desk. On its first run it moves the
 # state of an older install from ~/Library/Application Support/SE Sign Desk there.
@@ -47,6 +48,7 @@ bin="$HOME/.local/bin"
 label="se-sign.desk"
 app="$HOME/Applications/SE Sign Desk.app"
 new="$app.new"
+staging="$HOME/Applications/.se-sign-desk-build"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 state="$HOME/.config/se-sign/desk"
 uid=$(id -u)
@@ -66,14 +68,14 @@ if [ "$REMOVE" = 1 ]; then
   step "pkill -x se-sign-desk || true"
   step "$lsregister -u '$app' || true"
   step "rm -f '$plist' '$bin/se-sign-desk'"
-  step "rm -rf '$app'"
+  step "rm -rf '$app' '$new' '$app.old' '$staging'"
   echo "removed. The pairing files stay in $state."
   exit 0
 fi
 [ "$(id -u)" != 0 ] || { echo "do not run as root" >&2; exit 1; }
 # Build the binary, bundle it into the folder $1, and seal the bundle with an ad hoc signature,
 # so its Info.plist and resources belong to the binary. The bundle gets version 0.0.0 and the
-# short git commit (or --commit) as its build.
+# short git commit (or --commit) in SESignCommit.
 build_app() {
   step "swift build -c release --package-path '$here/../SESignCore' --product se-sign-desk"
   step "mkdir -p '$1'"
@@ -94,7 +96,11 @@ fi
 step "mkdir -p '$bin' '$HOME/Library/LaunchAgents' '$HOME/Library/Logs'"
 # Build the new bundle next to the old one, as $new. A failure before the swap leaves the old
 # app as it was.
-staging="$HOME/Applications/.se-sign-desk-build"
+# A failure before the swap removes the half-built bundle. A dry run changes nothing, so it
+# sets no trap.
+if [ "$DRY" = 0 ]; then
+  trap 'rm -rf "$staging" "$new"' EXIT
+fi
 build_app "$staging"
 step "rm -rf '$new'"
 step "mv '$staging/SE Sign Desk.app' '$new'"
@@ -109,7 +115,9 @@ step "plutil -lint '$plist' >/dev/null"
 # Swap the new bundle in, just before the LaunchAgent restarts.
 step "rm -rf '$app.old'"
 step "[ ! -e '$app' ] || mv '$app' '$app.old'"
-step "mv '$new' '$app'"
+# If the new bundle does not move in, put the old app back.
+step "mv '$new' '$app' || { [ ! -e '$app.old' ] || mv '$app.old' '$app'; exit 1; }"
+[ "$DRY" = 1 ] || trap - EXIT
 step "rm -rf '$app.old'"
 # Register the app, so Spotlight and Finder find it at once (the only way back with the icon off).
 step "$lsregister -f '$app'"

@@ -2,8 +2,9 @@
 # Assembles the app bundle of SE Sign Desk from a built binary. It does not sign the bundle.
 #   app/desk/bundle.sh <binary> <out-dir> [build]
 # It creates <out-dir>/SE Sign Desk.app with the binary, Info.plist, and the icons. The version
-# is always 0.0.0. The build (CFBundleVersion) is the short git commit: the build argument, or
-# `git rev-parse --short HEAD` when this folder is in a git tree, or 0.
+# is always 0.0.0. SESignCommit is the short git commit: the build argument, or
+# `git rev-parse --short HEAD` when this folder is in this repo's git tree, or 0.
+# CFBundleVersion is a number: `git rev-list --count HEAD` in this repo's git tree, or 0.
 # install.sh calls it and signs the bundle ad hoc.
 set -eu
 [ $# -ge 2 ] && [ $# -le 3 ] || {
@@ -13,9 +14,18 @@ set -eu
 binary=$1
 out=$2
 here=$(cd "$(dirname "$0")" && pwd)
-build=${3:-}
-[ -n "$build" ] || build=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || true)
-[ -n "$build" ] || build=0
+commit=${3:-}
+count=""
+# Use git only when the git tree is this repo. A copy of the source in another git tree (for
+# example a folder in a different repo) must not take that repo's commit.
+repo=$(cd "$here/../.." && pwd -P)
+top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
+if [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$repo" ]; then
+  [ -n "$commit" ] || commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || true)
+  count=$(git -C "$here" rev-list --count HEAD 2>/dev/null || true)
+fi
+[ -n "$commit" ] || commit=0
+case "$count" in ''|*[!0-9]*) count=0 ;; esac
 app="$out/SE Sign Desk.app"
 [ -f "$binary" ] || { echo "no binary at $binary" >&2; exit 1; }
 
@@ -26,7 +36,7 @@ install -m 0644 "$here/Info.plist" "$app/Contents/Info.plist"
 install -m 0644 "$here/SESign.icns" "$here/MenuBarIcon.png" "$here/MenuBarIcon@2x.png" \
   "$app/Contents/Resources/"
 
-# Stamps one string key in the copy of Info.plist. PlistBuddy is on every Mac. Elsewhere
+# Stamps one string key in the copy of Info.plist. The key must be in Info.plist. PlistBuddy is on every Mac. Elsewhere
 # (a Linux test run), python3 plistlib does the same.
 set_key() {
   if [ -x /usr/libexec/PlistBuddy ]; then
@@ -42,7 +52,8 @@ with open(p, "wb") as f:
   fi
 }
 set_key CFBundleShortVersionString 0.0.0
-set_key CFBundleVersion "$build"
+set_key CFBundleVersion "$count"
+set_key SESignCommit "$commit"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$app/Contents/Info.plist" >/dev/null
 fi
