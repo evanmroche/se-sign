@@ -168,9 +168,16 @@ The signature does not bind a commit to `main`. Whoever controls the remote can 
 commit that the owner signed, for example one from another branch. They can also hold updates
 back. Keep `main` protected. If that matters to you, keep the setting off.
 
-A merge in the GitHub web page makes a commit that GitHub signs. The desk does not trust that
-key, so it refuses the update. Merge on your Mac with a signed commit
-(`git merge --ff-only` or `git merge -S`), then push.
+The desk checks only the newest commit of `main`. That commit must carry your signature when it
+reaches `main`:
+
+- Sign each commit when you make it. A machine without `se-sign-git-setup` makes unsigned
+  commits. Check with `git log -1 --format=%G?`: `N` means no signature.
+- Do not use the merge buttons in the GitHub web page. **Rebase and merge** makes new commits
+  without your signature. **Merge** and **Squash and merge** make a commit that GitHub signs.
+  The desk does not trust the GitHub key, so it refuses the update.
+- Land a pull request from your Mac. Run `git merge --ff-only <branch>` or `git merge -S <branch>`
+  on `main`, then `git push origin main`. GitHub then marks the pull request as merged.
 
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:
