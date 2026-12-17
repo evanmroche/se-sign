@@ -29,8 +29,11 @@ enum UpdateLogic {
 
     /// The start of each stage folder's name, next to the app. Each attempt adds a random part.
     static let stagePrefix = ".se-sign-desk-staged-"
-    /// Launches of an updated app that reach no relay before it rolls back.
+    /// Quick launches of an updated app that crashed before it reached a relay. The next quick
+    /// launch rolls back, so the count is `crashLoopLaunches + 1` at the rollback.
     static let crashLoopLaunches = 3
+    /// A launch less than this many seconds after the one before counts as a quick launch.
+    static let quickLaunch: TimeInterval = 300
     static let untrusted = "Newest commit is not signed by a trusted key"
     /// The paths that go into the iPhone app.
     static let phonePaths = ["app/App", "app/Content", "app/Service", "app/SESignCore", "app/project.yml"]
@@ -65,6 +68,15 @@ enum UpdateLogic {
     }
 
     static func short(_ commit: String) -> String { String(commit.prefix(7)) }
+
+    /// The launch count for this launch. `record` is the launch-count file: "<count> <unix time>"
+    /// of the launch before. A quick launch adds 1 to that count. Any other launch starts at 1.
+    static func launchCount(record: String, now: TimeInterval) -> Int {
+        let parts = record.split(whereSeparator: \.isWhitespace)
+        guard parts.count == 2, let n = Int(parts[0]), n > 0, let t = TimeInterval(parts[1]),
+              now >= t, now - t < quickLaunch else { return 1 }
+        return n + 1
+    }
 
     /// A commit stamp in Info.plist (SESignCommit): 7 to 64 lower-case hex digits.
     static func isStamp(_ s: String) -> Bool {
@@ -602,8 +614,29 @@ enum UpdateWorker {
     static var markerURL: URL { configDir.appendingPathComponent("staged.json") }
     /// The commit that source.json named before the last swap. A rollback restores it.
     static var previousCommitURL: URL { configDir.appendingPathComponent("previous-commit") }
-    /// How many times the updated app started without reaching a relay.
+    /// "<count> <unix time>": the quick launches of the updated app, and the time of the last one.
     static var launchCountURL: URL { configDir.appendingPathComponent("launch-count") }
+    /// The commit that a rollback removed. A check does not install it again.
+    static var failedCommitURL: URL { configDir.appendingPathComponent("failed-commit") }
+
+    /// The commit in failed-commit, when it is a full commit ID.
+    static func failedCommit() -> String? {
+        let text = (try? String(contentsOf: failedCommitURL, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let text, UpdateLogic.isCommit(text) else { return nil }
+        return text
+    }
+
+    static func clearFailedCommit() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: failedCommitURL.path) else { return }
+        do {
+            try fm.removeItem(at: failedCommitURL)
+            log("deleted \(failedCommitURL.path)")
+        } catch {
+            log("cannot delete \(failedCommitURL.path): \(error.localizedDescription)")
+        }
+    }
 
     struct Staged: Codable {
         var dir: String
@@ -716,8 +749,12 @@ enum UpdateWorker {
     }
 
     /// At start, before the first poll. When an update kept the previous app, it counts this
-    /// launch. At `crashLoopLaunches` launches that reached no relay, it swaps the previous app
-    /// back and restores its commit in source.json. True: it rolled back, and the desk must restart.
+    /// launch. A launch less than `quickLaunch` after the one before adds 1. Any other launch
+    /// starts the count at 1. A good poll deletes the count. So each quick launch shows that the
+    /// launch before it ended before it reached a relay. When the count passes
+    /// `crashLoopLaunches`, 3 launches crashed: it swaps the previous app back, keeps the failed
+    /// commit in failed-commit, and restores the previous commit in source.json. True: it rolled
+    /// back, and the desk must restart.
     static func noteLaunch(installed: URL) -> Bool {
         let fm = FileManager.default
         guard installed.pathExtension == "app" else { return false }
@@ -726,27 +763,37 @@ enum UpdateWorker {
             clearRollback()
             return false
         }
+        let now = Date().timeIntervalSince1970
         let text = (try? String(contentsOf: launchCountURL, encoding: .utf8)) ?? ""
-        let count = (Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) + 1
-        guard count >= UpdateLogic.crashLoopLaunches else {
+        let count = UpdateLogic.launchCount(record: text, now: now)
+        guard count > UpdateLogic.crashLoopLaunches else {
             do {
-                try Data("\(count)\n".utf8).write(to: launchCountURL, options: .atomic)
+                try Data("\(count) \(Int(now))\n".utf8).write(to: launchCountURL, options: .atomic)
             } catch {
                 log("cannot write \(launchCountURL.path): \(error.localizedDescription)")
             }
-            log("launch \(count) of the updated app before it reaches a relay")
+            log("quick launch \(count) of the updated app before it reaches a relay")
             return false
         }
-        log("the updated app started \(count) times and reached no relay: rolling back to \(previous.path)")
+        log("the updated app crashed \(count - 1) times before it reached a relay: rolling back to \(previous.path)")
         let prior = (try? String(contentsOf: previousCommitURL, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard swapBack(installed, with: previous) else { return false }
         clearRollback()
-        if let prior, UpdateLogic.isCommit(prior),
-           let data = try? Data(contentsOf: sourceURL), let s = UpdateLogic.parseSource(data) {
-            do { try writeSource(s, commit: prior) } catch { log(UpdateError.text(error)) }
+        if let data = try? Data(contentsOf: sourceURL), let s = UpdateLogic.parseSource(data) {
+            do {
+                try Data((s.commit + "\n").utf8).write(to: failedCommitURL, options: .atomic)
+                log("failed-commit: \(s.commit). Checks skip it")
+            } catch {
+                log("cannot write \(failedCommitURL.path): \(error.localizedDescription)")
+            }
+            if let prior, UpdateLogic.isCommit(prior) {
+                do { try writeSource(s, commit: prior) } catch { log(UpdateError.text(error)) }
+            } else {
+                log("no valid previous commit: source.json stays")
+            }
         } else {
-            log("no valid previous commit: source.json stays")
+            log("no valid source.json: source.json stays, and no failed-commit")
         }
         return true
     }
@@ -960,11 +1007,18 @@ final class Updater: ObservableObject {
         phase = .checking
         log("checking \(src.repo) origin/\(src.branch)")
         do {
-            let found = try await Task.detached {
-                try UpdateWorker.check(UpdateWorker.base(src, stamped: mark), pending: pending)
+            let (found, failed) = try await Task.detached {
+                try (UpdateWorker.check(UpdateWorker.base(src, stamped: mark), pending: pending),
+                     UpdateWorker.failedCommit())
             }.value
             lastChecked = Date()
             phoneNote = found.phoneStale ? "iPhone app: rebuild with ./install.sh --phone" : nil
+            // A rollback removed this commit: do not install it again.
+            if found.candidate, found.newest == failed {
+                log("commit \(found.newest) crashed at launch and rolled back: skipped")
+                phase = .refused("Skipped \(UpdateLogic.short(found.newest)): it crashed at launch")
+                return nil
+            }
             if found.candidate {
                 log("commit \(found.newest) is available")
                 phase = .available(found.newest)
@@ -1090,16 +1144,22 @@ final class Updater: ObservableObject {
     }
 
     /// After each poll. At the first poll that reaches a relay, this version works: delete the
-    /// previous version that an update kept.
+    /// previous version that an update kept. When an update installed this version, and it is
+    /// not the failed commit, the failed commit goes too.
     func notePoll(reachable: [String: Bool]) {
         guard !sawGoodPoll, installedCommit == nil, reachable.values.contains(true) else { return }
         sawGoodPoll = true
         let installed = Bundle.main.bundleURL
         guard installed.pathExtension == "app" else { return }
         let previous = UpdateWorker.previousURL(for: installed)
+        let running = runningCommit
         Task.detached {
             UpdateWorker.clearRollback()
             guard FileManager.default.fileExists(atPath: previous.path) else { return }
+            if let failed = UpdateWorker.failedCommit(), let running,
+               !UpdateLogic.stampMatches(running, commit: failed), running != failed {
+                UpdateWorker.clearFailedCommit()
+            }
             do {
                 try FileManager.default.removeItem(at: previous)
                 UpdateWorker.log("this version works: deleted \(previous.path)")
