@@ -140,11 +140,65 @@ func run(onPoll: @escaping @Sendable ([String], [String: Bool]) -> Void) async {
 /// The LaunchAgent's label, which is also the app's bundle identifier.
 let launchAgentLabel = "se-sign.desk"
 
+/// The open desk.lock. It stays open, so this copy holds the lock until it ends.
+var deskLockFD: Int32 = -1
+
+/// True when this copy took the lock on store.dir/desk.lock: only one desk runs at a time.
+@MainActor
+func takeDeskLock() -> Bool {
+    let fd = open(store.dir.appendingPathComponent("desk.lock").path, O_CREAT | O_RDWR, 0o600)
+    guard fd >= 0 else { die("cannot open \(store.dir.path)/desk.lock: \(String(cString: strerror(errno)))") }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+        close(fd)
+        return false
+    }
+    deskLockFD = fd
+    return true
+}
+
+/// Asks the running desk to show its window, then brings it to the front. True when it answered.
+@MainActor
+func showAndFocusRunningCopy(wait: TimeInterval) -> Bool {
+    guard DeskNotice.showRunningCopy(wait: wait) else { return false }
+    NSRunningApplication.runningApplications(withBundleIdentifier: launchAgentLabel)
+        .first { $0.processIdentifier != getpid() }?.activate(options: [])
+    return true
+}
+
+/// The app menu, Edit, and Window. An accessory app shows no menu bar, but the key
+/// equivalents (Cmd-Q, Cmd-C, Cmd-A, Cmd-W) still work while its window is key.
+@MainActor
+func deskMainMenu() -> NSMenu {
+    let main = NSMenu()
+    func submenu(_ title: String, _ items: [(String, Selector, String)]) {
+        let m = NSMenu(title: title)
+        for (t, action, key) in items { m.addItem(NSMenuItem(title: t, action: action, keyEquivalent: key)) }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = m
+        main.addItem(item)
+    }
+    submenu("SE Sign Desk", [("Quit SE Sign Desk", #selector(NSApplication.terminate(_:)), "q")])
+    submenu("Edit", [("Copy", #selector(NSText.copy(_:)), "c"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
+    submenu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w")])
+    return main
+}
+
 /// Runs the desk as a menu bar app: the poll loop in the background, AppKit on the main thread.
-/// It never shows in the Dock. The window shows at once with `showWindow`.
+/// It never shows in the Dock. The window shows at once with `showWindow` (the `show` path).
+/// When another desk holds the lock, `show` shows that desk's window, and `run` ends with 1.
+/// launchd starts `run` again after 10 seconds, so it takes over when the other copy quits.
 @MainActor
 func startApp(showWindow: Bool) -> Never {
+    if !takeDeskLock() {
+        if showWindow {
+            _ = showAndFocusRunningCopy(wait: 1.5)
+            exit(0)
+        }
+        print("another desk is running")
+        exit(1)
+    }
     let app = NSApplication.shared
+    app.mainMenu = deskMainMenu()
     app.setActivationPolicy(.accessory)
     if Bundle.main.bundleIdentifier == nil,
        let icon = NSImage(contentsOf: store.dir.appendingPathComponent("SESign.icns")) {
@@ -185,11 +239,11 @@ case "run":
     startApp(showWindow: false)
 case "show":
     // A desk is running (the LaunchAgent's): it shows its window, and this copy ends.
-    if DeskNotice.showRunningCopy(wait: 1.5) { exit(0) }
+    if showAndFocusRunningCopy(wait: 1.5) { exit(0) }
     // The LaunchAgent is loaded but stopped (after Quit): start it, then show its window.
     if DeskNotice.startLaunchAgent(label: launchAgentLabel) {
         // Never a second desk next to the LaunchAgent's: two copies would show two cards.
-        if !DeskNotice.showRunningCopy(wait: 8) { print("SE Sign Desk is starting. Open it again in a moment.") }
+        if !showAndFocusRunningCopy(wait: 8) { print("SE Sign Desk is starting. Open it again in a moment.") }
         exit(0)
     }
     // No LaunchAgent: run the desk here.
