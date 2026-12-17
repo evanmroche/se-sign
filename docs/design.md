@@ -393,7 +393,8 @@ The relay verifies the certificate before it returns it: it parses as a user cer
 key equals `data`, its signature key equals the paired key with that name, its signature
 verifies, and it is valid now. It also refuses any certificate that the phone would not build
 (security review `2026-12-16`): the one principal must be `se-sign-<relay name>`, the key ID
-must be `se-sign <relay name> req=<this request> until=<valid_before>`, it must end within
+must be `se-sign <relay name> req=<this request> until=<valid_before>`, optionally followed by
+` once` for a one-time certificate that must end within 2 minutes, it must end within
 8 hours 5 minutes, it must carry exactly the `permit-pty` extension, and no critical options. Otherwise `answer` gets `400` and the request stays pending.
 The `answer` body carries the certificate blob in `signature`.
 
@@ -479,7 +480,8 @@ device that holds the requested key.
   like the phone's transport key, it only signs API calls.
 - It signs with two kinds of keys, and pairs whichever are present:
   - **YubiKey**, through the owner's ssh-agent (`SSH_AUTH_SOCK`, the PKCS#11 agent): `yk-git`
-    is PIV 9c and `yk-login` is PIV 9a. Each signature needs a touch. A request for a YubiKey
+    is PIV 9c, `yk-login` is PIV 9a, and `yk-ca` (an SSH certificate authority, like the
+    phone's `ssh-ca`) is PIV 9d. Each signature needs a touch. A request for a YubiKey
     key that is not in the agent is refused at once, with the reason.
   - **The Mac's own Secure Enclave**: `mac-git` and `mac-login`, P-256 keys made by the desk
     with `.privateKeyUsage` and `.biometryCurrentSet` (Touch ID, current enrolment), or
@@ -487,10 +489,16 @@ device that holds the requested key.
     its encrypted `dataRepresentation`, which only this Mac's Secure Enclave can load. They
     cannot be made or used while the screen is locked.
 - It polls each paired relay every 2 seconds (the Mac has no push). For each new request it runs
-  the same checks as the phone (`Checks`, with `yk-git` checked like `git` and `yk-login` like
-  `login`), then shows a dialog with the checked rows and **Approve** / **Deny**. A refused request
+  the same checks as the phone (`Checks`, with `yk-git` checked like `git`, `yk-login` like
+  `login`, and `yk-ca` like `ssh-ca`), then shows a dialog with the checked rows and **Approve** / **Deny**. A refused request
   shows the reason, and the dialog offers only **Deny**.
-- Approve asks the ssh-agent to sign `data` with the key, then posts the signature. The relay
+- Approve asks the ssh-agent to sign `data` with the key, then posts the signature. For `yk-ca`
+  the desk builds the certificate exactly as the phone does (table above), for the time picked
+  on the card, and the ssh-agent signs its bytes with the 9d key. The card offers **One time**
+  first: a certificate that ends 60 seconds after it is made, with ` once` at the end of its
+  key ID. It only lets the login start. The unlock helper keeps that master up to `ONCE_MAX`
+  (4h05m), and the session cap gives its connection `MAX_AGE`, like a connection without a
+  certificate. The relay
   verifies it as for the phone.
 
 ## Picking the signer by presence (`2026-12-16`)

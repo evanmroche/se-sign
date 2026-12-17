@@ -191,6 +191,8 @@ public struct ApprovalCard: View {
                 Text(v.title).font(.headline).lineLimit(2)
             }
             Spacer(minLength: 0)
+            // The relay's name: it has no row of its own.
+            Text(v.relayName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
@@ -264,9 +266,7 @@ public struct ApprovalCard: View {
     private var isFailed: Bool { if case .failed = model.phase { return true } else { return false } }
 
     /// "15 min", "1 h", "4 h", "8 h".
-    public static func label(_ seconds: Int) -> String {
-        seconds < 3600 ? "\(seconds / 60) min" : "\(seconds / 3600) h"
-    }
+    public static func label(_ seconds: Int) -> String { Review.durationLabel(seconds) }
 
     /// One button per time, like a segmented control. Buttons work in a notification view,
     /// where menus may not open.

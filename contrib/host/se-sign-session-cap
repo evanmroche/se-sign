@@ -12,8 +12,11 @@
 # - A connection that logged in with a certificate from the pinned SE Sign CA ends at the
 #   certificate's own end time, which you picked on the phone. The end time comes from sshd's
 #   own "Accepted publickey" line for the connection's client port, matched whole: the key ID
-#   holds "until=<unix>", and the line must end with the pinned CA fingerprint. The end is
+#   holds "until=<unix>", and the line must end with a pinned CA fingerprint (the phone's
+#   ssh-ca, the YubiKey's yk-ca, or both: one per line in CA_FP_FILE). The end is
 #   never later than login + HARD_MAX.
+# - A one-time certificate (key ID "... until=<unix> once") only let the login start. Its
+#   connection gets MAX_AGE from login, like a connection without a certificate.
 # - Optional: a connection that logged in with the per-login key (LOGIN_FP_FILE) skips the
 #   time picker on the phone, so it gets a short cap (LOGIN_MAX).
 # - Every other connection from SRC ends after MAX_AGE.
@@ -66,10 +69,16 @@ num MAX_AGE "$MAX_AGE"; num HARD_MAX "$HARD_MAX"; num LOGIN_MAX "$LOGIN_MAX"
 [ "$HARD_MAX" -le "$CEILING" ] || HARD_MAX=$CEILING
 [ "$MAX_AGE" -le "$HARD_MAX" ] || MAX_AGE=$HARD_MAX
 
-# The SE Sign CA key's fingerprint (SHA256:...), one line. No file or no RELAY_NAME: no
-# certificate windows, and certificate logins keep MAX_AGE.
+# The SE Sign CA keys' fingerprints (SHA256:...), one per line: the phone's ssh-ca and the
+# YubiKey's yk-ca. Other lines are ignored. No file or no RELAY_NAME: no certificate windows,
+# and certificate logins keep MAX_AGE.
 CA_FP=""
-[ -n "$RELAY_NAME" ] && [ -r "$CA_FP_FILE" ] && CA_FP=$(head -n 1 "$CA_FP_FILE" | tr -d ' \r\n')
+if [ -n "$RELAY_NAME" ] && [ -r "$CA_FP_FILE" ]; then
+  CA_FP=$(tr -d ' \r' <"$CA_FP_FILE" | grep -E '^SHA256:[A-Za-z0-9+/]+$' | head -n 4 | tr '\n' ' ')
+  CA_FP=${CA_FP% }
+fi
+# Is $1 one of the pinned CA fingerprints? Whole-word match, never a prefix.
+pinned_ca() { local f; for f in $CA_FP; do [ "$f" = "$1" ] && return 0; done; return 1; }
 LOGIN_FP=""
 [ -n "$LOGIN_FP_FILE" ] && [ -r "$LOGIN_FP_FILE" ] && LOGIN_FP=$(head -n 1 "$LOGIN_FP_FILE" | tr -d ' \r\n')
 
@@ -115,11 +124,12 @@ while read -r line; do
     port=${peer##*:}
     start=$(( $(date +%s) - age ))
     lre="^Accepted publickey for ${SSH_USER} from ${src_re} port ${port} ssh2: ECDSA (SHA256:[A-Za-z0-9+/]+)$"
-    re="^Accepted publickey for ${SSH_USER} from ${src_re} port ${port} ssh2: (ED25519|ECDSA)-CERT SHA256:[A-Za-z0-9+/]+ ID se-sign ${name_re} req=[A-Za-z0-9_-]+ until=([0-9]+) \\(serial [0-9]+\\) CA ECDSA (SHA256:[A-Za-z0-9+/]+)$"
+    re="^Accepted publickey for ${SSH_USER} from ${src_re} port ${port} ssh2: (ED25519|ECDSA)-CERT SHA256:[A-Za-z0-9+/]+ ID se-sign ${name_re} req=[A-Za-z0-9_-]+ until=([0-9]+)( once)? \\(serial [0-9]+\\) CA ECDSA (SHA256:[A-Za-z0-9+/]+)$"
     while IFS= read -r l; do
       l=${l%$'\r'}   # sshd's own log file ends lines with CR LF
-      if [ -n "$CA_FP" ] && [[ "$l" =~ $re ]] && [ "${BASH_REMATCH[3]}" = "$CA_FP" ]; then
+      if [ -n "$CA_FP" ] && [[ "$l" =~ $re ]] && pinned_ca "${BASH_REMATCH[4]}"; then
         until=${BASH_REMATCH[2]}
+        [ -n "${BASH_REMATCH[3]}" ] && until=$((start + MAX_AGE))
         [ "$until" -gt $((start + HARD_MAX)) ] && until=$((start + HARD_MAX))
         break
       fi

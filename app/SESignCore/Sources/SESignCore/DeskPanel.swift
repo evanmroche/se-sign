@@ -20,11 +20,17 @@ public struct DeskCardView: View {
     var onPIN: ((String) -> Void)?
     @State private var pin = ""
     @FocusState private var pinFocused: Bool
+    /// The time picked on the card, for methods that offer one ("One time" first).
+    @State private var duration: Int?
+    /// Called with the picked time when it changes, and once when the card shows.
+    var onDuration: ((Int) -> Void)?
 
     public init(review: Review, mode: Mode, hint: String, onAnswer: @escaping (Bool) -> Void,
                 onTrust: ((String) -> Review?)? = nil, onResize: (() -> Void)? = nil,
-                onPIN: ((String) -> Void)? = nil) {
+                onPIN: ((String) -> Void)? = nil, onDuration: ((Int) -> Void)? = nil) {
         _review = State(initialValue: review)
+        _duration = State(initialValue: review.durations.first)
+        self.onDuration = onDuration
         _hostName = State(initialValue: review.suggestedHostName ?? "")
         self.mode = mode
         self.hint = hint
@@ -40,11 +46,12 @@ public struct DeskCardView: View {
             rows
             if case .ask = mode, review.unknownHostKey != nil, onTrust != nil { trustRow }
             if !review.body.isEmpty {
-                Text(review.body.prefix(12).joined(separator: "\n"))
+                Text(review.body.joined(separator: "\n"))
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !review.durations.isEmpty, showsPicker { durationPicker }
             footer
         }
         .padding(18)
@@ -105,6 +112,38 @@ public struct DeskCardView: View {
             .disabled(hostName.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .padding(.horizontal, 12)
+    }
+
+    private var showsPicker: Bool {
+        switch mode {
+        case .ask, .pin: return true
+        case .refused: return false
+        }
+    }
+
+    /// One button per time, like the iPhone card. "One time" is selected first.
+    private var durationPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("ALLOW FOR").font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                ForEach(review.durations, id: \.self) { d in
+                    let on = duration == d
+                    Button {
+                        duration = d
+                        onDuration?(d)
+                    } label: {
+                        Text(Review.durationLabel(d)).font(.callout.weight(.semibold)).frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .foregroundStyle(on ? Color.white : Color.primary)
+                            .background(on ? Color.orange : Color(nsColor: .tertiaryLabelColor).opacity(0.35),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .onAppear { if let d = duration { onDuration?(d) } }
     }
 
     private func submitPIN() {
@@ -229,6 +268,10 @@ public final class PanelApprover: DeskApprover {
     /// Closes the card on screen, on the main thread. Set while a card is up.
     private var closeCurrent: (() -> Void)?
     private var trustHandler: ((String) -> Review?)?
+    /// The time picked on the last card. Written on the main thread before the card answers.
+    private var picked: Int?
+
+    public func pickedDuration() -> Int? { picked }
 
     public func offerTrust(_ handler: ((String) -> Review?)?) { trustHandler = handler }
 
@@ -258,6 +301,7 @@ public final class PanelApprover: DeskApprover {
                       pin: ((String) -> Void)? = nil) -> Bool {
         let done = DispatchSemaphore(value: 0)
         var answer = false
+        picked = nil
         var panel: NSPanel?
         DispatchQueue.main.async {
             let finish: (Bool) -> Void = { ok in
@@ -271,7 +315,8 @@ public final class PanelApprover: DeskApprover {
             var resize: (() -> Void)?
             let view = DeskCardView(review: review, mode: mode, hint: hint, onAnswer: finish,
                                     onTrust: self.trustHandler, onResize: { resize?() },
-                                    onPIN: { p in pin?(p); finish(true) })
+                                    onPIN: { p in pin?(p); finish(true) },
+                                    onDuration: { self.picked = $0 })
             let host = NSHostingView(rootView: view)
             let p = DeskNSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                                 // Borderless: only the card shows, with no title bar buttons. Deny,

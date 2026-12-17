@@ -378,6 +378,9 @@ const (
 	certMaxLife  = 8*60*60 + 5*60 // 8h05m, in seconds
 	certPastSkew = 5 * 60         // valid after may be up to 5 minutes ago
 	certNextSkew = 60             // valid after may be up to 1 minute ahead
+	// A one-time certificate (key ID ends in " once") lets one login start
+	// within 60 seconds. The extra minute covers clock skew.
+	certOnceLife = 2 * 60
 )
 
 // checkCert accepts a certificate blob only when it is the certificate the
@@ -464,12 +467,18 @@ func (s *Server) checkCertTimes(r *request, cert *ssh.Certificate) error {
 	if m[1] != strconv.FormatInt(before, 10) {
 		return errors.New("certificate key ID until= is not valid before")
 	}
+	// A one-time certificate is only a login window. The host's session cap
+	// gives its session the normal cap, so it must end soon.
+	if m[2] != "" && before-now > certOnceLife {
+		return errors.New("one-time certificate lasts too long")
+	}
 	return nil
 }
 
-// certKeyID matches "se-sign <relay name> req=<request id> until=<digits>".
+// certKeyID matches "se-sign <relay name> req=<request id> until=<digits>",
+// with " once" at the end for a one-time certificate.
 func certKeyID(name, id string) *regexp.Regexp {
-	return regexp.MustCompile(`^se-sign ` + regexp.QuoteMeta(name) + ` req=` + regexp.QuoteMeta(id) + ` until=(\d+)$`)
+	return regexp.MustCompile(`^se-sign ` + regexp.QuoteMeta(name) + ` req=` + regexp.QuoteMeta(id) + ` until=(\d+)( once)?$`)
 }
 
 // handleAnswer takes the phone's approval or denial. An approval passes on

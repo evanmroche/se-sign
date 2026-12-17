@@ -28,9 +28,11 @@ public struct GitSignatureCheck: RequestCheck {
             return review.refuse("Commit text has hidden control characters")
         }
         review.title = obj.subject.isEmpty ? "(no message)" : obj.subject
-        review.body = Array(obj.bodyLines.prefix(40))
-        if obj.bodyLines.count > 40 { review.body.append("... \(obj.bodyLines.count - 40) more lines") }
-        // Every header is shown. Unusual ones (encoding, mergetag, extra headers) get a warning.
+        review.body = Array(obj.bodyLines.prefix(Self.bodyLines))
+        if obj.bodyLines.count > Self.bodyLines { review.body.append("... \(obj.bodyLines.count - Self.bodyLines) more lines") }
+        // The card shows only what the owner can judge: who, where, and anything unusual. Tree and
+        // parent hashes are left out. Unusual headers (encoding, mergetag, extra headers) still
+        // get a warning row.
         let known: Set<String> = ["tree", "parent", "author", "committer", "object", "type", "tag", "tagger"]
         for (k, values) in obj.headers.sorted(by: { $0.key < $1.key }) where !known.contains(k) {
             review.rows.append(.init("exclamationmark.triangle.fill", "Header", "\(k) (\(values.count))", .warning))
@@ -39,17 +41,12 @@ public struct GitSignatureCheck: RequestCheck {
             review.kindLabel = "GIT TAG SIGNATURE"
             review.verb = "Sign tag"
             if let t = obj.headers["tag"]?.first { review.rows.append(.init("tag.fill", "Tag", t)) }
-            if let o = obj.headers["object"]?.first { review.rows.append(.init("number", "Object", String(o.prefix(10)), .mono)) }
         }
         if let a = obj.headers["author"]?.first ?? obj.headers["tagger"]?.first {
-            review.rows.append(.init("person.fill", obj.isTag ? "Tagger" : "Author", GitObject.person(a)))
+            review.rows.append(.init("person.fill", obj.isTag ? "Tagger" : "Author", GitObject.who(a)))
         }
-        if let t = obj.headers["tree"]?.first { review.rows.append(.init("tree", "Tree", String(t.prefix(10)), .mono)) }
-        let parents = obj.headers["parent"] ?? []
-        if !obj.isTag {
-            review.rows.append(.init("arrow.triangle.merge", parents.count > 1 ? "Parents" : "Parent",
-                                     parents.isEmpty ? "none (first commit)" : parents.map { String($0.prefix(10)) }.joined(separator: " "),
-                                     .mono))
+        if (obj.headers["parent"] ?? []).count > 1 {
+            review.rows.append(.init("arrow.triangle.merge", "Merge", "\(obj.headers["parent"]!.count) parents"))
         }
         if let cwd = r.caller?.cwd, !cwd.isEmpty { review.rows.append(.init("folder.fill", "Repo", cwd, .vmSays)) }
         review.status = .approvable
@@ -57,6 +54,9 @@ public struct GitSignatureCheck: RequestCheck {
 }
 
 extension GitSignatureCheck {
+    /// The most message lines the card shows after the subject.
+    static let bodyLines = 6
+
     /// Control and format characters, except tab and newline.
     static func hidden(_ u: Unicode.Scalar) -> Bool {
         if u == "\n" || u == "\t" { return false }

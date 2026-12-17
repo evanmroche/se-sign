@@ -69,6 +69,12 @@ public struct Review: Equatable {
 
     mutating func refuse(_ why: String) { status = .refused(why) }
 
+    /// "One time", "15 min", "1 h", "4 h", "8 h".
+    public static func durationLabel(_ seconds: Int) -> String {
+        if seconds == SSHCertCheck.oneTime { return "One time" }
+        return seconds < 3600 ? "\(seconds / 60) min" : "\(seconds / 3600) h"
+    }
+
     public init(method: String, status: Status, kindLabel: String, icon: String, verb: String, title: String,
                 rows: [Row], body: [String], unknownHostKey: String?, relayName: String, durations: [Int] = [],
                 suggestedHostName: String? = nil) {
@@ -139,6 +145,8 @@ public enum Checks {
         // data. Each check is still the full check for its kind.
         LoginOrSignatureCheck(keyName: "yk-login"), LoginOrSignatureCheck(keyName: "yk-git"),
         SSHLoginCheck(keyName: "mac-login"), GitSignatureCheck(keyName: "mac-git"),
+        // The YubiKey as an SSH certificate authority, like the phone's ssh-ca.
+        SSHCertCheck(keyName: "yk-ca"),
     ]
 
     public static func check(for keyName: String) -> RequestCheck? { all.first { $0.keyName == keyName } }
@@ -161,11 +169,8 @@ public enum Checks {
         guard let mine = c.keyBlobs[m.keyName], pk == mine else { review.refuse("Unknown key"); return review }
         m.check(&review, request: r, data: data, context: c)
         review.durations = m.durations
+        // The relay's name is in the card's header, so it gets no row.
         review.rows += callerRows(r)
-        review.rows.append(.init("server.rack", "Relay", relay.name))
-        if let others = r.others, !others.isEmpty {
-            review.rows.append(.init("rectangle.stack", "Also asked", others.joined(separator: ", ") + " (first answer wins)"))
-        }
         if case .refused = review.status { return review }
         if r.state != "pending" {
             // A sign-any request answered on another device ends as failed, with "approved on
@@ -183,12 +188,14 @@ public enum Checks {
 
     // MARK: Caller (the relay host's claim)
 
+    /// "git < bash < claude, as dev": at most 3 programs of the chain, and the user. No pid.
     static func callerRows(_ r: SignRequest) -> [Review.Row] {
         guard let c = r.caller else { return [] }
         var parts: [String] = []
-        if let chain = c.chain, !chain.isEmpty { parts.append(chain.joined(separator: " < ")) }
+        if let chain = c.chain, !chain.isEmpty {
+            parts.append(chain.prefix(3).joined(separator: " < ") + (chain.count > 3 ? " < ..." : ""))
+        }
         if let u = c.user { parts.append("as \(u)") }
-        if let pid = c.pid { parts.append("pid \(pid)") }
         guard !parts.isEmpty else { return [] }
         return [.init("terminal", "Caller", parts.joined(separator: ", "), .vmSays)]
     }
@@ -227,6 +234,14 @@ public struct GitObject {
         while rest.first?.isEmpty == true { rest.removeFirst() }
         while rest.last?.isEmpty == true { rest.removeLast() }
         bodyLines = rest
+    }
+
+    /// "Alex Doe <a@x> 1797465600 -0800" -> "Alex Doe <a@x>". The date is the signer's own
+    /// claim, so the card leaves it out.
+    public static func who(_ s: String) -> String {
+        let parts = s.split(separator: " ")
+        guard parts.count >= 3, TimeInterval(parts[parts.count - 2]) != nil else { return s }
+        return parts.dropLast(2).joined(separator: " ")
     }
 
     /// "Alex Doe <a@x> 1797465600 -0800" -> "Alex Doe <a@x>, 16 Dec 2026 13:00".

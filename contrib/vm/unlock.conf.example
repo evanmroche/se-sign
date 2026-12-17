@@ -7,5 +7,7 @@ HOST=server
 SSH_CONFIG=/etc/ssh/ssh_config
 # The relay's agent socket.
 SOCK=/run/se-sign/agent.sock
-# The name of the paired CA key on the phone.
+# The name of the paired CA key: ssh-ca (the phone) or yk-ca (the YubiKey on the Mac).
 CA_KEY=ssh-ca
+# How long a "One time" master stays up, in seconds (4h05m, the server's normal cap).
+ONCE_MAX=14700

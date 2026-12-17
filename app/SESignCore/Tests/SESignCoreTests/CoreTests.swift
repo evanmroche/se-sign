@@ -199,6 +199,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(v.title, "root@server")
         XCTAssertNil(v.unknownHostKey)
         XCTAssertTrue(v.rows.contains { $0.label == "Caller" && $0.style == .vmSays })
+        // A trusted host shows no fingerprint and no separate user row: the title says it.
+        XCTAssertFalse(v.rows.contains { $0.label == "Host key" || $0.label == "User" })
     }
 
     func testLoginUnknownHostIsRedButApprovable() {
@@ -258,8 +260,10 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(v.status, .approvable)
         XCTAssertEqual(v.title, "Add the relay")
         XCTAssertEqual(v.body, ["It serves the agent socket."])
-        XCTAssertTrue(v.rows.contains { $0.label == "Parent" && $0.value == "96fd32cd82" })
         XCTAssertTrue(v.rows.contains { $0.label == "Repo" && $0.style == .vmSays })
+        // Hashes, the relay, and the caller's pid are left off the card.
+        XCTAssertFalse(v.rows.contains { ["Tree", "Parent", "Relay"].contains($0.label) })
+        XCTAssertFalse(v.rows.contains { $0.value.contains("pid ") })
     }
 
     func testGitRefusals() {
@@ -434,7 +438,10 @@ final class CertificateTests: XCTestCase {
         let ok = review(subjectEd25519())
         XCTAssertEqual(ok.status, .approvable)
         XCTAssertEqual(ok.durations, [900, 3600, 14400, 28800])
-        XCTAssertTrue(ok.rows.contains { $0.value == "se-sign-build-vm" })
+        XCTAssertEqual(ok.title, "SSH access for build-vm")
+        XCTAssertEqual(Review.durationLabel(900), "15 min")
+        XCTAssertEqual(SSHCertCheck(keyName: "yk-ca").durations.first, SSHCertCheck.oneTime)
+        XCTAssertEqual(Review.durationLabel(SSHCertCheck.oneTime), "One time")
         if case .refused = review(Data("junk".utf8)).status {} else { XCTFail("junk was not refused") }
         // A certificate must never be certified again.
         let (cert, _) = try! build(subject: subjectEd25519())
