@@ -11,9 +11,10 @@
 #    systemd user timer that runs se-sign-lock at the end time, when systemd-run is available.
 #    The server's session cap (contrib/host/se-sign-session-cap) ends the connection at the
 #    certificate's end time in all cases. sshd checks a certificate only at login.
-# 5. "One time" (the Mac's yk-ca card): the certificate lets the login start within 60 seconds,
-#    and its key ID ends in " once". The master then stays up to ONCE_MAX, and the server's
-#    session cap ends it at its normal cap (MAX_AGE).
+# 5. "One time" (the Mac's yk-ca card): the certificate lets the login start within 2 minutes,
+#    and its key ID ends in " once". The master closes 60 seconds after its last session ends
+#    (ControlPersist counts idle time), so it serves one stretch of work, not a time window.
+#    It never outlives ONCE_MAX, and the server's session cap ends it at MAX_AGE.
 #
 # Settings, from the environment or else /etc/se-sign/unlock.conf (KEY=value lines):
 #   SE_SIGN_HOST        HOST        SSH host alias of the server          (default: server)
@@ -52,6 +53,8 @@ LOCK=$(cd "$(dirname "$0")" && pwd)/se-sign-lock
 case "$HOST" in ''|-*|*[!A-Za-z0-9._-]*) die "bad host alias: $HOST" ;; esac
 case "$CA_KEY" in ''|-*|*[!A-Za-z0-9._-]*) die "bad key name: $CA_KEY" ;; esac
 case "$ONCE_MAX" in ''|*[!0-9]*) die "bad ONCE_MAX: $ONCE_MAX" ;; esac
+# 0 would mean "no limit" to ControlPersist.
+[ "$ONCE_MAX" -ge 60 ] || die "ONCE_MAX must be at least 60 seconds"
 [ "$ONCE_MAX" -le 29100 ] || ONCE_MAX=29100
 [ -r "$SSH_CONFIG" ] || die "cannot read $SSH_CONFIG"
 [ -S "$SOCK" ] || die "no relay socket at $SOCK"
@@ -91,24 +94,35 @@ until=$(printf '%s\n' "$keyid" | sed -n 's/.* until=\([0-9][0-9]*\)\( once\)\{0,
 once=0
 case "$keyid" in *" once") once=1 ;; esac
 now=$(date +%s)
-if [ -z "$until" ] || [ "$until" -le "$now" ]; then
-  die "the certificate has no usable end time"
-fi
-secs=$((until - now))
-# One time: the certificate only had to start the login. The master lasts up to ONCE_MAX.
+[ -n "$until" ] || die "the certificate has no usable end time"
 if [ "$once" = 1 ]; then
+  # One time: the certificate only has to start the login, and sshd checks it. A clock that
+  # runs ahead of the signer's must not refuse it here. The master closes after 60 idle
+  # seconds, and never later than ONCE_MAX.
   until=$((now + ONCE_MAX))
   secs=$ONCE_MAX
+  persist=60
+else
+  [ "$until" -gt "$now" ] || die "the certificate has no usable end time"
+  secs=$((until - now))
+  persist=$secs
 fi
 # This key only. Never the relay's other keys, and never a forwarded agent.
-ssh_ -o ControlMaster=yes -o ControlPersist="${secs}s" -o IdentityAgent=none -o IdentitiesOnly=yes \
-  -o IdentityFile="$dir/key" -o CertificateFile="$dir/key-cert.pub" -fN "$HOST"
+set -- -o ControlMaster=yes -o ControlPersist="${persist}s" -o IdentityAgent=none -o IdentitiesOnly=yes \
+  -o IdentityFile="$dir/key" -o CertificateFile="$dir/key-cert.pub"
+if [ "$once" = 1 ]; then
+  # The first session runs `true` and ends, so ControlPersist counts idle time from then on.
+  # With -N the first connection never ends, and the master would not close when idle.
+  ssh_ "$@" "$HOST" true
+else
+  ssh_ "$@" -fN "$HOST"
+fi
 # The master is authenticated, so the key is no longer needed.
 rm -rf "$dir"
 arm_autolock "$secs"
 ssh_ -O check "$HOST"
 if [ "$once" = 1 ]; then
-  echo "Unlocked for one session, until $(date -d "@$until" '+%H:%M') at most. Run se-sign-lock to close it sooner."
+  echo "Unlocked for one session. It closes 60 s after its last ssh ends, and at $(date -d "@$until" '+%H:%M') at most."
 else
   echo "Unlocked until $(date -d "@$until" '+%H:%M'). Run se-sign-lock to close it sooner."
 fi

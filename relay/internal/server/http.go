@@ -379,8 +379,8 @@ const (
 	certPastSkew = 5 * 60         // valid after may be up to 5 minutes ago
 	certNextSkew = 60             // valid after may be up to 1 minute ahead
 	// A one-time certificate (key ID ends in " once") lets one login start
-	// within 60 seconds. The extra minute covers clock skew.
-	certOnceLife = 2 * 60
+	// within 2 minutes. The extra minute covers clock skew.
+	certOnceLife = 3 * 60
 )
 
 // checkCert accepts a certificate blob only when it is the certificate the

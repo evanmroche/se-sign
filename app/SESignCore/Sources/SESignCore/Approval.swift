@@ -157,6 +157,11 @@ public struct ApprovalCard: View {
             if let v = model.review {
                 header(v)
                 rows(v)
+                if let others = model.request?.others, !others.isEmpty {
+                    // Another device was asked too: an answer there ends this request.
+                    Label("Also asked: \(others.joined(separator: ", ")). The first answer wins.", systemImage: "rectangle.stack")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if !v.body.isEmpty { messageBody(v.body) }
                 if v.unknownHostKey != nil, v.status == .approvable, model.phase == .idle { trustButton }
                 if !v.durations.isEmpty, v.status == .approvable, model.phase == .idle || isFailed { durationPicker(v) }
