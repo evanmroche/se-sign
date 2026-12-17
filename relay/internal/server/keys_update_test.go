@@ -252,3 +252,29 @@ func TestUpdateKeysPrunesPresence(t *testing.T) {
 		t.Fatalf("removed key picked: %q", n)
 	}
 }
+
+func TestUpdateKeysAddedKeyDropsPresence(t *testing.T) {
+	h, _, desk := pickSetup(t)
+	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git","mac-git"]}`); st != 200 {
+		t.Fatal("report")
+	}
+	// The desk adds a key. The old report does not list it, so the report must go, or it
+	// would hold the new key back from sign-any until the next report.
+	desk.keys["mac-git-oss"] = p256(t)
+	if st, body := h.updateKeys(desk); st != 200 {
+		t.Fatalf("update: %d %s", st, body)
+	}
+	h.s.mu.Lock()
+	n := len(h.s.presence)
+	var d *Device
+	for _, x := range h.s.devices {
+		if x.findName("mac-git-oss") != nil {
+			d = x
+		}
+	}
+	ok := d != nil && h.s.mayAskLocked(d, "mac-git-oss", time.Now())
+	h.s.mu.Unlock()
+	if n != 0 || !ok {
+		t.Fatalf("presence after an added key: %d reports, may ask %v", n, ok)
+	}
+}

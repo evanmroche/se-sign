@@ -44,7 +44,7 @@ struct NewKeySheet: View {
             .navigationTitle("New key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) }
                 ToolbarItem(placement: .confirmationAction) {
                     if working {
                         ProgressView()
@@ -111,7 +111,7 @@ struct DeleteKeySheet: View {
             .navigationTitle("Delete key")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) }
             }
         }
         .interactiveDismissDisabled(working)

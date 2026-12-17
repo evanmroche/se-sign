@@ -421,8 +421,18 @@ func (s *Server) handleKeys(w http.ResponseWriter, path string, dev *Device, bod
 		return
 	}
 	s.devices = next
-	// The same device keeps its presence report, less the keys that are gone.
-	if p, ok := s.presence[dev]; ok {
+	// The same device keeps its presence report, less the keys that are gone. A report from
+	// before a key was added does not list that key, so it would hold the new key back from
+	// sign-any. Then the report is dropped: the device sends a new one within 10 seconds.
+	added := false
+	for _, k := range nd.keys {
+		if dev.findName(k.name) == nil {
+			added = true
+		}
+	}
+	if added {
+		delete(s.presence, dev)
+	} else if p, ok := s.presence[dev]; ok {
 		var keys []string
 		for _, k := range p.keys {
 			if nd.findName(k) != nil {
