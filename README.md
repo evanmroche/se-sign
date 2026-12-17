@@ -55,13 +55,16 @@ phone pins at pairing. The full contract is [docs/design.md](docs/design.md).
 
 ## Quick start
 
+Every part builds from source on your Mac. There are no binary releases.
+
 1. **Your settings.** Copy `app/build.env.example` to `~/.config/se-sign/build.env` and set your
-   Apple team ID, bundle ID, and App Group. The build reads it. Nothing personal goes in the repo.
-2. **The app.** `app/build.sh` generates the project and builds. Install it on your iPhone, allow
-   notifications, and create the keys.
-3. **The relay.** Build it (`cd relay && go build ./cmd/...`), then on the server run
+   Apple team ID, bundle ID, and iPhone UDID. The build reads it. Nothing personal goes in the repo.
+2. **Install.** Run `./install.sh` from the repo root. It asks which parts to install, or takes
+   `--mac`, `--phone`, `--relay`, or `--all`. Add `--dry-run` to see each step first. It checks
+   the tools it needs and tells you how to fix what is missing.
+3. **The relay on a server.** Build it (`cd relay && go build ./cmd/...`), then on the server run
    `relay/deploy/install.sh <name> <https URL> <proxy IP> <user>`. Put your APNs key in
-   `/etc/se-sign/apns.p8` for push.
+   `/etc/se-sign/apns.p8` for push. `./install.sh --relay` installs a relay on the Mac instead.
 4. **Pair.** `sudo se-sign pair` on the server prints a link. Open it on the phone.
 5. **Use it.** Point the agent at the relay: `SSH_AUTH_SOCK=/run/se-sign/agent.sock`. For git,
    run `se-sign-git-setup` and sign with `git commit -S`.
