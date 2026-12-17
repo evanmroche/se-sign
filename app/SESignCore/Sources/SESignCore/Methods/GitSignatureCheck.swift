@@ -50,7 +50,15 @@ public struct GitSignatureCheck: RequestCheck {
         if (obj.headers["parent"] ?? []).count > 1 {
             review.rows.append(.init("arrow.triangle.merge", "Merge", "\(obj.headers["parent"]!.count) parents"))
         }
-        if let cwd = r.caller?.cwd, !cwd.isEmpty { review.rows.append(.init("folder.fill", "Repo", cwd, .vmSays)) }
+        // The repo: its remote, as the git wrapper read it, else the caller's folder. With a
+        // remote, the folder is still there with "Show details".
+        let cwd = r.caller?.cwd ?? ""
+        if let remote = r.remote.flatMap(GitRemote.display) {
+            review.rows.append(.init("arrow.triangle.branch", "Repo", remote, .vmSays))
+            if !cwd.isEmpty { review.rows.append(.init("folder.fill", "Folder", cwd, .vmSays)) }
+        } else if !cwd.isEmpty {
+            review.rows.append(.init("folder.fill", "Repo", cwd, .vmSays))
+        }
         review.status = .approvable
     }
 }

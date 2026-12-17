@@ -34,17 +34,24 @@ extension Review {
         "Host", "Host key", "ssh knows", "Allows", "Caller",
     ]
 
+    /// The labels of rows that only "Show details" shows. Each label is one a check really adds:
+    /// - GitSignatureCheck: Folder, the caller's folder when the Repo row shows the remote.
+    public static let detailLabels: Set<String> = ["Folder"]
+
     /// The rows to show. The rule keeps rows by meaning, not by position. With details off, it
     /// keeps, in their order:
-    /// 1. every warning, danger, and "VM says" row;
-    /// 2. every row whose label is in `essentialLabels`;
-    /// 3. the first two other rows.
+    /// 1. every warning and danger row;
+    /// 2. every "VM says" row, except those in `detailLabels`;
+    /// 3. every row whose label is in `essentialLabels`;
+    /// 4. the first two other rows.
     /// So a row that warns, names what is signed, or names who asks is never hidden.
     public func visibleRows(showDetails: Bool) -> [Row] {
         if showDetails { return rows }
         var plain = 0
         return rows.filter { r in
-            if r.style == .warning || r.style == .danger || r.style == .vmSays { return true }
+            if r.style == .warning || r.style == .danger { return true }
+            if Self.detailLabels.contains(r.label) { return false }
+            if r.style == .vmSays { return true }
             if Self.essentialLabels.contains(r.label) { return true }
             plain += 1
             return plain <= 2

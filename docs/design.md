@@ -183,7 +183,8 @@ returns an approval to the client, the relay verifies the signature blob over `d
     }
   ],
   "payload": null,
-  "result": null
+  "result": null,
+  "remote": "https://github.com/acme/widgets.git"
 }
 ```
 
@@ -197,6 +198,9 @@ returns an approval to the client, the relay verifies the signature blob over `d
   git wrapper sent and whose SHA-512 matches the hash inside `data`. Otherwise `null`. The relay
   does this for any key name.
 - `result`: `null`, or a short text when the state is `denied`, `expired`, or `failed`.
+- `remote`: the URL of the repo's remote that the git wrapper sent with the payload, without a
+  user, password, query, or fragment. Left out when there is none. The phone shows it as the
+  VM's claim.
 
 ## The checks (the app)
 
@@ -245,7 +249,9 @@ The card shows: `user@host`, the host key fingerprint, the caller (VM says), and
    message.
 
 The card shows: the first line of the message, the author, the tree and parents (short), the
-body (scrollable, at most 20 lines), and the caller's `cwd` (VM says).
+body (scrollable, at most 20 lines), and the repo (VM says). The Repo row shows `remote` as host
+and path, for example `github.com/acme/widgets`. Without a usable `remote`, it shows the
+caller's `cwd`. With a remote, the `cwd` is in a Folder row that only "Show details" shows.
 
 **Signing**: the app signs `data` with `ecdsaSignatureMessageX962SHA256` (the Secure Enclave
 hashes it with SHA-256), converts the DER signature to `mpint r`, `mpint s`, and posts the
@@ -262,7 +268,7 @@ The relay serves the ssh-agent protocol on `/run/se-sign/agent.sock`, mode `0660
 | `SIGN_REQUEST` for a paired key | Waits for the phone (60 seconds), then the signature or `FAILURE` |
 | `SIGN_REQUEST` for another key | `FAILURE` |
 | extension `session-bind@openssh.com` | The relay verifies the bind signature, stores the bind on the connection, `SUCCESS`. A bad signature: `FAILURE`. |
-| extension `payload@se-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
+| extension `payload@se-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. The relay drops a remote over 512 bytes, or with control or format characters, and keeps the payload. `SUCCESS`. |
 | anything else (add, remove, lock, other extensions) | `FAILURE` |
 
 - At most one pending request per agent connection, and per uid at most 3.
@@ -281,6 +287,11 @@ The relay serves the ssh-agent protocol on `/run/se-sign/agent.sock`, mode `0660
 (the last argument), sends it to `$SSH_AUTH_SOCK` with the `payload@se-sign.evanmroche.com`
 extension, then runs `/usr/bin/ssh-keygen` with the same arguments. If the extension fails, it
 exits 1 and signs nothing. Every other mode goes straight to `ssh-keygen`.
+
+With the payload, the wrapper sends the repo's remote: `origin`, or the only remote. It reads
+the URL with `git config`, which runs no hooks. It removes the user, password, query, and
+fragment first, so an HTTPS token never leaves the VM. A relay that refuses the remote gets the
+payload alone.
 
 ## Push
 

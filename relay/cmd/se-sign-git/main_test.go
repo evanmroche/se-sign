@@ -77,6 +77,8 @@ func run(t *testing.T, sock, keygen string, args ...string) error {
 	cmd.Env = append(os.Environ(), "SE_SIGN_GIT_AS_MAIN=1", "SSH_AUTH_SOCK="+sock, "SE_SIGN_SSH_KEYGEN="+keygen, "SE_SIGN_PREFER=")
 	// The developer's own git config may set se-sign.prefer.
 	cmd.Env = append(cmd.Env, noGitConfig...)
+	// Not in this repo: its remote would reach the agent.
+	cmd.Dir = t.TempDir()
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
@@ -221,6 +223,13 @@ func runEnv(t *testing.T, sock, keygen string, env []string, args ...string) err
 	cmd := exec.Command(os.Args[0], args...)
 	cmd.Env = append(os.Environ(), "SE_SIGN_GIT_AS_MAIN=1", "SSH_AUTH_SOCK="+sock, "SE_SIGN_SSH_KEYGEN="+keygen)
 	cmd.Env = append(cmd.Env, env...)
+	// Not in this repo, unless the test names a folder: its remote would reach the agent.
+	cmd.Dir = t.TempDir()
+	for _, e := range env {
+		if d, ok := strings.CutPrefix(e, "TEST_DIR="); ok {
+			cmd.Dir = d
+		}
+	}
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
@@ -557,6 +566,137 @@ func skipSignAny(ch chan []byte) []byte {
 		m := <-ch
 		if !strings.Contains(string(m), extSignAny) {
 			return m
+		}
+	}
+}
+
+// gitRepo makes a repo with the given remotes (name, URL pairs) and returns its folder.
+func gitRepo(t *testing.T, remotes ...string) string {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	cmds := [][]string{{"init", "-q"}}
+	for i := 0; i+1 < len(remotes); i += 2 {
+		cmds = append(cmds, []string{"remote", "add", remotes[i], remotes[i+1]})
+	}
+	for _, a := range cmds {
+		c := exec.Command("git", a...)
+		c.Dir = dir
+		c.Env = append(os.Environ(), noGitConfig...)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", a, err, out)
+		}
+	}
+	return dir
+}
+
+func payloadMsg(payload, remote string) string {
+	m := sshwire.AppendString([]byte{27}, []byte(extPayload))
+	m = sshwire.AppendString(m, []byte(payload))
+	if remote != "" {
+		m = sshwire.AppendString(m, []byte(remote))
+	}
+	return string(m)
+}
+
+// The payload goes with the remote "origin", without its token.
+func TestSignSendsRemote(t *testing.T) {
+	cases := []struct {
+		name    string
+		remotes []string
+		want    string
+	}{
+		{"origin with a token", []string{"upstream", "https://github.com/up/x.git", "origin", "https://me:ghp_secret@github.com/acme/widgets.git?t=1#f"}, "https://github.com/acme/widgets.git"},
+		{"the only remote", []string{"fork", "git@github.com:acme/widgets.git"}, "github.com:acme/widgets.git"},
+		{"two remotes, no origin", []string{"a", "https://a.example/x", "b", "https://b.example/y"}, ""},
+		{"no remote", nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sock, ch := fakeAgent(t, 6)
+			keygen, _ := fakeKeygen(t)
+			dir := gitRepo(t, c.remotes...)
+			env := append([]string{"SE_SIGN_PREFER=", "TEST_DIR=" + dir}, noGitConfig...)
+			if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "k", payloadFile(t, "tree abc\n")); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(<-ch); got != payloadMsg("tree abc\n", c.want) {
+				t.Fatalf("agent got %q", got)
+			}
+		})
+	}
+}
+
+// A relay that refuses the remote (an older relay) gets the payload alone.
+func TestSignRemoteRefusedSendsPayloadAlone(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "sesg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "a.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	alone := payloadMsg("x", "")
+	ch := make(chan string, 4)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			var lb [4]byte
+			if _, err := io.ReadFull(c, lb[:]); err == nil {
+				msg := make([]byte, binary.BigEndian.Uint32(lb[:]))
+				io.ReadFull(c, msg)
+				ch <- string(msg)
+				reply := byte(5)
+				if string(msg) == alone {
+					reply = 6
+				}
+				c.Write([]byte{0, 0, 0, 1, reply})
+			}
+			c.Close()
+		}
+	}()
+	keygen, out := fakeKeygen(t)
+	repo := gitRepo(t, "origin", "https://github.com/acme/widgets")
+	env := append([]string{"SE_SIGN_PREFER=", "TEST_DIR=" + repo}, noGitConfig...)
+	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "k", payloadFile(t, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-ch; got != payloadMsg("x", "https://github.com/acme/widgets") {
+		t.Fatalf("first message %q", got)
+	}
+	if got := <-ch; got != alone {
+		t.Fatalf("second message %q", got)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatal("ssh-keygen did not run")
+	}
+}
+
+func TestCleanRemote(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/acme/w.git":                        "https://github.com/acme/w.git",
+		"https://x-access-token:tok@github.com/a/b":            "https://github.com/a/b",
+		"https://tok@github.com/a/b?private=1#x":               "https://github.com/a/b",
+		"ssh://git@host.example:2222/a/b.git":                  "ssh://host.example:2222/a/b.git",
+		"git@github.com:acme/w.git":                            "github.com:acme/w.git",
+		"tok@host:/srv/git/w":                                  "host:/srv/git/w",
+		"/srv/git/w.git":                                       "/srv/git/w.git",
+		"../w":                                                 "../w",
+		"  https://github.com/a/b \n":                          "https://github.com/a/b",
+		"https://github.com/a\x1b[2Jb":                         "",
+		"https://github.com/" + strings.Repeat("a", maxRemote): "",
+		"": "",
+	} {
+		if got := cleanRemote(in); got != want {
+			t.Errorf("cleanRemote(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

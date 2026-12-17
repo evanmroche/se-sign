@@ -278,7 +278,7 @@ case "try":
     let sample = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
                         title: "Sample request (signs nothing)",
                         rows: [.init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
-                               .init("folder.fill", "Repo", "/home/agent/project", .vmSays)],
+                               .init("arrow.triangle.branch", "Repo", "github.com/example/project", .vmSays)],
                         body: [], unknownHostKey: nil, relayName: "build-vm")
     let req = try! JSONDecoder().decode(SignRequest.self, from: Data("""
     {"id":"sample","relay":"build-vm","rk":"","state":"pending","created":0,"expires":0,"key":"yk-git",
@@ -295,7 +295,8 @@ case "preview":
     let out = args.count > 1 ? args[1] : "."
     let rows: [Review.Row] = [
         .init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
-        .init("folder.fill", "Repo", "/home/agent/project", .vmSays),
+        .init("arrow.triangle.branch", "Repo", "github.com/example/project", .vmSays),
+        .init("folder.fill", "Folder", "/home/agent/project", .vmSays),
         .init("terminal", "Caller", "git < bash < agent, as agent", .vmSays),
     ]
     let git = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",

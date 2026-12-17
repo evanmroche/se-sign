@@ -1,7 +1,7 @@
 // Command se-sign-git is git's gpg.ssh.program. For "-Y sign" it sends the
 // payload file (the last argument) to the agent with the
-// payload@se-sign.evanmroche.com extension, so the phone can show the commit,
-// then runs ssh-keygen with the same arguments. When se-sign.prefer (or
+// payload@se-sign.evanmroche.com extension, so the phone can show the commit
+// and the repo's remote, then runs ssh-keygen with the same arguments. When se-sign.prefer (or
 // $SE_SIGN_PREFER) is set, it asks the relay to sign with whichever of those
 // keys the owner approves first (sign-any@se-sign.evanmroche.com) and writes the
 // signature file itself. A relay without sign-any gets the older pick
@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -36,6 +37,7 @@ const (
 	agentFailure  = 5
 	agentExtFail  = 28
 	maxPayload    = 1 << 20
+	maxRemote     = 512
 	maxReply      = 64 << 10
 	agentSuccess  = 6
 	agentExt      = 27
@@ -99,19 +101,80 @@ func preference() string {
 	if v := strings.TrimSpace(os.Getenv("SE_SIGN_PREFER")); v != "" {
 		return v
 	}
+	out, err := gitConfig("--get", "se-sign.prefer")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// gitConfig runs "git config" with args in the current folder and returns its output.
+// "git config" reads config files only: it runs no hooks.
+func gitConfig(args ...string) (string, error) {
 	git := "/usr/bin/git"
 	if _, err := os.Stat(git); err != nil {
 		if git, err = exec.LookPath("git"); err != nil {
-			return ""
+			return "", err
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, git, "config", "--get", "se-sign.prefer").Output()
+	out, err := exec.CommandContext(ctx, git, append([]string{"config"}, args...)...).Output()
+	return string(out), err
+}
+
+// remote returns the URL of the repo's remote "origin", or of its only remote, without
+// credentials. It returns "" when the repo has no such remote, or git cannot tell.
+func remote() string {
+	out, err := gitConfig("--null", "--get-regexp", `^remote\..*\.url$`)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	urls := map[string]string{}
+	// With --null, each entry is "key\nvalue\x00".
+	for _, entry := range strings.Split(out, "\x00") {
+		k, v, ok := strings.Cut(entry, "\n")
+		if !ok {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(k, "remote."), ".url")
+		if _, seen := urls[name]; !seen {
+			urls[name] = v
+		}
+	}
+	u, ok := urls["origin"]
+	if !ok && len(urls) == 1 {
+		for _, v := range urls {
+			u = v
+		}
+	}
+	return cleanRemote(u)
+}
+
+// cleanRemote removes what can hold a secret from a remote URL: the user name and password
+// (an HTTPS token often sits there), the query, and the fragment. It returns "" for a value
+// that is too long or holds control characters.
+func cleanRemote(u string) string {
+	u = strings.TrimSpace(u)
+	if u == "" || len(u) > maxRemote || strings.IndexFunc(u, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return ""
+	}
+	if strings.Contains(u, "://") {
+		p, err := url.Parse(u)
+		if err != nil {
+			return ""
+		}
+		p.User, p.RawQuery, p.ForceQuery, p.Fragment, p.RawFragment = nil, "", false, "", ""
+		return p.String()
+	}
+	// The scp-like form, [user@]host:path. A colon before any slash marks it.
+	colon, slash := strings.Index(u, ":"), strings.Index(u, "/")
+	if colon > 0 && (slash < 0 || colon < slash) {
+		if at := strings.LastIndex(u[:colon], "@"); at >= 0 {
+			u = u[at+1:]
+		}
+	}
+	return u
 }
 
 // keyArg returns the index of the -f value in args, or -1.
@@ -231,6 +294,8 @@ func isSign(args []string) bool {
 	return false
 }
 
+// sendPayload sends the payload and the repo's remote. A relay older than the remote
+// refuses the extra field, so a refusal with a remote is tried once more without it.
 func sendPayload(path string) error {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -246,6 +311,16 @@ func sendPayload(path string) error {
 	if len(payload) > maxPayload {
 		return errors.New("payload file is over 1 MiB")
 	}
+	if r := remote(); r != "" {
+		if err := sendPayloadMsg(payload, r); err == nil {
+			return nil
+		}
+	}
+	return sendPayloadMsg(payload, "")
+}
+
+// sendPayloadMsg sends one payload extension: string payload, then string remote if not "".
+func sendPayloadMsg(payload []byte, remote string) error {
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
 		return errors.New("SSH_AUTH_SOCK is not set")
@@ -260,6 +335,9 @@ func sendPayload(path string) error {
 	msg := []byte{agentExt}
 	msg = sshwire.AppendString(msg, []byte(extPayload))
 	msg = sshwire.AppendString(msg, payload)
+	if remote != "" {
+		msg = sshwire.AppendString(msg, []byte(remote))
+	}
 	frame := sshwire.AppendUint32(nil, uint32(len(msg)))
 	if _, err := c.Write(append(frame, msg...)); err != nil {
 		return err

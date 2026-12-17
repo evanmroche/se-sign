@@ -198,6 +198,7 @@ final class LinuxE2ETests: XCTestCase {
         git config user.name 'E2E Test' && git config user.email e2e@example.com
         git config gpg.format ssh && git config gpg.ssh.program /usr/local/bin/se-sign-git
         git config user.signingkey 'key::\(gitLine)'
+        git remote add origin 'https://e2e-token@github.com/acme/widgets.git'
         echo hi > f && git add f
         SSH_AUTH_SOCK=/run/se-sign/agent.sock git commit -q -S -m 'Signed through the phone'
         echo 'e2e@example.com namespaces="git" \(gitLine)' > ../allowed
@@ -208,7 +209,10 @@ final class LinuxE2ETests: XCTestCase {
         XCTAssertEqual(r.key, "git")
         XCTAssertEqual(v.status, .approvable, "\(v.status)")
         XCTAssertEqual(v.title, "Signed through the phone")
-        XCTAssertTrue(v.rows.contains { $0.label == "Repo" && $0.value == "/tmp/repo" && $0.style == .vmSays } || true)
+        // The remote reaches the card without its token, and the folder waits for details.
+        XCTAssertEqual(r.remote, "https://github.com/acme/widgets.git")
+        XCTAssertTrue(v.rows.contains { $0.label == "Repo" && $0.value == "github.com/acme/widgets" && $0.style == .vmSays })
+        XCTAssertTrue(v.rows.contains { $0.label == "Folder" && $0.value == "/tmp/repo" && $0.style == .vmSays })
         let data = try XCTUnwrap(Data(base64Encoded: r.data))
         _ = try await client.answer(r.id, approve: true, signature: SSHSignature.ecdsaP256Blob(raw: try Self.git.signature(for: data).rawRepresentation))
         try await finish(p)
