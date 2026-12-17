@@ -130,9 +130,13 @@ func run(onPoll: @escaping @Sendable ([String], [String: Bool]) -> Void) async {
     let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: PanelApprover(), transport: t)
     print("se-sign-desk: watching \(store.relays.map(\.name).joined(separator: ", "))")
     while true {
-        let lines = await desk.pollOnce()
-        for line in lines { print(line) }
-        onPoll(lines, desk.reachable)
+        // An update holds the gate while it replaces the app: no poll, so no card, meanwhile.
+        if PollGate.shared.enterPoll() {
+            let lines = await desk.pollOnce()
+            PollGate.shared.leavePoll()
+            for line in lines { print(line) }
+            onPoll(lines, desk.reachable)
+        }
         try? await Task.sleep(nanoseconds: 2_000_000_000)
     }
 }
@@ -150,21 +154,27 @@ func startApp(showWindow: Bool) -> Never {
        let icon = NSImage(contentsOf: store.dir.appendingPathComponent("SESign.icns")) {
         app.applicationIconImage = icon
     }
-    UserDefaults.standard.register(defaults: [Theme.showMenuBarIconKey: true, Theme.showDetailsKey: false])
+    UserDefaults.standard.register(defaults: [Theme.showMenuBarIconKey: true, Theme.showDetailsKey: false,
+                                              Updater.autoKey: false])
     let state = DeskState(store: store)
-    let window = DeskWindowController(state: state)
-    let menu = MenuBarController(state: state, iconDir: store.dir, openWindow: { window.show() })
+    let updater = Updater()
+    let window = DeskWindowController(state: state, updater: updater)
+    let menu = MenuBarController(state: state, updater: updater, iconDir: store.dir, openWindow: { window.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() })
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
     Task.detached {
         await run(onPoll: { lines, reachable in
-            Task { @MainActor in state.record(lines, reachable: reachable) }
+            Task { @MainActor in
+                state.record(lines, reachable: reachable)
+                updater.notePoll(reachable: reachable)
+            }
         })
     }
+    updater.start()
     if showWindow { window.show() }
-    // The delegate is weak in NSApplication: keep it, the menu, and the listener alive.
-    withExtendedLifetime((delegate, menu, notice)) { app.run() }
+    // The delegate is weak in NSApplication: keep it, the menu, the listener, and the updater alive.
+    withExtendedLifetime((delegate, menu, notice, updater)) { app.run() }
     exit(0)
 }
 

@@ -93,7 +93,7 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
 - **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
   **Relays** (each with a dot and its URL), the **Keys** (click one to copy its fingerprint),
   the YubiKey (plugged in or not), the **Recent requests**, then **Open SE Sign Desk…**,
-  **Settings…**, the two toggles, and **Quit SE Sign Desk**.
+  **Settings…**, the toggles, **Check for updates…**, and **Quit SE Sign Desk**.
 - **Window**: the device and its status, then the relays, the keys, the recent requests, and
   the settings. Closing it does not quit the desk.
 - **Show details**: off, the window and the approval card show names and status only. On,
@@ -103,6 +103,22 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
   SE Sign Desk again (Finder, Spotlight, or `open -a "SE Sign Desk"`).
 - **Quit** stops the desk until the next login. Opening the app starts it again. After a crash,
   launchd starts it again.
+
+### Updates
+
+- **Install updates automatically** is off by default. Turn it on in Settings or in the menu.
+- When it is on, the desk checks the GitHub releases 60 seconds after it starts, then every
+  6 hours. **Check for updates** works with the setting on or off. It offers
+  **Install and restart** when a newer version exists.
+- The desk installs a release only when all of these checks pass: the SHA-256 of the zip
+  matches its `.sha256` file, `codesign --verify --deep --strict` accepts the app, a Developer ID
+  of the same team signed it, the bundle ID is `se-sign.desk`, the version is newer, and
+  Gatekeeper (`spctl`) accepts it as notarized.
+- It never installs an older version. It never asks for a password.
+- It waits until no approval card is open. Then it swaps the app and restarts the LaunchAgent.
+  When a step fails, the installed app stays as it was, and Settings shows the error.
+- Updates need a release build. A build from source has an empty team ID, so it never updates.
+- The log `~/Library/Logs/se-sign-desk.log` has one `update:` line for each step.
 
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:

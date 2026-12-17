@@ -68,6 +68,12 @@ phone pins at pairing. The full contract is [docs/design.md](docs/design.md).
 
 Details: [relay/README.md](relay/README.md), [app/README.md](app/README.md).
 
+## Releases
+
+Each tag `desk-vX.Y.Z` publishes a signed and notarized build of SE Sign Desk for the Mac.
+Install it with `app/desk/install.sh --from-zip SE-Sign-Desk.zip`. A release install updates
+itself. To cut a release, read [docs/releasing-desk.md](docs/releasing-desk.md).
+
 ## Status
 
 SE Sign is a personal project, shared as is. It runs daily for one person, on one iPhone and one
