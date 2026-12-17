@@ -147,14 +147,19 @@ let launchAgentLabel = "se-sign.desk"
 /// The open desk.lock. It stays open, so this copy holds the lock until it ends.
 var deskLockFD: Int32 = -1
 
-/// True when this copy took the lock on store.dir/desk.lock: only one desk runs at a time.
+/// True when this copy took the lock on store.dir/desk.lock: only one desk runs at a time. It
+/// tries for up to 5 s, so a restart can start before the old copy has quit.
 @MainActor
 func takeDeskLock() -> Bool {
     let fd = open(store.dir.appendingPathComponent("desk.lock").path, O_CREAT | O_RDWR, 0o600)
     guard fd >= 0 else { die("cannot open \(store.dir.path)/desk.lock: \(String(cString: strerror(errno)))") }
-    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-        close(fd)
-        return false
+    let deadline = Date().addingTimeInterval(5)
+    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        guard Date() < deadline else {
+            close(fd)
+            return false
+        }
+        usleep(200_000)
     }
     deskLockFD = fd
     return true
@@ -210,6 +215,10 @@ func startApp(showWindow: Bool) -> Never {
     }
     UserDefaults.standard.register(defaults: [Theme.showMenuBarIconKey: true, Theme.showDetailsKey: false,
                                               Updater.autoKey: false])
+    // Before the first poll: an updated app that keeps failing to reach a relay rolls back.
+    let rolledBack = UpdateWorker.noteLaunch(installed: Bundle.main.bundleURL)
+    // After a rollback, no poll (and no approval card) until the restart.
+    if rolledBack { _ = PollGate.shared.tryHold() }
     let state = DeskState(store: store)
     let updater = Updater()
     let window = DeskWindowController(state: state, updater: updater)
@@ -226,6 +235,10 @@ func startApp(showWindow: Bool) -> Never {
         })
     }
     updater.start()
+    if rolledBack {
+        // Once the run loop runs, so the restart can quit this copy.
+        Task { @MainActor in updater.restartAfterRollback() }
+    }
     if showWindow { window.show() }
     // The delegate is weak in NSApplication: keep it, the menu, the listener, and the updater alive.
     withExtendedLifetime((delegate, menu, notice, updater)) { app.run() }

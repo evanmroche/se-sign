@@ -1,11 +1,13 @@
 #!/bin/sh
 # Installs SE Sign on this Mac from this checkout. Every part builds from source here.
-#   ./install.sh [--mac] [--phone] [--relay] [--all] [--dry-run]
+#   ./install.sh [--mac] [--phone] [--relay] [--all] [--dry-run] [--repin]
 #     --mac      SE Sign Desk, the menu bar app (app/desk/install.sh)
 #     --phone    the iOS app, on the iPhone in SESIGN_DEVICE (app/build.sh install)
 #     --relay    the local relay for this Mac (relay/deploy/macos/install.sh)
 #     --all      all three
 #     --dry-run  print the steps, change nothing
+#     --repin    with --mac: pin the allowed_signers of HEAD, also when the pinned file does
+#                not verify HEAD. Use it only for a HEAD that you trust.
 #   ./install.sh --mac --stage <dir> [--commit <sha>]
 #     build SE Sign Desk from this tree into <dir>/SE Sign Desk.app and change nothing else.
 #     The desk's updater uses it. --commit sets the app's commit.
@@ -13,9 +15,9 @@
 # The relay needs its phone URL: SESIGN_RELAY_URL, or the url in ~/.config/se-sign/config.json.
 set -eu
 
-usage() { sed -n 3,13p "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n 3,15p "$0" | sed 's/^# \{0,1\}//'; }
 
-mac=0 phone=0 relay=0 dry=0 stage="" stage_commit="" asked=0
+mac=0 phone=0 relay=0 dry=0 repin=0 stage="" stage_commit="" asked=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --mac) mac=1; asked=1 ;;
@@ -23,6 +25,7 @@ while [ $# -gt 0 ]; do
     --relay) relay=1; asked=1 ;;
     --all) mac=1; phone=1; relay=1; asked=1 ;;
     --dry-run) dry=1 ;;
+    --repin) repin=1 ;;
     --stage)
       [ $# -ge 2 ] && [ -n "$2" ] || { echo "--stage needs a folder" >&2; exit 2; }
       stage=$2
@@ -55,6 +58,7 @@ if [ -n "$stage" ]; then
   }
 fi
 [ -z "$stage_commit" ] || [ -n "$stage" ] || { echo "--commit goes with --stage" >&2; exit 2; }
+[ "$repin" = 0 ] || { [ "$mac" = 1 ] && [ -z "$stage" ]; } || { echo "--repin goes with --mac" >&2; exit 2; }
 
 if [ "$asked" = 0 ]; then
   if [ ! -t 0 ]; then
@@ -213,6 +217,16 @@ warn_base() {
   fi
 }
 
+# pin_verifies_head <file>: true when a key in <file> signed HEAD with SSH. No global or system
+# git config, and no replace objects.
+pin_verifies_head() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \
+    git -C "$root" -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$1" -c gpg.minTrustLevel=fully \
+    -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.program=/usr/bin/false \
+    -c gpg.openpgp.program=/usr/bin/false -c gpg.x509.program=/usr/bin/false \
+    verify-commit HEAD >/dev/null 2>&1
+}
+
 done_parts=""
 next=""
 
@@ -224,16 +238,32 @@ if [ "$mac" = 1 ]; then
   "$root/app/desk/install.sh" $dryflag
   write_source mac
   # Pin the allowed_signers of HEAD, not the working tree file: source.json names HEAD.
+  # A pinned file that exists stays, unless it verifies the signature of HEAD (or --repin).
+  pin=$desk_state/allowed_signers
   if git -C "$root" cat-file -e HEAD:allowed_signers 2>/dev/null; then
-    if [ "$dry" = 1 ]; then
-      echo "+ git -C '$root' show HEAD:allowed_signers > '$desk_state/allowed_signers' (mode 0600)"
+    copy_pin=1
+    if [ -f "$pin" ] && [ "$repin" = 0 ]; then
+      if pin_verifies_head "$pin"; then
+        echo "The pinned allowed_signers verifies HEAD: it becomes the allowed_signers of HEAD."
+      else
+        copy_pin=0
+        echo "warning: the pinned $pin does not verify the signature of HEAD. The pinned file stays. If you trust HEAD, run ./install.sh --mac --repin." >&2
+      fi
+    elif [ -f "$pin" ]; then
+      echo "--repin: the allowed_signers of HEAD replaces the pinned file."
+    fi
+    if [ "$copy_pin" = 0 ]; then
+      :
+    elif [ "$dry" = 1 ]; then
+      echo "+ git -C '$root' cat-file blob HEAD:allowed_signers > '$pin' (mode 0600)"
     else
       mkdir -p "$desk_state"
       chmod 0700 "$cfg" "$desk_state"
       tmp="$desk_state/allowed_signers.tmp.$$"
-      (umask 077 && git -C "$root" show HEAD:allowed_signers > "$tmp") || { rm -f "$tmp"; exit 1; }
+      (umask 077 && GIT_NO_REPLACE_OBJECTS=1 git -C "$root" cat-file blob HEAD:allowed_signers > "$tmp") ||
+        { rm -f "$tmp"; exit 1; }
       chmod 0600 "$tmp"
-      mv -f "$tmp" "$desk_state/allowed_signers"
+      mv -f "$tmp" "$pin"
     fi
   else
     echo "warning: HEAD has no allowed_signers. The updater cannot check commit signatures without it." >&2
