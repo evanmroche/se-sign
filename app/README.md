@@ -85,6 +85,25 @@ signature needs a touch.
 - A refused request shows the reason, and the desk answers Deny. A window that times out is a
   Deny, and so are Esc and the close button.
 
+### The menu bar app
+
+`install.sh` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent runs
+it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
+
+- **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
+  **Relays** (each with a dot and its URL), the **Keys** (click one to copy its fingerprint),
+  the YubiKey (plugged in or not), the **Recent requests**, then **Open SE Sign Desk…**,
+  **Settings…**, the two toggles, and **Quit SE Sign Desk**.
+- **Window**: the device and its status, then the relays, the keys, the recent requests, and
+  the settings. Closing it does not quit the desk.
+- **Show details**: off, the window and the approval card show names and status only. On,
+  they also show URLs, fingerprints, key sources, the full log lines, every row of a request,
+  and the commit message. The approval card has the same toggle. A row that warns always shows.
+- **Show in menu bar**: off removes the icon. The desk keeps running. To see the window, open
+  SE Sign Desk again (Finder, Spotlight, or `open -a "SE Sign Desk"`).
+- **Quit** stops the desk until the next login. Opening the app starts it again. After a crash,
+  launchd starts it again.
+
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:
 
@@ -102,16 +121,18 @@ fingerprint as a second line of `/etc/se-sign/ca.fp`. On the relay host,
 Install, pair, and use:
 
 ```bash
-app/desk/install.sh                         # build, install to ~/.local/bin, start the LaunchAgent se-sign.desk
+app/desk/install.sh                         # build, install the app and ~/.local/bin/se-sign-desk, start the LaunchAgent se-sign.desk
 # on the relay host: sudo se-sign pair   (copy the link)
 ~/.local/bin/se-sign-desk pair '<link>'     # registers yk-git, yk-login, and yk-ca as device mac-desk
 ~/.local/bin/se-sign-desk list
 ~/.local/bin/se-sign-desk try          # opens the approval window with a sample, signs nothing
+~/.local/bin/se-sign-desk show         # shows the window of the running desk
 # on the relay host, to sign a commit with the YubiKey instead of the phone:
 git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add -L | grep ' yubikey-yk-git$')"
 ```
 
-The desk keeps its state (paired relays, keys, host pins, the transport key, the icon) in
+The desk keeps its state (paired relays, keys, host pins, the transport key, the device name,
+the icons) in
 `~/.config/se-sign/desk`, mode `0700`. On its first run it moves the state of an older install
 from `~/Library/Application Support/SE Sign Desk` there, and `install.sh` replaces the older
 LaunchAgent label. `$SESIGN_DESK_HOME` sets another folder (tests use it).
