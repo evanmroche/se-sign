@@ -103,6 +103,10 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
   SE Sign Desk again (Finder, Spotlight, or `open -a "SE Sign Desk"`).
 - **Quit** stops the desk until the next login. Opening the app starts it again. After a crash,
   launchd starts it again.
+- One desk runs at a time. A second copy shows the running desk's window and ends. If the
+  LaunchAgent's copy finds another desk, it waits, and launchd tries again every 10 seconds.
+- `install.sh --remove` stops the desk and removes the LaunchAgent, the app, and the command.
+  The pairing files stay. Add `--dry-run` to print the steps only.
 
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:
