@@ -8,7 +8,9 @@ import SESignCore
 //   se-sign-desk pair '<sesign://pair link>' [--device mac-desk] [--no-enclave] [--no-yubikey]
 //       pairs the YubiKey keys in the agent (yk-git, yk-login) and the Mac's own Secure Enclave
 //       keys (mac-git, mac-login, made once, Touch ID on each use)
-//   se-sign-desk run              poll every paired relay and ask (the LaunchAgent runs this)
+//   se-sign-desk run              poll every paired relay and ask, with a menu bar icon (the
+//                                 LaunchAgent runs this)
+//   se-sign-desk show             show the window of the running desk (opening the app does this)
 //   se-sign-desk list             paired relays and keys
 //   se-sign-desk forget <relay>   forget a paired relay here (run `se-sign unpair mac-desk` there)
 //   se-sign-desk trust <SHA256:fp> <name>   name a host key for yk-login requests
@@ -111,13 +113,16 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
         guard res.rk == l.relay.rk else { die("the relay answered with another identity") }
         try store.saveRelays(store.relays.filter { $0.rk != l.relay.rk } + [l.relay])
         try store.saveKeys(stored)
+        // The window and the menu show this name.
+        try? Data(device.utf8).write(to: store.dir.appendingPathComponent("device"), options: .atomic)
         print("paired \(l.name) (rk \(res.rk)) as \(device), keys: \(stored.map(\.name).joined(separator: ", "))")
     } catch {
         die("\(error)")
     }
 }
 
-func run() async {
+/// Polls every paired relay. `onPoll` gets each poll's log lines and which relays answered.
+func run(onPoll: @escaping @Sendable ([String], [String: Bool]) -> Void) async {
     // With no agent, the Mac's own keys still work. YubiKey requests then fail with a reason.
     let t: TransportSigner
     do { t = try store.transport() } catch { die("\(error)") }
@@ -125,24 +130,70 @@ func run() async {
     let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: PanelApprover(), transport: t)
     print("se-sign-desk: watching \(store.relays.map(\.name).joined(separator: ", "))")
     while true {
-        for line in await desk.pollOnce() { print(line) }
+        let lines = await desk.pollOnce()
+        for line in lines { print(line) }
+        onPoll(lines, desk.reachable)
         try? await Task.sleep(nanoseconds: 2_000_000_000)
     }
 }
 
-switch args.first {
+/// The LaunchAgent's label, which is also the app's bundle identifier.
+let launchAgentLabel = "se-sign.desk"
+
+/// Runs the desk as a menu bar app: the poll loop in the background, AppKit on the main thread.
+/// It never shows in the Dock. The window shows at once with `showWindow`.
+@MainActor
+func startApp(showWindow: Bool) -> Never {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    if Bundle.main.bundleIdentifier == nil,
+       let icon = NSImage(contentsOf: store.dir.appendingPathComponent("SESign.icns")) {
+        app.applicationIconImage = icon
+    }
+    UserDefaults.standard.register(defaults: [Theme.showMenuBarIconKey: true, Theme.showDetailsKey: false])
+    let state = DeskState(store: store)
+    let window = DeskWindowController(state: state)
+    let menu = MenuBarController(state: state, iconDir: store.dir, openWindow: { window.show() })
+    let delegate = DeskAppDelegate(onReopen: { window.show() })
+    let notice = DeskNotice.Listener(onShow: { window.show() })
+    app.delegate = delegate
+    Task.detached {
+        await run(onPoll: { lines, reachable in
+            Task { @MainActor in state.record(lines, reachable: reachable) }
+        })
+    }
+    if showWindow { window.show() }
+    // The delegate is weak in NSApplication: keep it, the menu, and the listener alive.
+    withExtendedLifetime((delegate, menu, notice)) { app.run() }
+    exit(0)
+}
+
+/// True when Finder, Spotlight, or `open` started the app: in its bundle, with no arguments,
+/// no terminal, and launchd as the parent (Launch Services starts apps that way). A script that
+/// runs `se-sign-desk` with no arguments gets the usage text.
+let openedAsApp = args.isEmpty && Bundle.main.bundleIdentifier != nil && isatty(STDIN_FILENO) == 0 && getppid() == 1
+
+switch openedAsApp ? "show" : args.first {
 case "pair":
     guard args.count >= 2 else { die("usage: se-sign-desk pair '<link>' [--device name]") }
     var device = "mac-desk"
     if let i = args.firstIndex(of: "--device"), i + 1 < args.count { device = args[i + 1] }
     await pair(args[1], device: device, enclave: !args.contains("--no-enclave"), yubikey: !args.contains("--no-yubikey"))
 case "run":
-    // AppKit runs on the main thread for the approval window. The desk polls in the background.
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    if let icon = NSImage(contentsOf: store.dir.appendingPathComponent("SESign.icns")) { app.applicationIconImage = icon }
-    Task.detached { await run() }
-    app.run()
+    // AppKit runs on the main thread for the menu, the window, and the approval card. The desk
+    // polls in the background.
+    startApp(showWindow: false)
+case "show":
+    // A desk is running (the LaunchAgent's): it shows its window, and this copy ends.
+    if DeskNotice.showRunningCopy(wait: 1.5) { exit(0) }
+    // The LaunchAgent is loaded but stopped (after Quit): start it, then show its window.
+    if DeskNotice.startLaunchAgent(label: launchAgentLabel) {
+        // Never a second desk next to the LaunchAgent's: two copies would show two cards.
+        if !DeskNotice.showRunningCopy(wait: 8) { print("SE Sign Desk is starting. Open it again in a moment.") }
+        exit(0)
+    }
+    // No LaunchAgent: run the desk here.
+    startApp(showWindow: true)
 case "try":
     // Opens the real approval window with a sample request, and prints the answer. Signs nothing.
     let app = NSApplication.shared
@@ -227,7 +278,7 @@ case "trust":
     do { try store.savePins(p) } catch { die("\(error)") }
     print("trusted \(args[1]) as \(args[2])")
 default:
-    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | list | forget <relay> | trust SHA256:<fp> <name>")
+    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | show | list | forget <relay> | trust SHA256:<fp> <name>")
     exit(args.isEmpty ? 0 : 1)
 }
 #endif
