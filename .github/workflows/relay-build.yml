@@ -35,4 +35,5 @@ jobs:
         run: |
           shellcheck contrib/vm/se-sign-unlock contrib/vm/se-sign-lock contrib/host/se-sign-session-cap \
             e2e/run.sh e2e/start-vm e2e/journalctl-shim \
-            relay/deploy/install.sh relay/deploy/macos/install.sh relay/deploy/se-sign-git-setup
+            relay/deploy/install.sh relay/deploy/macos/install.sh relay/deploy/se-sign-git-setup \
+            relay/deploy/se-sign-update

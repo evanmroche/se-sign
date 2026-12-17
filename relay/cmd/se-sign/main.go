@@ -4,6 +4,7 @@
 //	se-sign pair [-run /run/se-sign]
 //	se-sign unpair [-run /run/se-sign] [device]
 //	se-sign devices [-run /run/se-sign]
+//	se-sign status [-run /run/se-sign]
 //	se-sign cert -key <name> -in <key.pub> -out <key-cert.pub> [-sock $SSH_AUTH_SOCK]
 //	se-sign version
 //
@@ -42,7 +43,7 @@ import (
 var version = "dev"
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: se-sign serve|pair|unpair|devices|cert|version [flags]")
+	fmt.Fprintln(os.Stderr, "usage: se-sign serve|pair|unpair|devices|status|cert|version [flags]")
 	os.Exit(2)
 }
 
@@ -69,7 +70,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "se-sign:", err)
 			os.Exit(1)
 		}
-	case "pair", "unpair", "devices":
+	case "pair", "unpair", "devices", "status":
 		fl := flag.NewFlagSet(cmd, flag.ExitOnError)
 		run := fl.String("run", defRun, "runtime directory for the sockets")
 		fl.Parse(args)
@@ -240,6 +241,12 @@ func control(sock, line string) error {
 			return errors.New("the daemon sent no device list")
 		}
 		printDevices(os.Stdout, *r.Devices)
+		return nil
+	case line == "status":
+		if r.Pending == nil {
+			return errors.New("the daemon sent no status")
+		}
+		fmt.Printf("pending %d\n", *r.Pending)
 		return nil
 	}
 	fmt.Println(r.Link)

@@ -14,6 +14,7 @@ app is `../docs/design.md`.
   only that device. Pending requests of a removed device fail.
 - `se-sign devices`: lists the paired devices with their key names, push state, pairing time,
   and transport key fingerprint.
+- `se-sign status`: prints `pending N`, the number of requests that wait for a device.
 - `se-sign cert -key <name> -in <key.pub> -out <key-cert.pub> [-sock <path>]`: asks the
   phone for an OpenSSH user certificate for `key.pub`, signed by the paired key `<name>`
   (`ssh-ca`). You pick the validity time on the phone. The command uses
@@ -58,6 +59,52 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main
 
 Without the APNs key the relay still works. Requests then wait in the app's list. With it,
 set `apns.key_id`, `apns.team_id`, and `apns.topic` (the app's bundle ID) in the config.
+
+## Automatic updates (Linux)
+
+The relay can update itself from signed commits of `main`, like SE Sign Desk. It is off by
+default. `deploy/install.sh` installs the updater, but does not turn it on.
+
+1. Install Go 1.23 or later and git on the server. Go must be in `PATH` or in
+   `/usr/local/go/bin`.
+2. On your Mac, get the commit you trust: `git rev-parse origin/main`.
+3. On the server, as root: `se-sign-update enable <commit>`. It prints the keys that may sign
+   updates. Make sure that they are yours.
+
+The timer then checks 15 minutes after boot, and then every 6 hours. Other commands:
+`se-sign-update now` (check now and show the log), `se-sign-update status`, and
+`se-sign-update disable`. For another clone or branch, add `--repo <url>` or `--branch <name>`
+to `enable`.
+
+Each check does these steps:
+
+1. As a dynamic user with no privileges, it fetches the branch into
+   `/var/lib/se-sign-update/src.git`.
+2. It stops when the newest commit is the installed commit, or a commit that failed before.
+3. The newest commit must follow the installed commit. A key in the pinned
+   `/etc/se-sign/update/allowed_signers` must sign it with SSH. The updater never uses the
+   `allowed_signers` file of the clone for this check.
+4. It builds `relay/` of that commit from a clean extract (`git archive`).
+5. As root, it waits until no request is pending (`se-sign status`), at most 30 minutes. A
+   restart fails pending requests.
+6. It keeps the installed files in `/usr/local/lib/se-sign/previous`, swaps in the new binaries
+   and unit files, and restarts the relay.
+7. The new relay must answer on its control socket within 30 seconds and then keep running for
+   10 seconds. If it does not, the updater puts back the old files, restarts the relay, and
+   skips that commit until a newer one comes.
+8. After a good update, the `allowed_signers` of the new commit becomes the pinned file.
+
+The journal of `se-sign-update.service` has one `update:` line for each step. To add or revoke
+a key, change `allowed_signers` at the repo root in a commit that a key in the old file signs.
+The updater never changes `/etc/se-sign/config.json` or the relay's state.
+
+| Path | Mode | What |
+|------|------|------|
+| `/usr/local/sbin/se-sign-update` | `0755` root | The updater |
+| `/etc/systemd/system/se-sign-update.{service,timer}` | `0644` root | Its units |
+| `/etc/se-sign/update/` | `0644` root | `source`, `commit`, the pinned `allowed_signers`, `failed-commit` |
+| `/var/lib/se-sign-update/` | dynamic user | The clone, the Go cache, and the build |
+| `/usr/local/lib/se-sign/previous/` | root | The files of the last good install |
 
 For time-limited SSH access with certificates, see `../contrib/`: an unlock helper for this
 machine and a session cap for the SSH server.
