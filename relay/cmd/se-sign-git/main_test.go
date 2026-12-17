@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -434,16 +435,25 @@ func funcAgent(t *testing.T, reply func(msg []byte) []byte) string {
 }
 
 // signAnyAgent signs sign-any requests with a real key, and refuses everything else
-// but the payload.
-func signAnyAgent(t *testing.T, k *ecdsa.PrivateKey, got *[]string) string {
+// but the payload. got returns the extension names it received, in order.
+func signAnyAgent(t *testing.T, k *ecdsa.PrivateKey) (sock string, got func() []string) {
 	signer, err := ssh.NewSignerFromKey(k)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return funcAgent(t, func(msg []byte) []byte {
+	var mu sync.Mutex
+	var names []string
+	got = func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), names...)
+	}
+	sock = funcAgent(t, func(msg []byte) []byte {
 		r := sshwire.NewReader(msg[1:])
 		name := string(r.String())
-		*got = append(*got, name)
+		mu.Lock()
+		names = append(names, name)
+		mu.Unlock()
 		switch name {
 		case extPayload:
 			return []byte{6}
@@ -462,6 +472,7 @@ func signAnyAgent(t *testing.T, k *ecdsa.PrivateKey, got *[]string) string {
 		}
 		return []byte{5}
 	})
+	return sock, got
 }
 
 func TestSignAnyWritesAVerifiableSignature(t *testing.T) {
@@ -470,16 +481,15 @@ func TestSignAnyWritesAVerifiableSignature(t *testing.T) {
 		t.Skip("no ssh-keygen")
 	}
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	var got []string
-	sock := signAnyAgent(t, k, &got)
+	sock, got := signAnyAgent(t, k)
 	keygen, argsOut, _ := keyKeygen(t)
 	pf := payloadFile(t, "tree abc\nauthor A <a@b> 1 +0000\n\nRace\n")
 	env := append([]string{"SE_SIGN_PREFER=yk-git,git"}, noGitConfig...)
 	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "/nonexistent.pub", "-U", pf); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(got, ",") != extPayload+","+extSignAny {
-		t.Fatalf("messages %v", got)
+	if strings.Join(got(), ",") != extPayload+","+extSignAny {
+		t.Fatalf("messages %v", got())
 	}
 	if _, err := os.Stat(argsOut); err == nil {
 		t.Fatal("ssh-keygen ran")

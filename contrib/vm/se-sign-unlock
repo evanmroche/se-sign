@@ -86,7 +86,10 @@ arm_autolock() {
 dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/se-sign-unlock.XXXXXX")
 trap 'rm -rf "$dir"' EXIT INT TERM
 ssh-keygen -q -t ed25519 -N '' -C se-sign-unlock -f "$dir/key"
-echo "Approve on the phone or the Mac: pick how long, then Face ID or a YubiKey touch."
+case "$CA_KEY" in
+  *,*) echo "Approve on any device that got the request. The first approval wins." ;;
+  *) echo "Approve on the device that holds $CA_KEY: pick how long, then approve." ;;
+esac
 "$SE_SIGN" cert -key "$CA_KEY" -in "$dir/key.pub" -out "$dir/key-cert.pub" -sock "$SOCK"
 # The signer writes the end time into the key ID: "se-sign <relay> req=<id> until=<unix>",
 # with " once" after it for a one-time certificate.

@@ -31,9 +31,15 @@ app is `../docs/design.md`.
 
 ```sh
 cd relay
-go vet ./... && go test ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=v1" -o dist/ ./cmd/...
+go vet ./... && go test -race ./...
+deploy/build.sh        # dist/se-sign-<version>-linux-amd64/, with SHA256SUMS and VERSION
 ```
+
+`deploy/build.sh` builds with Go `1.26.12` (`SE_SIGN_GO`), stamps the version from
+`git describe`, and refuses a tree with changes. The bundle holds everything
+`deploy/install.sh` needs. Copy the folder to the server and run `install.sh` from it. It checks
+`SHA256SUMS` first. `se-sign version` prints the stamp. When you build from the public repo's
+history, the stamp is the public commit, so state which repo it names.
 
 ## Install (as root, on the Linux server)
 
