@@ -9,7 +9,7 @@
 #   (--dry-run works with --remove too, in either order)
 #   app/desk/install.sh --stage <dir> [--commit <sha>]
 #                                  build, then write only <dir>/SE Sign Desk.app (signed ad hoc).
-#                                  No LaunchAgent, no link, no state.
+#                                  No LaunchAgent, no link, no state. The desk's updater uses it.
 #                                  --commit sets the app's commit (SESignCommit). Without it,
 #                                  bundle.sh reads the short commit from git.
 # The root ./install.sh --mac calls this script. Use that one.
