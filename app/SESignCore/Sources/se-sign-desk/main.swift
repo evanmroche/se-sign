@@ -14,6 +14,14 @@ import SESignCore
 //   se-sign-desk list             paired relays and keys
 //   se-sign-desk forget <relay>   forget a paired relay here (run `se-sign unpair mac-desk` there)
 //   se-sign-desk trust <SHA256:fp> <name>   name a host key for yk-login requests
+//   se-sign-desk key new <login|git> [label]            make a Mac Secure Enclave key (mac-login-<label>)
+//   se-sign-desk key delete <mac-name> --confirm <mac-name>   delete a Mac Secure Enclave key
+//   se-sign-desk key add <yk-name>                      add a YubiKey key the agent shows
+//   se-sign-desk key remove <yk-name> --confirm <yk-name>     stop using a YubiKey key (it stays on the YubiKey)
+//   se-sign-desk key create <yk-name>                   make a key in an empty YubiKey slot (PIN on stdin)
+//   se-sign-desk key delete <yk-name> --confirm <yk-name> --from-yubikey --allow-yubikey-delete
+//                                                       delete a key from the YubiKey (PIN on stdin)
+//   se-sign-desk key sync                               send the key set to every paired relay again
 
 // ssh-add's askpass helper (YubiKeyLoader): print the PIN that the desk wrote to our stdin.
 // ssh-add starts us with SESIGN_ASKPASS=1 and its own stdin, which is the desk's pipe.
@@ -80,6 +88,9 @@ func die(_ s: String) -> Never {
 func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
     let l: PairingLink
     do { l = try PairingLink(link) } catch { die("\(error)") }
+    // A keys.json that cannot be read stops the pairing: it must not be replaced with less.
+    let existing: [DeskStore.DeskKey]
+    do { existing = try store.keysForWrite() } catch { die("\(error)") }
     var stored: [DeskStore.DeskKey] = []
     // YubiKey keys from the agent, if one is plugged in and loaded.
     if yubikey, !sock.isEmpty, let ids = try? AgentClient(socketPath: sock).identities() {
@@ -91,10 +102,21 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
     }
     if yubikey && stored.isEmpty { print("no YubiKey keys in the agent (plug it in, then add it with ssh-add -s <PKCS#11 library>)") }
     // The Mac's own Secure Enclave keys, made once and kept.
+    // The key files this run made. A pairing that fails before keys.json holds them destroys
+    // them again, so no key file is left without a keys.json entry (a retry would skip it).
+    // A file that existed before this run is never in this list.
+    var madeFiles: [String] = []
     if enclave {
         for name in ["mac-git", "mac-login"] {
             do {
-                let k = try store.keys.first(where: { $0.name == name && $0.isEnclave }) ?? store.makeEnclaveKey(name)
+                // makeEnclaveKey refuses when the key file exists but keys.json lacks the key.
+                let k: DeskStore.DeskKey
+                if let old = existing.first(where: { $0.name == name && $0.isEnclave }) {
+                    k = old
+                } else {
+                    k = try store.makeEnclaveKey(name)
+                    madeFiles.append(name)
+                }
                 stored.append(k)
                 print("key \(name): \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?") (Mac Secure Enclave, Touch ID)")
             } catch {
@@ -102,20 +124,123 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
             }
         }
     }
-    guard !stored.isEmpty else { die("no keys to pair: plug in the YubiKey, or let the Mac make its own (omit --no-enclave)") }
+    // Keys added since an earlier pairing (key new, key add) stay: every relay gets the same set.
+    for k in existing where !stored.contains(where: { $0.name == k.name || $0.blob == k.blob }) {
+        stored.append(k)
+        print("key \(k.name): kept from keys.json")
+    }
+    // The keys this run adds to keys.json: the agent's YubiKey keys and the new Mac keys. The
+    // others came from keys.json, and the merge below reads them again under the lock.
+    let added = stored.filter { k in !existing.contains(where: { $0.name == k.name && $0.blob == k.blob }) }
+    // Destroys the key files this run made, then stops.
+    func fail(_ why: String) -> Never {
+        for name in madeFiles {
+            do {
+                try store.destroyEnclaveKey(name)
+                print("key \(name): deleted again, the pairing failed")
+            } catch {
+                print("key \(name): could not delete \(store.enclaveURL(name).path) (\(error)). Delete it by hand before you pair again.")
+            }
+        }
+        die(why)
+    }
+    guard !stored.isEmpty else { fail("no keys to pair: plug in the YubiKey, or let the Mac make its own (omit --no-enclave)") }
     var keys: [String: String] = [:]
     for k in stored { keys[k.name] = k.line }
+    let t: TransportSigner
+    let rk: String
+    let merged: [DeskStore.DeskKey]
     do {
-        let t = try store.transport()
+        t = try store.transport()
         let res = try await RelayClient(relay: l.relay, signer: t).pair(code: l.code, device: device, apnsToken: "",
                                                                          apnsEnv: "development", keys: keys,
                                                                          transportKey: t.publicPoint!)
-        guard res.rk == l.relay.rk else { die("the relay answered with another identity") }
-        try store.saveRelays(store.relays.filter { $0.rk != l.relay.rk } + [l.relay])
-        try store.saveKeys(stored)
-        // The window and the menu show this name.
-        try? Data(device.utf8).write(to: store.dir.appendingPathComponent("device"), options: .atomic)
-        print("paired \(l.name) (rk \(res.rk)) as \(device), keys: \(stored.map(\.name).joined(separator: ", "))")
+        rk = res.rk
+        guard rk == l.relay.rk else { fail("the relay answered with another identity") }
+        try store.updateRelays { $0.filter { $0.rk != l.relay.rk } + [l.relay] }
+        // Under the lock, keys.json as it is now: a key that the window added meanwhile stays,
+        // and a key that the window deleted meanwhile stays deleted. Only this run's keys are
+        // added; each replaces a key with the same name or blob.
+        merged = try store.updateKeys { now in added + now.filter { k in !added.contains(where: { $0.name == k.name || $0.blob == k.blob }) } }
+    } catch {
+        fail("\(error)")
+    }
+    // keys.json holds the new key files now: from here on, they stay.
+    // The window and the menu show this name.
+    try? Data(device.utf8).write(to: store.dir.appendingPathComponent("device"), options: .atomic)
+    print("paired \(l.name) (rk \(rk)) as \(device), keys: \(merged.map(\.name).joined(separator: ", "))")
+    // The other relays get the same key set, and so does this one when keys.json changed
+    // during the pairing.
+    var sent: [String: String] = [:]
+    for k in merged { sent[k.name] = k.line }
+    if store.relays.count > 1 || sent != keys {
+        print(await DeskKeyManager(store: store, agentSocket: sock, transport: { t }).sync().summary)
+    }
+}
+
+/// The YubiKey PIN for `key create` and `key delete --from-yubikey`: from the terminal without
+/// echo, or one line of stdin. Never from the arguments.
+func readPIN(_ prompt: String = "YubiKey PIN: ") -> String {
+    if isatty(STDIN_FILENO) != 0 {
+        guard let p = getpass(prompt) else { die("no PIN") }
+        return String(cString: p)
+    }
+    return readLine(strippingNewline: true) ?? ""
+}
+
+/// The value after `flag`, or nil.
+func option(_ flag: String, in a: [String]) -> String? {
+    guard let i = a.firstIndex(of: flag), i + 1 < a.count else { return nil }
+    return a[i + 1]
+}
+
+/// `se-sign-desk key ...`: add and delete single keys, then sync every paired relay.
+func keyCommand(_ a: [String]) async {
+    let usage = """
+    usage: se-sign-desk key new <login|git> [label]
+           se-sign-desk key delete <mac-name> --confirm <mac-name>
+           se-sign-desk key add <yk-name>
+           se-sign-desk key remove <yk-name> --confirm <yk-name>
+           se-sign-desk key create <yk-name>            (PIN on stdin)
+           se-sign-desk key delete <yk-name> --confirm <yk-name> --from-yubikey --allow-yubikey-delete   (PIN on stdin)
+           se-sign-desk key sync
+    """
+    guard a.count >= 1 else { die(usage) }
+    let m = DeskKeyManager(store: store, agentSocket: sock, transport: { try store.transport() })
+    let name = a.count >= 2 ? a[1] : ""
+    let confirm = option("--confirm", in: a) ?? ""
+    do {
+        let out: DeskKeyManager.Outcome
+        switch a[0] {
+        case "new":
+            guard let kind = KeyKind(rawValue: name) else { die(usage) }
+            let label = a.count >= 3 && !a[2].hasPrefix("--") ? a[2] : ""
+            out = try await m.createMacKey(kind: kind, label: label)
+        case "delete" where a.contains("--from-yubikey"):
+            let allowed = a.contains("--allow-yubikey-delete")
+            guard allowed else { die("add --allow-yubikey-delete to delete a key from the YubiKey") }
+            if let r = DeskKeyRules.confirmationRefusal(typed: confirm, name: name) { die(r.description) }
+            // Find the YubiKey and check its key before the PIN, and show both.
+            let t = try m.yubiKeyDeleteTarget(name)
+            FileHandle.standardError.write(Data("Deleting \(name) \(t.fingerprint) from slot \(t.slot.slot) of the YubiKey with serial \(t.serial). This cannot be undone.\n".utf8))
+            out = try await m.deleteFromYubiKey(name, confirm: confirm, pin: readPIN("YubiKey \(t.serial) PIN: "), allowed: allowed, serial: t.serial)
+        case "delete":
+            out = try await m.deleteMacKey(name, confirm: confirm)
+        case "add":
+            out = try await m.addFromYubiKey(name)
+        case "remove":
+            out = try await m.removeYubiKeyKey(name, confirm: confirm)
+        case "create":
+            out = try await m.createOnYubiKey(name, pin: readPIN())
+        case "sync":
+            let r = await m.sync()
+            print(r.summary)
+            exit(r.failed.isEmpty ? 0 : 1)
+        default:
+            die(usage)
+        }
+        print(out.text)
+        exit(out.ok && out.sync.failed.isEmpty ? 0 : 1)
     } catch {
         die("\(error)")
     }
@@ -214,12 +339,14 @@ func startApp(showWindow: Bool) -> Never {
         app.applicationIconImage = icon
     }
     UserDefaults.standard.register(defaults: [Theme.showMenuBarIconKey: true, Theme.showDetailsKey: false,
-                                              Updater.autoKey: false])
+                                              Updater.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
+    // Never on from an earlier run: the owner turns it on for each delete.
+    DeskSettings.turnOffYubiKeyDelete()
     // Before the first poll: an updated app that keeps failing to reach a relay rolls back.
     let rolledBack = UpdateWorker.noteLaunch(installed: Bundle.main.bundleURL)
     // After a rollback, no poll (and no approval card) until the restart.
     if rolledBack { _ = PollGate.shared.tryHold() }
-    let state = DeskState(store: store)
+    let state = DeskState(store: store, agentSocket: sock)
     let updater = Updater()
     let window = DeskWindowController(state: state, updater: updater)
     let menu = MenuBarController(state: state, updater: updater, iconDir: store.dir, openWindow: { window.show() })
@@ -341,22 +468,30 @@ case "preview":
         }
     }
 case "list":
-    for r in store.relays { print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)") }
+    for r in store.relays {
+        print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)\(r.keysStale == true ? "  (key changes not sent yet)" : "")")
+    }
     for k in store.keys {
         print("key   \(k.name)  \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?")  \(k.isEnclave ? "Mac Secure Enclave (Touch ID)" : "YubiKey via ssh-agent")")
     }
 case "forget":
     guard args.count == 2 else { die("usage: se-sign-desk forget <relay name>") }
-    do { try store.saveRelays(store.relays.filter { $0.name != args[1] }) } catch { die("\(error)") }
+    do { try store.updateRelays { $0.filter { $0.name != args[1] } } } catch { die("\(error)") }
     print("forgot \(args[1]). On that VM, run: sudo se-sign unpair mac-desk")
+case "key":
+    await keyCommand(Array(args.dropFirst()))
 case "trust":
     guard args.count == 3, args[1].hasPrefix("SHA256:") else { die("usage: se-sign-desk trust SHA256:<fp> <name>") }
-    var p = store.pins
-    p[args[1]] = args[2]
-    do { try store.savePins(p) } catch { die("\(error)") }
+    do {
+        try store.updatePins { pins in
+            var p = pins
+            p[args[1]] = args[2]
+            return p
+        }
+    } catch { die("\(error)") }
     print("trusted \(args[1]) as \(args[2])")
 default:
-    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | show | list | forget <relay> | trust SHA256:<fp> <name>")
+    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | show | list | forget <relay> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
     exit(args.isEmpty ? 0 : 1)
 }
 #endif

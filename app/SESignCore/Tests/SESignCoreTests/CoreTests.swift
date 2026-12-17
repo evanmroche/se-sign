@@ -404,7 +404,10 @@ final class CoreTests: XCTestCase {
 /// The method registry: every signing key has a check, and an unknown method refuses.
 final class RegistryTests: XCTestCase {
     func testEverySigningKeyHasACheck() {
-        for k in PhoneKey.signing {
+        // The default keys, and keys the owner made (any valid name gets the check for its kind).
+        let made = ["login-work", "git-oss", "ssh-ca-lab"].compactMap { PhoneKey(name: $0) }
+        XCTAssertEqual(made.count, 3)
+        for k in PhoneKey.defaults + made {
             XCTAssertNotNil(Checks.check(for: k.name!), "\(k) has no RequestCheck")
         }
         XCTAssertEqual(Set(Checks.all.map(\.keyName)).count, Checks.all.count, "two checks share a key name")
@@ -544,9 +547,82 @@ final class KeyTagTests: XCTestCase {
     }
 
     func testTagsFollowThePrefix() {
-        XCTAssertEqual(PhoneKey.allCases.map { $0.tagString(prefix: "com.example.sesign") },
+        XCTAssertEqual((PhoneKey.defaults + [.transport]).map { $0.tagString(prefix: "com.example.sesign") },
                        ["com.example.sesign.login", "com.example.sesign.git", "com.example.sesign.ssh-ca",
                         "com.example.sesign.transport"])
+        XCTAssertEqual(PhoneKey(name: "login-work")?.tagString(prefix: "p"), "p.login-work")
+    }
+
+    /// The three first keys keep their old comments, so public key lines already on hosts match.
+    func testCommentsAndLabels() {
+        XCTAssertEqual(PhoneKey.login.comment, "iphone-se-sign-login")
+        XCTAssertEqual(PhoneKey.git.comment, "iphone-se-sign-git")
+        XCTAssertEqual(PhoneKey.sshCA.comment, "iphone-se-sign-ca")
+        XCTAssertEqual(PhoneKey(name: "git-oss")?.comment, "iphone-se-sign-git-oss")
+        XCTAssertEqual(PhoneKey.login.label, "SSH login key")
+        XCTAssertEqual(PhoneKey(name: "ssh-ca-lab")?.label, "SSH access key (certificates) · lab")
+        XCTAssertEqual(PhoneKey(name: "ssh-ca-lab")?.kind, .sshCA)
+        XCTAssertNil(PhoneKey.transport.name)
+        XCTAssertNil(PhoneKey.transport.kind)
+    }
+
+    func testNamesForPhoneKeys() {
+        XCTAssertNotNil(PhoneKey(name: "login"))
+        XCTAssertNotNil(PhoneKey(name: "git-work"))
+        XCTAssertNil(PhoneKey(name: "transport"))
+        XCTAssertNil(PhoneKey(name: "mac-login"))
+        XCTAssertNil(PhoneKey(name: "yk-login"))
+        XCTAssertNil(PhoneKey(name: "Login"))
+        XCTAssertEqual(PhoneKey(name: "login"), .login)
+    }
+}
+
+/// The rules for making, listing, and deleting the phone's keys.
+final class KeyRulesTests: XCTestCase {
+    func testSigningKeysFromTags() {
+        let tags = ["p.transport", "p.ssh-ca", "p.login-work", "p.login", "q.git", "p.git", "p.mac-git", "p.bad name", "p."]
+            .map { Data($0.utf8) } + [Data([0xff, 0xfe])]
+        XCTAssertEqual(KeyRules.signingKeys(tags: tags, prefix: "p").map(\.raw), ["login", "git", "ssh-ca", "login-work"])
+        XCTAssertEqual(KeyRules.signingKeys(tags: [], prefix: "p"), [])
+    }
+
+    func testSortsDefaultsFirst() {
+        let keys = ["ssh-ca-z", "git-a", "git", "login-b", "login"].compactMap { PhoneKey(name: $0) }
+        XCTAssertEqual(KeyRules.sorted(keys).map(\.raw), ["login", "git", "git-a", "login-b", "ssh-ca-z"])
+    }
+
+    func testNewName() {
+        XCTAssertEqual(KeyRules.newName(kind: .login, label: "", existing: []), .ok("login"))
+        XCTAssertEqual(KeyRules.newName(kind: .login, label: "", existing: ["login"]), .exists("login"))
+        XCTAssertEqual(KeyRules.newName(kind: .git, label: "Work Laptop!", existing: ["login"]), .ok("git-work-laptop"))
+        XCTAssertEqual(KeyRules.newName(kind: .sshCA, label: "lab", existing: []), .ok("ssh-ca-lab"))
+        XCTAssertNil(KeyRules.newName(kind: .login, label: String(repeating: "a", count: 40), existing: []).name)
+        let full = (0..<KeyRules.maxKeys).map { "login-\($0)" }
+        XCTAssertNil(KeyRules.newName(kind: .git, label: "x", existing: full).name)
+    }
+
+    func testDeleteRefusal() {
+        let work = PhoneKey(name: "login-work")!
+        XCTAssertNotNil(KeyRules.deleteRefusal(.transport, signing: ["login", "git"], pairedRelays: 0))
+        XCTAssertNil(KeyRules.deleteRefusal(.git, signing: ["login", "git"], pairedRelays: 2))
+        XCTAssertNotNil(KeyRules.deleteRefusal(work, signing: ["login"], pairedRelays: 0), "a key that does not exist")
+        // The last signing key goes only when no relay is paired.
+        XCTAssertNotNil(KeyRules.deleteRefusal(.login, signing: ["login"], pairedRelays: 1))
+        XCTAssertTrue(KeyRules.deleteRefusal(.login, signing: ["login"], pairedRelays: 1)!.contains("Unpair"))
+        XCTAssertNil(KeyRules.deleteRefusal(.login, signing: ["login"], pairedRelays: 0))
+    }
+
+    func testFirstKeysAreNotOfferedAfterADelete() {
+        XCTAssertTrue(KeyRules.needsFirstKeys(transportExists: false, signingCount: 3))
+        XCTAssertTrue(KeyRules.needsFirstKeys(transportExists: true, signingCount: 0))
+        XCTAssertFalse(KeyRules.needsFirstKeys(transportExists: true, signingCount: 1))
+    }
+
+    func testSyncSummary() {
+        XCTAssertNil(KeyRules.syncSummary(failed: [], total: 0))
+        XCTAssertEqual(KeyRules.syncSummary(failed: [], total: 1), "The relay has the new keys.")
+        XCTAssertEqual(KeyRules.syncSummary(failed: [], total: 3), "All 3 relays have the new keys.")
+        XCTAssertTrue(KeyRules.syncSummary(failed: ["b", "a"], total: 3)!.hasPrefix("Not sent to a, b."))
     }
 }
 

@@ -2,60 +2,12 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// The phone's Secure Enclave keys (design: "Keys"). The private keys never leave it.
-/// The raw value is the last part of the keychain tag: "<SESignKeyPrefix>.<raw value>".
-public enum PhoneKey: String, CaseIterable {
-    case login = "login"
-    case git = "git"
-    case sshCA = "ssh-ca"
-    case transport = "transport"
-
-    /// The first part of every key tag. The build writes SESIGN_KEY_PREFIX (by default the bundle
-    /// ID) into each target's Info.plist as SESignKeyPrefix. Do not change it after keys exist:
-    /// the app then no longer finds them.
-    public static var keyPrefix: String {
-        (Bundle.main.object(forInfoDictionaryKey: "SESignKeyPrefix") as? String) ?? ""
-    }
-
-    /// The keychain tag for a prefix, for example "com.example.sesign.login".
-    public func tagString(prefix: String = PhoneKey.keyPrefix) -> String { "\(prefix).\(rawValue)" }
-
-    public var comment: String {
-        switch self {
-        case .login: return "iphone-se-sign-login"
-        case .git: return "iphone-se-sign-git"
-        case .sshCA: return "iphone-se-sign-ca"
-        case .transport: return "iphone-se-sign-transport"
-        }
-    }
-
-    public var label: String {
-        switch self {
-        case .login: return "SSH login key"
-        case .git: return "Git signing key"
-        case .sshCA: return "SSH access key (certificates)"
-        case .transport: return "Transport key"
-        }
-    }
-
-    var tag: Data { Data(tagString().utf8) }
-
-    /// The key name the relay and the checks use ("login", "git"). Nil for the transport key.
-    public var name: String? {
-        switch self {
-        case .login: return "login"
-        case .git: return "git"
-        case .sshCA: return "ssh-ca"
-        case .transport: return nil
-        }
-    }
-
-    /// The keys that sign for a method. Each one needs a RequestCheck with the same name.
-    public static var signing: [PhoneKey] { allCases.filter { $0.name != nil } }
-
-    public init?(name: String) {
-        guard let k = PhoneKey.signing.first(where: { $0.name == name }) else { return nil }
-        self = k
+extension PhoneKey {
+    /// The signing keys that exist in the keychain now, the default keys first, then by name.
+    /// Each one needs a RequestCheck for its name (`Checks.check(for:)` finds one by kind).
+    /// Reads only attributes, so it needs no Face ID.
+    public static var signing: [PhoneKey] {
+        KeyRules.signingKeys(tags: Keys.allTags(), prefix: keyPrefix)
     }
 }
 
@@ -107,10 +59,46 @@ public enum Keys {
         }
     }
 
-    public static func delete(_ k: PhoneKey) {
+    /// Destroys the key. True when no key with this tag is left.
+    @discardableResult
+    public static func delete(_ k: PhoneKey) -> Bool {
         let q: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: k.tag,
                                 kSecAttrAccessGroup as String: keychainGroup]
-        SecItemDelete(q as CFDictionary)
+        let status = SecItemDelete(q as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    /// The application tags of every key in the app's access group. Reads only attributes (no
+    /// key reference, no data), so it needs no Face ID.
+    static func allTags() -> [Data] {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrAccessGroup as String: keychainGroup,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+        ]
+        var items: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &items) == errSecSuccess,
+              let rows = items as? [[String: Any]] else { return [] }
+        return rows.compactMap { $0[kSecAttrApplicationTag as String] as? Data }
+    }
+
+    /// Asks for Face ID or the passcode before a step that cannot be undone, such as deleting a
+    /// key. Deleting needs no private key, so the Secure Enclave would not ask by itself.
+    public static func confirmOwner(reason: String) async throws {
+        let ctx = LAContext()
+        do {
+            guard try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
+                throw KeyError("The owner check failed.")
+            }
+        } catch let e as KeyError {
+            throw e
+        } catch {
+            let e = error as NSError
+            let canceled = e.domain == LAErrorDomain && [LAError.userCancel.rawValue, LAError.appCancel.rawValue,
+                                                         LAError.systemCancel.rawValue].contains(e.code)
+            throw KeyError(canceled ? "Canceled." : e.localizedDescription, canceled: canceled)
+        }
     }
 
     static func load(_ k: PhoneKey) -> SecKey? {
@@ -208,7 +196,7 @@ public enum Keys {
     /// Signs with the key. For login and git, the Secure Enclave shows Face ID itself.
     /// Returns the DER ECDSA signature over SHA-256(data).
     public static func signDER(_ k: PhoneKey, _ data: Data, reason: String? = nil) throws -> Data {
-        guard let key = load(k) else { throw KeyError("The \(k.label.lowercased()) is missing. Create the keys in the app.") }
+        guard let key = load(k) else { throw KeyError("The key \(k.raw) is missing. Create it in the app.") }
         var err: Unmanaged<CFError>?
         guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, data as CFData, &err) as Data? else {
             let e = err!.takeRetainedValue() as Error as NSError

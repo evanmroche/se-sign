@@ -59,6 +59,9 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     /// The relay's Ed25519 public key, raw 32 bytes, base64url.
     public var key: String
     public var paired: Date
+    /// True when this device's keys changed and the relay has not taken the new set yet
+    /// (`RelayClient.updateKeys`). The device tries again later. Nil in files from before.
+    public var keysStale: Bool?
 
     public var id: String { rk }
 

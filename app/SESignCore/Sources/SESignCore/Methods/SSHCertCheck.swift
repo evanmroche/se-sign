@@ -15,7 +15,8 @@ public struct SSHCertCheck: RequestCheck {
     /// The times on the card. The card selects the first by default. The desk adds "One time"
     /// first: a certificate valid for one login (see `oneTime`).
     public var durations: [Int] {
-        keyName == "ssh-ca" ? [15 * 60, 3600, 4 * 3600, 8 * 3600] : [Self.oneTime, 15 * 60, 3600, 4 * 3600, 8 * 3600]
+        // The phone's CA keys ("ssh-ca", "ssh-ca-<label>") have no "One time".
+        KeyNames.phoneKind(keyName) == .sshCA ? [15 * 60, 3600, 4 * 3600, 8 * 3600] : [Self.oneTime, 15 * 60, 3600, 4 * 3600, 8 * 3600]
     }
     /// "One time": a certificate that lets one login start in the next 2 minutes (the YubiKey
     /// touch, the relay round trip, and clock skew come out of that time). Its key ID ends in
@@ -35,9 +36,11 @@ public struct SSHCertCheck: RequestCheck {
     }
 
     public func answer(request r: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data {
-        guard let ca = Keys.publicKeyBlob(.sshCA) else { throw KeyError("The SSH access key is missing.") }
+        guard let key = PhoneKey(name: keyName), let ca = Keys.publicKeyBlob(key) else {
+            throw KeyError("The SSH access key \(keyName) is missing.")
+        }
         return try certificate(request: r, data: data, relayName: relay.name, duration: duration, caKey: ca) { tbs in
-            try SSHSignature.ecdsaP256Blob(der: try Keys.signDER(.sshCA, tbs))
+            try SSHSignature.ecdsaP256Blob(der: try Keys.signDER(key, tbs))
         }
     }
 

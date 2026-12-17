@@ -132,14 +132,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func keyItems() -> [NSMenuItem] {
-        guard !state.keys.isEmpty else { return [disabled("No keys paired")] }
-        var items: [NSMenuItem] = []
+        var items: [NSMenuItem] = state.keys.isEmpty ? [disabled("No keys paired")] : []
         for k in state.keys {
             let i = copyItem("\(k.name) (\(k.source))", copies: k.fingerprint)
             i.toolTip = "Click to copy the fingerprint."
             items.append(i)
             items.append(detail(k.fingerprint, copies: k.fingerprint))
         }
+        // The menu only shows the keys. The window adds and deletes them.
+        items.append(.separator())
+        items.append(action("Manage keys\u{2026}", #selector(openAction)))
         return items
     }
 

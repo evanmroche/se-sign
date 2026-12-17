@@ -143,6 +143,8 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 |-----------------|------|----------|
 | `POST /v1/pair` | pairing body above | `{"relay","rk"}` |
 | `POST /v1/token` | `{"apns_token","apns_env"}` | `{"ok": true}` |
+| `POST /v1/keys` | `{"keys": {"<name>": "<authorized_keys line>", ...}}` | `{"ok": true, "keys": ["<name>", ...]}`, sorted |
+| `POST /v1/presence` | `{"active": true\|false, "keys": ["<name>", ...]}` | `{"ok": true}` |
 | `GET /v1/requests` | none | `{"requests": [Request, ...]}`, pending ones only, oldest first |
 | `GET /v1/requests/{id}` | none | `Request`, in any state, kept 10 minutes after it ends |
 | `POST /v1/requests/{id}/answer` | `{"approve": true, "signature": "<b64 signature blob>"}` or `{"approve": false}` | `Request` with its new state |
@@ -632,3 +634,46 @@ name the key, and every candidate is a GitHub signing key.
   failed try the card says so in red.
 - The library is `/usr/local/lib/libykcs11.dylib` (the macOS ssh-agent refuses one under
   `/opt/homebrew`), or `$SESIGN_PKCS11`.
+
+## Adding and deleting keys (`2026-12-17`)
+
+The owner can add and delete single keys on the iPhone and on the desk. The device does not pair
+again.
+
+### The relay
+
+- `POST /v1/keys` replaces the whole key set of the device that signs the call. The body is
+  `{"keys": {"<name>": "<authorized_keys line>", ...}}`. The device sends every key it has, not
+  only the change.
+- The rules of pairing apply: 1 to 16 keys, names that match `[a-z0-9-]{1,32}`, P-256 keys only,
+  and no key twice. A bad body answers `400`.
+- A key name or key blob that another device holds answers `409`. Nothing changes.
+- On success the relay saves `pairing.json` and answers `{"ok": true, "keys": [...]}` with the
+  sorted names. `REQUEST_IDENTITIES` shows the new set at once.
+- A pending request of the device fails with `key removed` when its key is gone, or when its name
+  now has another public key. Requests for kept keys stay pending.
+- The device keeps its presence report. The relay drops the names that are gone from it.
+
+### Key names
+
+The name of a key tells its kind. The checks find the kind from the name.
+
+- iPhone: `login`, `login-<label>`, `git`, `git-<label>`, `ssh-ca`, `ssh-ca-<label>`.
+- Mac Secure Enclave on the desk: `mac-login`, `mac-login-<label>`, `mac-git`, `mac-git-<label>`.
+- YubiKey on the desk: only `yk-login` (PIV 9a), `yk-git` (9c), and `yk-ca` (9d).
+- `transport` is never a signing key.
+
+### On the device
+
+- Create: the owner picks the kind and an optional label. A name that exists already is refused.
+- Delete is always two steps. First a dialog says what happens: a Secure Enclave key, or a key
+  deleted from the YubiKey, is gone for good, and servers that trust it stop accepting it. Then
+  the owner types the key name. **Delete** stays off until the typed name matches.
+- The transport key cannot be deleted. The last signing key cannot be deleted while a relay is
+  paired: unpair instead.
+- After each change the device sends its keys to every paired relay. A relay that fails is marked
+  stale, and the device tries it again on the next refresh.
+- The desk can remove a YubiKey key from SE Sign and leave it on the YubiKey. It deletes the key
+  from the YubiKey only when the setting **Allow deleting keys from the YubiKey** is on. The
+  setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
+  asks for the PIN.

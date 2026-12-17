@@ -116,6 +116,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if method(http.MethodPost) && auth() {
 			s.handleToken(w, path, dev, body)
 		}
+	case path == "/v1/keys":
+		if method(http.MethodPost) && auth() {
+			s.handleKeys(w, path, dev, body)
+		}
 	case path == "/v1/presence":
 		if method(http.MethodPost) && auth() {
 			s.handlePresence(w, path, dev, body)
@@ -369,6 +373,73 @@ func (s *Server) handleToken(w http.ResponseWriter, path string, dev *Device, bo
 	}
 	s.devices = next
 	s.writeJSON(w, path, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleKeys replaces the whole key set of the device that signed the call.
+// The new set follows the pairing rules, and no key name or blob may be held
+// by another device. Pending requests of the device whose key is gone or
+// changed fail with "key removed".
+func (s *Server) handleKeys(w http.ResponseWriter, path string, dev *Device, body []byte) {
+	var b struct {
+		Keys map[string]string `json:"keys"`
+	}
+	if err := strictJSON(body, &b); err != nil {
+		s.fail(w, path, http.StatusBadRequest, "bad JSON")
+		return
+	}
+	// A published Device never changes, so work on a copy.
+	nd := *dev
+	nd.Keys = b.Keys
+	if err := nd.check(); err != nil {
+		s.fail(w, path, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make([]*Device, len(s.devices))
+	found := false
+	for i, d := range s.devices {
+		next[i] = d
+		if d == dev {
+			next[i] = &nd
+			found = true
+			continue
+		}
+		if why := nd.collides(d); why != "" {
+			s.fail(w, path, http.StatusConflict, why)
+			return
+		}
+	}
+	// The device changed or went while we checked.
+	if !found {
+		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err := saveDevices(s.pairingPath(), next); err != nil {
+		s.Log.Printf("keys: save: %v", err)
+		s.fail(w, path, http.StatusInternalServerError, "cannot save the keys")
+		return
+	}
+	s.devices = next
+	// The same device keeps its presence report, less the keys that are gone.
+	if p, ok := s.presence[dev]; ok {
+		var keys []string
+		for _, k := range p.keys {
+			if nd.findName(k) != nil {
+				keys = append(keys, k)
+			}
+		}
+		p.keys = keys
+		s.presence[&nd] = p
+		delete(s.presence, dev)
+	}
+	s.failRemovedKeysLocked(&nd, "key removed")
+	names := make([]string, len(nd.keys))
+	for i, k := range nd.keys {
+		names[i] = k.name
+	}
+	s.Log.Printf("keys device=%q keys=%s", nd.Device, strings.Join(names, ","))
+	s.writeJSON(w, path, http.StatusOK, map[string]any{"ok": true, "keys": names})
 }
 
 // Limits on the certificate the phone builds. The phone picks at most 8 hours
