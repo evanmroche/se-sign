@@ -8,9 +8,13 @@ import SwiftUI
 @MainActor
 final class DeskWindowController {
     private let state: DeskState
+    private let updater: Updater
     private var window: NSWindow?
 
-    init(state: DeskState) { self.state = state }
+    init(state: DeskState, updater: Updater) {
+        self.state = state
+        self.updater = updater
+    }
 
     func show() {
         state.refresh()
@@ -20,7 +24,7 @@ final class DeskWindowController {
                              backing: .buffered, defer: false)
             w.title = "SE Sign Desk"
             w.isReleasedWhenClosed = false
-            let host = NSHostingController(rootView: DeskWindowView(state: state))
+            let host = NSHostingController(rootView: DeskWindowView(state: state, updater: updater))
             // Keep the window's size; the view only sets a minimum.
             host.sizingOptions = [.minSize]
             w.contentViewController = host
@@ -41,8 +45,10 @@ final class DeskWindowController {
 /// under small gray labels. "Show details" adds URLs, fingerprints, and the full log lines.
 struct DeskWindowView: View {
     @ObservedObject var state: DeskState
+    @ObservedObject var updater: Updater
     @AppStorage(Theme.showDetailsKey) private var showDetails = false
     @AppStorage(Theme.showMenuBarIconKey) private var showMenuBarIcon = true
+    @AppStorage(Updater.autoKey) private var autoUpdate = false
 
     var body: some View {
         ScrollView {
@@ -175,6 +181,33 @@ struct DeskWindowView: View {
                 Toggle("Show details", isOn: $showDetails).toggleStyle(.switch)
                 Text("Shows URLs, fingerprints, and every row of a request.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        Hairline()
+        row {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Install updates automatically", isOn: $autoUpdate).toggleStyle(.switch)
+                    .disabled(!updater.canUpdate)
+                Text("Checks the source every 6 hours. Builds a newer commit only when it follows the installed one and a trusted key signed it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        Hairline()
+        row {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(updater.summary)
+                    if let note = updater.phoneNote { Text(note) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let c = updater.available {
+                    Button("Install and restart") { Task { await updater.install(c) } }
+                        .disabled(updater.busy)
+                }
+                Button("Check for updates") { Task { await updater.check() } }
+                    .disabled(!updater.canUpdate || updater.busy)
             }
         }
         Hairline()

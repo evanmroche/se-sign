@@ -10,13 +10,15 @@ import SwiftUI
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let state: DeskState
+    private let updater: Updater
     private let iconDir: URL
     private let openWindow: @MainActor () -> Void
     private let menu = NSMenu()
     private var item: NSStatusItem?
 
-    init(state: DeskState, iconDir: URL, openWindow: @escaping @MainActor () -> Void) {
+    init(state: DeskState, updater: Updater, iconDir: URL, openWindow: @escaping @MainActor () -> Void) {
         self.state = state
+        self.updater = updater
         self.iconDir = iconDir
         self.openWindow = openWindow
         super.init()
@@ -97,6 +99,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let icon = action("Show in menu bar", #selector(toggleIcon))
         icon.state = UserDefaults.standard.bool(forKey: Theme.showMenuBarIconKey) ? .on : .off
         menu.addItem(icon)
+        let auto = action("Install updates automatically", #selector(toggleAutoUpdate))
+        auto.state = UserDefaults.standard.bool(forKey: Updater.autoKey) ? .on : .off
+        auto.isEnabled = updater.canUpdate
+        if !updater.canUpdate { auto.toolTip = updater.unavailableReason }
+        menu.addItem(auto)
+        let check = action("Check for updates\u{2026}", #selector(checkUpdates))
+        check.isEnabled = updater.canUpdate && !updater.busy
+        menu.addItem(check)
+        if let c = updater.available {
+            let install = action("Install commit \(UpdateLogic.short(c)) and restart", #selector(installUpdate))
+            install.isEnabled = !updater.busy
+            menu.addItem(install)
+        }
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit SE Sign Desk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -221,6 +236,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         apply()
         // With the icon gone, the window is the way back: show it, with the toggle in Settings.
         if !show { openWindow() }
+    }
+
+    @objc private func toggleAutoUpdate() {
+        let d = UserDefaults.standard
+        d.set(!d.bool(forKey: Updater.autoKey), forKey: Updater.autoKey)
+    }
+
+    /// Shows the window, where the result and "Install and restart" appear.
+    @objc private func checkUpdates() {
+        openWindow()
+        Task { await updater.check() }
+    }
+
+    @objc private func installUpdate() {
+        guard let r = updater.available else { return }
+        Task { await updater.install(r) }
     }
 }
 
