@@ -110,8 +110,8 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
   launchd starts it again.
 - One desk runs at a time. A second copy shows the running desk's window and ends. If the
   LaunchAgent's copy finds another desk, it waits, and launchd tries again every 10 seconds.
-- `install.sh --remove` stops the desk and removes the LaunchAgent, the app, and the command.
-  The pairing files stay. Add `--dry-run` to print the steps only.
+- `app/desk/install.sh --remove` stops the desk and removes the LaunchAgent, the app, and the
+  command. The pairing files stay. Add `--dry-run` to print the steps only.
 
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:
@@ -143,8 +143,7 @@ git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add
 The desk keeps its state (paired relays, keys, host pins, the transport key, the device name,
 the icons) in
 `~/.config/se-sign/desk`, mode `0700`. On its first run it moves the state of an older install
-from `~/Library/Application Support/SE Sign Desk` there, and `./install.sh --mac` replaces the older
-LaunchAgent label. `$SESIGN_DESK_HOME` sets another folder (tests use it).
+from `~/Library/Application Support/SE Sign Desk` there. `$SESIGN_DESK_HOME` sets another folder (tests use it).
 
 The YubiKey must be loaded in the agent (`ssh-add -s <PKCS#11 library>`, for example the one
 from `yubico-piv-tool`). Tests: `DeskTests` runs against a real

@@ -14,9 +14,11 @@
   <key>CFBundleIconFile</key><string>SESign</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <!-- Always 0.0.0. bundle.sh writes the short git commit of the build in CFBundleVersion. -->
+  <!-- Always 0.0.0. bundle.sh writes the commit count in CFBundleVersion and the short git
+       commit of the build in SESignCommit. -->
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>0</string>
+  <key>SESignCommit</key><string>0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

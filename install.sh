@@ -8,7 +8,7 @@
 #     --dry-run  print the steps, change nothing
 #   ./install.sh --mac --stage <dir> [--commit <sha>]
 #     build SE Sign Desk from this tree into <dir>/SE Sign Desk.app and change nothing else.
-#     --commit sets the app's build.
+#     --commit sets the app's commit.
 # With no part on a terminal, it asks for each part. With no part and no terminal, it stops.
 # The relay needs its phone URL: SESIGN_RELAY_URL, or the url in ~/.config/se-sign/config.json.
 set -eu
@@ -37,7 +37,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-root=$(cd "$(dirname "$0")" && pwd -P)
+# Find the repo root through a symlink to this script. realpath is on macOS 13 and later.
+if command -v realpath >/dev/null 2>&1; then
+  root=$(cd "$(dirname "$(realpath "$0")")" && pwd -P)
+else
+  root=$(cd "$(dirname "$0")" && pwd -P)
+fi
 cfg=${HOME}/.config/se-sign
 desk_state=$cfg/desk
 buildenv=${SESIGN_BUILD_ENV:-$cfg/build.env}
@@ -113,6 +118,16 @@ if [ "$phone" = 1 ]; then
 fi
 if [ "$relay" = 1 ]; then
   has go || problem "No go. Run: brew install go"
+  url=${SESIGN_RELAY_URL:-}
+  if [ -z "$url" ] && [ -f "$cfg/config.json" ] && has python3; then
+    url=$(python3 -I -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("url", ""))
+except Exception:
+    pass' "$cfg/config.json" 2>/dev/null || true)
+  fi
+  [ -n "$url" ] ||
+    problem "The relay needs its phone URL: set SESIGN_RELAY_URL=https://<mac>.<tailnet>.ts.net:8443"
 fi
 has git || problem "No git. Run: xcode-select --install"
 if [ -n "$problems" ]; then
@@ -146,8 +161,13 @@ if [ "$mac" = 1 ]; then
   "$root/app/desk/install.sh" $dryflag
   done_parts="$done_parts
 - SE Sign Desk: ~/Applications/SE Sign Desk.app, the command ~/.local/bin/se-sign-desk, and its state in $desk_state"
-  next="$next
+  if [ "$relay" = 1 ]; then
+    next="$next
+- Pair the desk: run ~/.local/bin/se-sign pair here, then: ~/.local/bin/se-sign-desk pair '<link>'"
+  else
+    next="$next
 - Pair the desk: run 'sudo se-sign pair' on the relay host, then: ~/.local/bin/se-sign-desk pair '<link>'"
+  fi
 fi
 
 if [ "$phone" = 1 ]; then
@@ -161,29 +181,13 @@ fi
 
 if [ "$relay" = 1 ]; then
   echo "== The relay"
-  url=${SESIGN_RELAY_URL:-}
-  if [ -z "$url" ] && [ -f "$cfg/config.json" ] && has python3; then
-    url=$(python3 -I -c 'import json, sys
-try:
-    print(json.load(open(sys.argv[1])).get("url", ""))
-except Exception:
-    pass' "$cfg/config.json" 2>/dev/null || true)
-  fi
-  if [ -n "$url" ]; then
-    echo "+ $root/relay/deploy/macos/install.sh $dryflag $url"
-    # shellcheck disable=SC2086
-    "$root/relay/deploy/macos/install.sh" $dryflag "$url"
-    done_parts="$done_parts
+  echo "+ $root/relay/deploy/macos/install.sh $dryflag $url"
+  # shellcheck disable=SC2086
+  "$root/relay/deploy/macos/install.sh" $dryflag "$url"
+  done_parts="$done_parts
 - The relay: ~/.local/bin/se-sign, the LaunchAgent se-sign.relay, and its config in $cfg"
-    next="$next
+  next="$next
 - Pair the phone: ~/.local/bin/se-sign pair, then open the link in SE Sign on the iPhone."
-  else
-    echo "The relay needs the HTTPS URL that the phone uses to reach this Mac. Run it yourself:"
-    echo "  '$root/relay/deploy/macos/install.sh' https://<mac>.<tailnet>.ts.net:8443"
-    echo "Or set SESIGN_RELAY_URL and run ./install.sh --relay again."
-    next="$next
-- Install the relay: '$root/relay/deploy/macos/install.sh' https://<mac>.<tailnet>.ts.net:8443"
-  fi
 fi
 
 echo
