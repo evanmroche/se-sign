@@ -1,29 +1,21 @@
 #!/bin/sh
 # Assembles the app bundle of SE Sign Desk from a built binary. It does not sign the bundle.
-#   app/desk/bundle.sh <binary> <out-dir> [version] [build] [team-id] [update-repo]
-# It creates <out-dir>/SE Sign Desk.app with the binary, Info.plist, and the icons. With no
-# version, build, or team ID, the bundle keeps the values of the template app/desk/Info.plist
-# (0.0.0, 0, and an empty team ID: a source build, which does not update itself).
-# update-repo (owner/name, or the env SESIGN_UPDATE_REPO) sets SESignUpdateRepo, the GitHub repo
-# that the updater reads releases from. With neither, the template value stays.
-# install.sh calls it and signs ad hoc. The release job (desk-release.yml) calls it and signs
-# with Developer ID.
+#   app/desk/bundle.sh <binary> <out-dir> [build]
+# It creates <out-dir>/SE Sign Desk.app with the binary, Info.plist, and the icons. The version
+# is always 0.0.0. The build (CFBundleVersion) is the short git commit: the build argument, or
+# `git rev-parse --short HEAD` when this folder is in a git tree, or 0.
+# install.sh calls it and signs the bundle ad hoc.
 set -eu
-[ $# -ge 2 ] && [ $# -le 6 ] || {
-  echo "usage: $0 <binary> <out-dir> [version] [build] [team-id] [update-repo]" >&2
+[ $# -ge 2 ] && [ $# -le 3 ] || {
+  echo "usage: $0 <binary> <out-dir> [build]" >&2
   exit 2
 }
 binary=$1
 out=$2
-version=${3:-}
-build=${4:-}
-team=${5:-}
-repo=${6:-${SESIGN_UPDATE_REPO:-}}
-if [ -n "$repo" ] && ! printf '%s\n' "$repo" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-  echo "the update repo must be owner/name. Got: $repo" >&2
-  exit 2
-fi
 here=$(cd "$(dirname "$0")" && pwd)
+build=${3:-}
+[ -n "$build" ] || build=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || true)
+[ -n "$build" ] || build=0
 app="$out/SE Sign Desk.app"
 [ -f "$binary" ] || { echo "no binary at $binary" >&2; exit 1; }
 
@@ -49,10 +41,8 @@ with open(p, "wb") as f:
     plistlib.dump(d, f)' "$app/Contents/Info.plist" "$1" "$2"
   fi
 }
-[ -z "$version" ] || set_key CFBundleShortVersionString "$version"
-[ -z "$build" ] || set_key CFBundleVersion "$build"
-[ -z "$team" ] || set_key SESignTeamID "$team"
-[ -z "$repo" ] || set_key SESignUpdateRepo "$repo"
+set_key CFBundleShortVersionString 0.0.0
+set_key CFBundleVersion "$build"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$app/Contents/Info.plist" >/dev/null
 fi

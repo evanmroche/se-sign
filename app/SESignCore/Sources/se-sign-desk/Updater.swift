@@ -1,107 +1,85 @@
 import Foundation
 #if os(macOS)
 import AppKit
-import CryptoKit
-import Security
 #endif
 
-/// The pure parts of the updater: versions, the release to install, and the .sha256 line.
+/// The pure parts of the updater: source.json, commits, branches, and what a check found.
 /// Foundation only, so they build on Linux too.
 enum UpdateLogic {
-    static let tagPrefix = "desk-v"
-    static let zipName = "SE-Sign-Desk.zip"
-    static let shaName = "SE-Sign-Desk.zip.sha256"
+    /// ~/.config/se-sign/desk/source.json, which install.sh writes.
+    struct Source: Codable, Equatable {
+        var repo: String
+        var branch: String
+        var commit: String
+        var phoneCommit: String?
 
-    struct Release: Equatable {
-        let tag: String
-        let version: String
-        let zipURL: URL
-        let shaURL: URL
-        let zipSize: Int
-    }
-
-    /// "X.Y.Z" with three plain numbers, no pre-release, no build part. nil for anything else.
-    static func version(_ s: String) -> [Int]? {
-        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { return nil }
-        var out: [Int] = []
-        for p in parts {
-            guard !p.isEmpty, p.count <= 9, p.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  p == "0" || !p.hasPrefix("0"), let n = Int(p) else { return nil }
-            out.append(n)
+        enum CodingKeys: String, CodingKey {
+            case repo, branch, commit
+            case phoneCommit = "phone_commit"
         }
-        return out
     }
 
-    /// True only when both are valid versions and `a` is greater than `b`.
-    static func isNewer(_ a: String, than b: String) -> Bool {
-        guard let x = version(a), let y = version(b) else { return false }
-        return y.lexicographicallyPrecedes(x)
+    enum Decision: Equatable {
+        case upToDate
+        /// This process installed a commit: only a restart is left.
+        case restartPending
+        /// The newest commit differs from the installed one: check it, then offer it.
+        case candidate
     }
 
-    /// A Developer ID team: 10 upper-case letters or digits.
-    static func isTeamID(_ s: String) -> Bool {
-        s.count == 10 && s.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber) }
+    static let stageName = ".se-sign-desk-staged"
+    static let untrusted = "Newest commit is not signed by a trusted key"
+    /// The paths that go into the iPhone app.
+    static let phonePaths = ["app/App", "app/Content", "app/Service", "app/SESignCore", "app/project.yml"]
+
+    /// A full commit ID: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
+    static func isCommit(_ s: String) -> Bool {
+        (s.count == 40 || s.count == 64) && s.allSatisfy { "0123456789abcdef".contains($0) }
     }
 
-    /// "owner/name" with GitHub's characters only.
-    static func isRepo(_ s: String) -> Bool {
-        let parts = s.split(separator: "/", omittingEmptySubsequences: false)
-        let ok = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.allSatisfy(ok.contains) }
+    /// A plain branch name that git accepts and that cannot pass for an option.
+    static func isBranch(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 200, s != "@", !s.hasPrefix("-"), !s.hasPrefix("."), !s.hasPrefix("/"),
+              !s.hasSuffix("/"), !s.hasSuffix("."), !s.hasSuffix(".lock"),
+              !s.contains(".."), !s.contains("//"), !s.contains("/."), !s.contains("@{") else { return false }
+        let bad = Set(" ~^:?*[\\")
+        return s.unicodeScalars.allSatisfy { $0.isASCII && $0.value > 0x20 && $0.value != 0x7f }
+            && !s.contains(where: bad.contains)
     }
 
-    private struct APIRelease: Decodable {
-        let tag_name: String
-        let draft: Bool
-        let prerelease: Bool
-        let assets: [APIAsset]
+    /// source.json, checked. nil: not JSON, or a field is wrong.
+    static func parseSource(_ data: Data) -> Source? {
+        guard let s = try? JSONDecoder().decode(Source.self, from: data),
+              s.repo.hasPrefix("/"), !s.repo.contains("\0"), isBranch(s.branch), isCommit(s.commit)
+        else { return nil }
+        if let p = s.phoneCommit, !isCommit(p) { return nil }
+        return s
     }
 
-    private struct APIAsset: Decodable {
-        let name: String
-        let browser_download_url: String
-        let size: Int
+    static func decide(installed: String, pending: String?, newest: String) -> Decision {
+        if pending != nil { return .restartPending }
+        return newest == installed ? .upToDate : .candidate
     }
 
-    /// From the JSON of GET /repos/<repo>/releases: the highest desk-vX.Y.Z release that is not
-    /// a draft or a pre-release and has both assets at their expected URLs. nil: none.
-    static func pickRelease(_ json: Data, repo: String) throws -> Release? {
-        let list = try JSONDecoder().decode([APIRelease].self, from: json)
-        var best: Release?
-        for r in list where !r.draft && !r.prerelease && r.tag_name.hasPrefix(tagPrefix) {
-            let v = String(r.tag_name.dropFirst(tagPrefix.count))
-            guard version(v) != nil else { continue }
-            let base = "https://github.com/\(repo)/releases/download/\(r.tag_name)/"
-            guard let zip = r.assets.first(where: { $0.name == zipName }),
-                  let sha = r.assets.first(where: { $0.name == shaName }),
-                  zip.browser_download_url == base + zipName, sha.browser_download_url == base + shaName,
-                  let zipURL = URL(string: zip.browser_download_url), let shaURL = URL(string: sha.browser_download_url)
-            else { continue }
-            if let b = best, !isNewer(v, than: b.version) { continue }
-            best = Release(tag: r.tag_name, version: v, zipURL: zipURL, shaURL: shaURL, zipSize: zip.size)
-        }
-        return best
-    }
+    static func short(_ commit: String) -> String { String(commit.prefix(7)) }
 
-    /// The hash from a .sha256 file: one line, "<64 hex>  <file>". nil for anything else.
-    static func parseSHA256(_ text: String, file: String) -> String? {
-        let lines = text.split(whereSeparator: \.isNewline)
-        guard lines.count == 1 else { return nil }
-        let fields = lines[0].split(separator: " ", omittingEmptySubsequences: true)
-        guard fields.count == 2 else { return nil }
-        let hex = fields[0].lowercased()
-        var name = String(fields[1])
-        if name.hasPrefix("*") { name.removeFirst() }
-        guard name == file, hex.count == 64, hex.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
-        return hex
+    /// "Version 1.2.0" for a numbered build. Else "Commit abc1234", from source.json.
+    static func label(version: String, commit: String?) -> String {
+        if !version.isEmpty, version != "0.0.0" { return "Version \(version)" }
+        if let commit { return "Commit \(short(commit))" }
+        return "Built from source"
     }
 }
 
 #if os(macOS)
 struct UpdateError: Error, CustomStringConvertible {
     let description: String
-    init(_ s: String) { description = s }
+    /// True: a check refused the commit (not signed, rewritten). False: a step failed.
+    let refused: Bool
+    init(_ s: String, refused: Bool = false) {
+        description = s
+        self.refused = refused
+    }
 
     static func text(_ e: Error) -> String { (e as? UpdateError)?.description ?? e.localizedDescription }
 }
@@ -141,241 +119,372 @@ final class PollGate: @unchecked Sendable {
     }
 }
 
-/// Downloads one HTTPS URL to a file, with a size cap. Every redirect and the final URL must be
-/// HTTPS on one of `hosts`, and the answer must be 200.
-final class UpdateFetch: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let dest: URL
-    private let cap: Int64
-    private let hosts: Set<String>
-    private var problem: String?
-    private var moved = false
-    private var cont: CheckedContinuation<Void, Error>?
-
-    private init(dest: URL, cap: Int64, hosts: Set<String>) {
-        self.dest = dest
-        self.cap = cap
-        self.hosts = hosts
-        super.init()
-    }
-
-    static let apiHosts: Set<String> = ["api.github.com"]
-    static let assetHosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
-
-    private func allowed(_ u: URL?) -> Bool {
-        guard let u, u.scheme == "https", let h = u.host else { return false }
-        return hosts.contains(h)
-    }
-
-    static func file(_ url: URL, to dest: URL, cap: Int64, hosts: Set<String>, accept: String, agent: String) async throws {
-        let f = UpdateFetch(dest: dest, cap: cap, hosts: hosts)
-        guard f.allowed(url) else { throw UpdateError("refused URL \(url.absoluteString)") }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 600
-        let q = OperationQueue()
-        q.maxConcurrentOperationCount = 1
-        let session = URLSession(configuration: cfg, delegate: f, delegateQueue: q)
-        var req = URLRequest(url: url)
-        req.setValue(agent, forHTTPHeaderField: "User-Agent")
-        req.setValue(accept, forHTTPHeaderField: "Accept")
-        let request = req
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            // On the delegate queue, so the continuation is set before any callback.
-            q.addOperation {
-                f.cont = c
-                session.downloadTask(with: request).resume()
-            }
-        }
-    }
-
-    static func data(_ url: URL, cap: Int64, hosts: Set<String>, accept: String, agent: String) async throws -> Data {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("se-sign-desk-fetch-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        try await file(url, to: tmp, cap: cap, hosts: hosts, accept: accept, agent: agent)
-        return try Data(contentsOf: tmp)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        if allowed(request.url) {
-            completionHandler(request)
-        } else {
-            problem = "refused redirect to \(request.url?.absoluteString ?? "?")"
-            completionHandler(nil)
-            task.cancel()
-        }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > cap || totalBytesExpectedToWrite > cap {
-            problem = "the download is larger than \(cap) bytes"
-            downloadTask.cancel()
-        }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard problem == nil else { return }
-        guard let http = downloadTask.response as? HTTPURLResponse else { problem = "no HTTP answer"; return }
-        guard http.statusCode == 200 else { problem = "HTTP \(http.statusCode) from \(http.url?.host ?? "?")"; return }
-        guard allowed(http.url) else { problem = "refused final URL \(http.url?.absoluteString ?? "?")"; return }
-        let size = (try? FileManager.default.attributesOfItem(atPath: location.path))?[.size] as? Int64
-        guard let size, size <= cap else { problem = "the download is larger than \(cap) bytes"; return }
-        do {
-            try FileManager.default.moveItem(at: location, to: dest)
-            moved = true
-        } catch {
-            problem = "cannot keep the download: \(error.localizedDescription)"
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        session.finishTasksAndInvalidate()
-        guard let c = cont else { return }
-        cont = nil
-        if let problem {
-            c.resume(throwing: UpdateError(problem))
-        } else if let error {
-            c.resume(throwing: UpdateError(error.localizedDescription))
-        } else if !moved {
-            c.resume(throwing: UpdateError("no file downloaded"))
-        } else {
-            c.resume()
-        }
-    }
-}
-
 /// The blocking steps of an update: run them off the main thread.
 enum UpdateWorker {
     static let bundleID = "se-sign.desk"
     static let appName = "SE Sign Desk.app"
-    static let zipCap: Int64 = 200 * 1024 * 1024
+    static let gitPath = "/usr/bin/git"
+    static let toolPath = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+    static let buildTimeout: TimeInterval = 30 * 60
+
+    static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+    static var configDir: URL { home.appendingPathComponent(".config/se-sign/desk", isDirectory: true) }
+    static var sourceURL: URL { configDir.appendingPathComponent("source.json") }
+    /// The pinned allowed-signers file. Never the one in the repo.
+    static var signersURL: URL { configDir.appendingPathComponent("allowed_signers") }
 
     static func log(_ s: String) { print("update: \(s)") }
 
+    /// source.json and the pinned signers. The reason is set when updates cannot work.
+    static func loadSource() -> (source: UpdateLogic.Source?, reason: String?) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourceURL.path) else { return (nil, "Install with ./install.sh to turn on updates.") }
+        guard let data = try? Data(contentsOf: sourceURL), let s = UpdateLogic.parseSource(data) else {
+            return (nil, "source.json is not valid. Install with ./install.sh to turn on updates.")
+        }
+        guard fm.fileExists(atPath: signersURL.path) else {
+            return (s, "The pinned allowed_signers is missing. Install with ./install.sh to turn on updates.")
+        }
+        return (s, nil)
+    }
+
+    /// Kills the process group `pgid`: SIGTERM now, SIGKILL 10 s later.
+    static func killGroup(_ pgid: pid_t) {
+        kill(-pgid, SIGTERM)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { kill(-pgid, SIGKILL) }
+    }
+
+    /// Collects the output of a spawned tool on a background queue. Thread-safe.
+    private final class Collector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        private let limit: Int
+        let done = DispatchSemaphore(value: 0)
+
+        init(limit: Int) { self.limit = limit }
+
+        func append(_ chunk: Data) {
+            lock.lock(); defer { lock.unlock() }
+            data.append(chunk)
+            if data.count > limit { data.removeFirst(data.count - limit) }
+        }
+
+        var isEmpty: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return data.isEmpty
+        }
+
+        var text: String {
+            lock.lock(); defer { lock.unlock() }
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// Runs a tool in a new process group, with no input. Its stdout and stderr go to one pipe,
+    /// which a background queue reads. After `timeout`, it kills the whole group. A child that
+    /// holds the pipe open cannot block past the timeout. `echo`: copy the output to the log
+    /// as it comes, and return only its tail.
+    static func spawn(_ path: String, _ args: [String], env: [String: String], cwd: String? = nil,
+                      timeout: TimeInterval, echo: Bool = false) -> (status: Int32, output: String, timedOut: Bool) {
+        var fds: [Int32] = [-1, -1]
+        guard pipe(&fds) == 0 else { return (-1, "pipe: \(String(cString: strerror(errno)))", false) }
+        let (r, w) = (fds[0], fds[1])
+        // Other spawns in this process must not inherit the pipe.
+        _ = fcntl(r, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(w, F_SETFD, FD_CLOEXEC)
+
+        var fa: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fa)
+        defer { posix_spawn_file_actions_destroy(&fa) }
+        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&fa, w, 1)
+        posix_spawn_file_actions_adddup2(&fa, w, 2)
+        if let cwd { posix_spawn_file_actions_addchdir_np(&fa, cwd) }
+
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        // A new group (pgid = the child's pid), no other inherited descriptors, default signals.
+        let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+        posix_spawnattr_setflags(&attr, Int16(flags))
+        posix_spawnattr_setpgroup(&attr, 0)
+        var all = ~sigset_t(0), none = sigset_t(0)
+        posix_spawnattr_setsigdefault(&attr, &all)
+        posix_spawnattr_setsigmask(&attr, &none)
+
+        let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, path, &fa, &attr, argv, envp)
+        close(w)
+        guard rc == 0 else {
+            close(r)
+            return (-1, "cannot run \(path): \(String(cString: strerror(rc)))", false)
+        }
+
+        let leader = pid
+        let out = Collector(limit: echo ? 8192 : 1 << 20)
+        DispatchQueue.global().async {
+            let size = 65536
+            var buf = [UInt8](repeating: 0, count: size)
+            while true {
+                let n = read(r, &buf, size)
+                if n < 0, errno == EINTR { continue }
+                if n <= 0 { break }
+                if echo { _ = buf.withUnsafeBytes { write(1, $0.baseAddress, n) } }
+                out.append(Data(buf[0..<n]))
+            }
+            close(r)
+            out.done.signal()
+        }
+
+        let fired = Collector(limit: 1)
+        let killer = DispatchWorkItem {
+            fired.append(Data([1]))
+            killGroup(leader)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        var st: Int32 = 0
+        while waitpid(leader, &st, 0) < 0, errno == EINTR {}
+        killer.cancel()
+        let late = !fired.isEmpty
+
+        // The leader is gone. A child that still holds the pipe gets 5 s, then the group dies.
+        if out.done.wait(timeout: .now() + 5) == .timedOut {
+            kill(-leader, SIGKILL)
+            if out.done.wait(timeout: .now() + 2) == .timedOut {
+                log("\(path): a child still holds the output pipe. It does not wait for it")
+            }
+        }
+        let text = out.text
+        if late { return (-1, "timed out after \(Int(timeout)) s. \(text)", true) }
+        // The low 7 bits: the signal that stopped it, 0 for a normal exit.
+        let sig = st & 0x7f
+        if sig != 0 { return (-1, "stopped by signal \(sig). \(text)", false) }
+        return ((st >> 8) & 0xff, text, false)
+    }
+
     /// Runs a tool with no input, and returns its status and its output (stdout and stderr).
-    static func run(_ path: String, _ args: [String]) -> (status: Int32, output: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        let out = Pipe()
-        p.standardInput = FileHandle.nullDevice
-        p.standardOutput = out
-        p.standardError = out
-        do { try p.run() } catch { return (-1, error.localizedDescription) }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    /// `env` nil: the desk's environment.
+    static func run(_ path: String, _ args: [String], env: [String: String]? = nil,
+                    timeout: TimeInterval = 120) -> (status: Int32, output: String) {
+        let r = spawn(path, args, env: env ?? ProcessInfo.processInfo.environment, timeout: timeout)
+        return (r.status, r.output)
     }
 
-    static func latest(repo: String, agent: String) async throws -> UpdateLogic.Release? {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=50") else {
-            throw UpdateError("bad repo \(repo)")
+    /// Stops `p` after `timeout`: SIGTERM, then SIGKILL 10 s later. Cancel it when `p` exits.
+    static func watchdog(_ p: Process, timeout: TimeInterval) -> DispatchWorkItem {
+        let pid = p.processIdentifier
+        let w = DispatchWorkItem {
+            guard p.isRunning else { return }
+            p.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+                if p.isRunning { kill(pid, SIGKILL) }
+            }
         }
-        let json = try await UpdateFetch.data(url, cap: 5 * 1024 * 1024, hosts: UpdateFetch.apiHosts,
-                                              accept: "application/vnd.github+json", agent: agent)
-        do { return try UpdateLogic.pickRelease(json, repo: repo) } catch { throw UpdateError("cannot read the release list") }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: w)
+        return w
     }
 
-    /// Downloads the zip and its .sha256 into `work`, and checks the hash. Returns the zip.
-    static func download(_ r: UpdateLogic.Release, work: URL, agent: String) async throws -> URL {
-        guard r.zipSize > 0, Int64(r.zipSize) <= zipCap else { throw UpdateError("the zip size \(r.zipSize) is out of range") }
-        let zip = work.appendingPathComponent(UpdateLogic.zipName)
-        try await UpdateFetch.file(r.zipURL, to: zip, cap: zipCap, hosts: UpdateFetch.assetHosts,
-                                   accept: "application/octet-stream", agent: agent)
-        log("downloaded \(r.zipURL.absoluteString)")
-        let shaData = try await UpdateFetch.data(r.shaURL, cap: 4096, hosts: UpdateFetch.assetHosts,
-                                                 accept: "application/octet-stream", agent: agent)
-        guard let want = UpdateLogic.parseSHA256(String(decoding: shaData, as: UTF8.self), file: UpdateLogic.zipName) else {
-            throw UpdateError("bad \(UpdateLogic.shaName)")
+    /// A small environment: no inherited secrets. SSH_AUTH_SOCK only for git, so a fetch over SSH works.
+    static func cleanEnv(agent: Bool) -> [String: String] {
+        let inherited = ProcessInfo.processInfo.environment
+        var e = ["PATH": toolPath, "HOME": home.path]
+        for k in ["TMPDIR", "USER", "LOGNAME"] + (agent ? ["SSH_AUTH_SOCK"] : []) {
+            if let v = inherited[k], !v.isEmpty { e[k] = v }
         }
-        let size = (try FileManager.default.attributesOfItem(atPath: zip.path)[.size] as? Int64) ?? -1
-        guard size == Int64(r.zipSize) else { throw UpdateError("the zip has \(size) bytes, the release says \(r.zipSize)") }
-        let got = try sha256(zip)
-        guard got == want else { throw UpdateError("SHA-256 mismatch: got \(got), want \(want)") }
-        log("SHA-256 ok: \(got)")
-        return zip
+        return e
     }
 
-    static func sha256(_ url: URL) throws -> String {
-        let h = try FileHandle(forReadingFrom: url)
-        defer { try? h.close() }
-        var hasher = SHA256()
-        while let chunk = try h.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    /// No global or system git config: no filters, autocrlf, or LFS from there.
+    static let isolatedConfig = ["-c", "core.autocrlf=false", "-c", "core.fsmonitor=false"]
+
+    static func gitEnv(isolated: Bool) -> [String: String] {
+        var env = cleanEnv(agent: !isolated)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["LC_ALL"] = "C"
+        if isolated {
+            env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+        }
+        return env
     }
 
-    /// Unpacks the zip and checks the app in it. Returns the verified app.
-    static func unpackAndVerify(zip: URL, work: URL, version: String, current: String, team: String) throws -> URL {
-        let dir = work.appendingPathComponent("unpacked", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-        let x = run("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path])
-        guard x.status == 0 else { throw UpdateError("ditto could not unpack the zip: \(x.output)") }
-        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        guard names == [appName] else { throw UpdateError("the zip holds \(names), not only \(appName)") }
-        let app = dir.appendingPathComponent(appName, isDirectory: true)
-        let rv = try app.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard rv.isDirectory == true, rv.isSymbolicLink != true else { throw UpdateError("\(appName) is not a folder") }
-        log("unpacked \(appName)")
-        try verify(app: app, version: version, current: current, team: team)
-        return app
+    /// `isolated` false: the owner's git config and ssh-agent, for a fetch that needs credentials.
+    static func git(_ s: UpdateLogic.Source, _ args: [String], timeout: TimeInterval = 120,
+                    isolated: Bool = true) -> (status: Int32, output: String) {
+        let pre = ["-C", s.repo] + (isolated ? isolatedConfig : [])
+        return run(gitPath, pre + args, env: gitEnv(isolated: isolated), timeout: timeout)
     }
 
-    /// The new app must be validly signed by `team` with a Developer ID, be se-sign.desk, be
-    /// `version` and newer than `current`, and be notarized.
-    static func verify(app: URL, version: String, current: String, team: String) throws {
-        try verifySignature(app: app, team: team)
+    /// Fetches the branch. Returns the newest commit of origin/<branch>.
+    static func fetch(_ s: UpdateLogic.Source) throws -> String {
+        let spec = "+refs/heads/\(s.branch):refs/remotes/origin/\(s.branch)"
+        let f = git(s, ["fetch", "--quiet", "origin", spec], timeout: 5 * 60, isolated: false)
+        guard f.status == 0 else { throw UpdateError("git fetch failed: \(f.output)") }
+        let r = git(s, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(s.branch)^{commit}"])
+        guard r.status == 0, UpdateLogic.isCommit(r.output) else {
+            throw UpdateError("cannot read origin/\(s.branch): \(r.output)")
+        }
+        return r.output
+    }
+
+    /// True: `newest` is a fast-forward of the installed commit and is signed by a key in the
+    /// pinned allowed_signers. False: `newest` is older than the installed commit. Else it throws.
+    static func verify(_ s: UpdateLogic.Source, newest: String) throws -> Bool {
+        guard UpdateLogic.isCommit(newest) else { throw UpdateError("bad commit \(newest)") }
+        let a = git(s, ["merge-base", "--is-ancestor", s.commit, newest])
+        if a.status == 1 {
+            let b = git(s, ["merge-base", "--is-ancestor", newest, s.commit])
+            if b.status == 0 {
+                log("the installed commit \(s.commit) is newer than origin/\(s.branch) \(newest)")
+                return false
+            }
+            throw UpdateError("\(s.branch) was rewritten: \(UpdateLogic.short(s.commit)) is not an ancestor of "
+                              + UpdateLogic.short(newest), refused: true)
+        }
+        guard a.status == 0 else { throw UpdateError("git merge-base failed: \(a.output)") }
+        log("fast-forward ok: \(s.commit)..\(newest)")
+        let v = verifySignature(s, commit: newest, signers: signersURL)
+        guard v.ok else {
+            log("verify-commit \(newest) refused: \(v.output)")
+            throw UpdateError(UpdateLogic.untrusted, refused: true)
+        }
+        log("signature ok: \(v.output)")
+        return true
+    }
+
+    /// `git verify-commit` against `signers` only. An SSH signature only: the other formats run
+    /// /usr/bin/false. minTrustLevel=fully: a valid signature of a key that is not in the file fails.
+    static func verifySignature(_ s: UpdateLogic.Source, commit: String, signers: URL) -> (ok: Bool, output: String) {
+        let v = git(s, ["-c", "gpg.format=ssh",
+                        "-c", "gpg.ssh.allowedSignersFile=\(signers.path)",
+                        "-c", "gpg.ssh.program=/usr/bin/ssh-keygen",
+                        "-c", "gpg.program=/usr/bin/false",
+                        "-c", "gpg.openpgp.program=/usr/bin/false",
+                        "-c", "gpg.x509.program=/usr/bin/false",
+                        "-c", "gpg.minTrustLevel=fully",
+                        "verify-commit", commit])
+        let ok = v.status == 0 && v.output.contains("Good \"git\" signature for ")
+        return (ok, "(\(v.status)) \(v.output)")
+    }
+
+    /// True: the iPhone app's files differ between `phone` and `newest`. nil: unknown.
+    static func phoneStale(_ s: UpdateLogic.Source, phone: String, newest: String) -> Bool? {
+        let d = git(s, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", phone, newest, "--"] + UpdateLogic.phonePaths)
+        switch d.status {
+        case 0: return false
+        case 1: return true
+        default:
+            log("cannot compare the iPhone app's commit \(phone): \(d.output)")
+            return nil
+        }
+    }
+
+    /// What a check found.
+    struct Found {
+        let newest: String
+        /// True: `newest` passed every check and can be installed.
+        let candidate: Bool
+        let phoneStale: Bool
+    }
+
+    static func check(_ s: UpdateLogic.Source, pending: String?) throws -> Found {
+        let newest = try fetch(s)
+        let phone = s.phoneCommit.flatMap { phoneStale(s, phone: $0, newest: newest) } ?? false
+        switch UpdateLogic.decide(installed: s.commit, pending: pending, newest: newest) {
+        case .upToDate, .restartPending:
+            return Found(newest: newest, candidate: false, phoneStale: phone)
+        case .candidate:
+            let ok = try verify(s, newest: newest)
+            return Found(newest: newest, candidate: ok, phoneStale: phone)
+        }
+    }
+
+    /// `git archive <commit>` into `tree`, through tar. Never the owner's working tree.
+    static func extract(_ s: UpdateLogic.Source, commit: String, into tree: URL) throws {
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false)
+        let env = gitEnv(isolated: true)
+        let g = Process()
+        g.executableURL = URL(fileURLWithPath: gitPath)
+        g.arguments = ["-C", s.repo] + isolatedConfig + ["archive", "--format=tar", commit]
+        g.environment = env
+        let t = Process()
+        t.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        t.arguments = ["-x", "-f", "-", "-C", tree.path]
+        t.environment = env
+        let pipe = Pipe()
+        g.standardInput = FileHandle.nullDevice
+        g.standardOutput = pipe
+        g.standardError = FileHandle.standardOutput
+        t.standardInput = pipe
+        t.standardOutput = FileHandle.standardOutput
+        t.standardError = FileHandle.standardOutput
+        fflush(stdout)
+        try t.run()
+        do { try g.run() } catch {
+            t.terminate()
+            t.waitUntilExit()
+            throw UpdateError("cannot run git archive: \(error.localizedDescription)")
+        }
+        // Close this process's ends, so tar sees the end of the archive.
+        try? pipe.fileHandleForWriting.close()
+        try? pipe.fileHandleForReading.close()
+        let wg = watchdog(g, timeout: 600), wt = watchdog(t, timeout: 600)
+        g.waitUntilExit()
+        t.waitUntilExit()
+        wg.cancel(); wt.cancel()
+        guard g.terminationStatus == 0, g.terminationReason == .exit else {
+            throw UpdateError("git archive \(commit) failed (\(g.terminationStatus))")
+        }
+        guard t.terminationStatus == 0, t.terminationReason == .exit else {
+            throw UpdateError("tar could not unpack the archive (\(t.terminationStatus))")
+        }
+        log("extracted \(commit) into \(tree.path)")
+    }
+
+    /// Runs `<tree>/install.sh --mac --stage <stage> --commit <short>` in its own process
+    /// group. Returns the staged app.
+    static func build(tree: URL, stage: URL, commit: String) throws -> URL {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: stage.path) { try fm.removeItem(at: stage) }
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        let script = tree.appendingPathComponent("install.sh")
+        let rv = try? script.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard rv?.isRegularFile == true, rv?.isSymbolicLink != true else { throw UpdateError("the commit has no install.sh") }
+        let short = UpdateLogic.short(commit)
+        log("building: install.sh --mac --stage \(stage.path) --commit \(short)")
+        fflush(stdout)
+        let r = spawn(script.path, ["--mac", "--stage", stage.path, "--commit", short],
+                      env: cleanEnv(agent: false), cwd: tree.path, timeout: buildTimeout, echo: true)
+        if r.timedOut { throw UpdateError("the build took more than 30 minutes") }
+        guard r.status == 0 else {
+            throw UpdateError("the build failed (\(r.status)): see the log")
+        }
+        log("build ok")
+        return stage.appendingPathComponent(appName, isDirectory: true)
+    }
+
+    /// The staged app is a real folder, is se-sign.desk, and has its executable.
+    static func checkBundle(_ app: URL) throws {
+        let rv = try? app.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard rv?.isDirectory == true, rv?.isSymbolicLink != true else { throw UpdateError("the build made no \(appName)") }
         let plist = app.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: plist),
               let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { throw UpdateError("cannot read the new Info.plist") }
         let id = info["CFBundleIdentifier"] as? String ?? ""
         guard id == bundleID else { throw UpdateError("the new app is \(id), not \(bundleID)") }
-        let v = info["CFBundleShortVersionString"] as? String ?? ""
-        guard v == version else { throw UpdateError("the new app is version \(v), the release says \(version)") }
-        guard UpdateLogic.isNewer(v, than: current) else { throw UpdateError("version \(v) is not newer than \(current)") }
-        log("bundle ok: \(id) \(v)")
-        // The exit code alone passes when Gatekeeper is off ("override=security disabled").
-        let s = run("/usr/sbin/spctl", ["--assess", "--type", "execute", "-vv", app.path])
-        guard s.status == 0 else { throw UpdateError("Gatekeeper refused the new app: \(s.output)") }
-        guard !s.output.contains("override=security disabled") else {
-            throw UpdateError("Gatekeeper is disabled, so it cannot confirm the notarization")
-        }
-        guard s.output.contains("source=Notarized Developer ID") else {
-            throw UpdateError("the new app is not notarized: \(s.output)")
-        }
-        log("spctl ok: notarized")
-    }
-
-    /// codesign --verify --deep --strict, then the Security framework: a Developer ID
-    /// signature of `team`, and its Team ID.
-    static func verifySignature(app: URL, team: String) throws {
-        guard UpdateLogic.isTeamID(team) else { throw UpdateError("bad team ID") }
-        let c = run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
-        guard c.status == 0 else { throw UpdateError("codesign refused the new app: \(c.output)") }
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else {
-            throw UpdateError("cannot read the new app's signature")
-        }
-        let reqText = "anchor apple generic and identifier \"\(bundleID)\""
-            + " and certificate leaf[subject.OU] = \"\(team)\""
-            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
-            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-            + " and notarized"
-        var req: SecRequirement?
-        guard SecRequirementCreateWithString(reqText as CFString, [], &req) == errSecSuccess, let req else {
-            throw UpdateError("cannot build the signing requirement")
-        }
-        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
-        let st = SecStaticCodeCheckValidity(code, flags, req)
-        guard st == errSecSuccess else { throw UpdateError("the new app is not signed by team \(team) with a Developer ID (\(st))") }
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let dict = info as? [String: Any],
-              let got = dict[kSecCodeInfoTeamIdentifier as String] as? String
-        else { throw UpdateError("the new app has no Team ID") }
-        guard got == team else { throw UpdateError("the new app's Team ID is \(got), not \(team)") }
-        log("signature ok: team \(got)")
+        let exe = info["CFBundleExecutable"] as? String ?? ""
+        guard !exe.isEmpty, !exe.contains("/"), exe != ".", exe != ".." else { throw UpdateError("the new app names no executable") }
+        let bin = app.appendingPathComponent("Contents/MacOS/\(exe)")
+        let bv = try? bin.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard bv?.isRegularFile == true, bv?.isSymbolicLink != true,
+              FileManager.default.isExecutableFile(atPath: bin.path)
+        else { throw UpdateError("the new app has no executable \(exe)") }
+        log("bundle ok: \(id), \(exe)")
     }
 
     /// Where a swap keeps the replaced app, next to the installed one.
@@ -383,57 +492,34 @@ enum UpdateWorker {
         installed.deletingLastPathComponent().appendingPathComponent(".se-sign-desk-previous.app", isDirectory: true)
     }
 
-    /// Puts the new app in place of `installed`, and keeps the replaced app at `previousURL`.
-    /// The copy next to the installed app gets the full checks again. On any error, the
-    /// installed app stays.
-    static func swap(new: URL, into installed: URL, version: String, current: String, team: String) throws {
+    /// Puts `new` (staged on the same volume) in place of `installed`, and keeps the replaced
+    /// app at `previousURL`. On any error, the installed app stays.
+    static func swap(new: URL, into installed: URL) throws {
         let fm = FileManager.default
         guard installed.pathExtension == "app" else { throw UpdateError("\(installed.path) is not an app") }
         let parent = installed.deletingLastPathComponent()
         guard fm.isWritableFile(atPath: parent.path), fm.isWritableFile(atPath: installed.path) else {
             throw UpdateError("cannot write \(installed.path)")
         }
-        // Copy next to the installed app first, so the swap stays on one volume.
-        let tag = UUID().uuidString
-        let staged = parent.appendingPathComponent(".se-sign-desk-new-\(tag).app", isDirectory: true)
-        let cp = run("/usr/bin/ditto", [new.path, staged.path])
-        guard cp.status == 0 else {
-            try? fm.removeItem(at: staged)
-            throw UpdateError("cannot copy the new app: \(cp.output)")
-        }
-        do {
-            // The copy is what runs next: check all of it again.
-            try verify(app: staged, version: version, current: current, team: team)
-        } catch {
-            try? fm.removeItem(at: staged)
-            throw error
-        }
-        // One atomic step: after it, the new app is at `installed` and the old one at `staged`.
+        // One atomic step: after it, the new app is at `installed` and the old one at `new`.
         let old: URL
-        if renamex_np(staged.path, installed.path, UInt32(RENAME_SWAP)) == 0 {
-            old = staged
+        if renamex_np(new.path, installed.path, UInt32(RENAME_SWAP)) == 0 {
+            old = new
         } else {
             let err = errno
             guard err == ENOTSUP else {
-                try? fm.removeItem(at: staged)
                 throw UpdateError("cannot swap in the new app: \(String(cString: strerror(err)))")
             }
             // The volume cannot swap: two renames, with a rollback.
             log("the volume cannot swap atomically: two renames")
-            old = parent.appendingPathComponent(".se-sign-desk-old-\(tag).app", isDirectory: true)
+            old = parent.appendingPathComponent(".se-sign-desk-old-\(UUID().uuidString).app", isDirectory: true)
+            try fm.moveItem(at: installed, to: old)
             do {
-                try fm.moveItem(at: installed, to: old)
-            } catch {
-                try? fm.removeItem(at: staged)
-                throw error
-            }
-            do {
-                try fm.moveItem(at: staged, to: installed)
+                try fm.moveItem(at: new, to: installed)
             } catch {
                 do { try fm.moveItem(at: old, to: installed) } catch {
                     log("ROLLBACK FAILED: the old app is at \(old.path)")
                 }
-                try? fm.removeItem(at: staged)
                 throw UpdateError("cannot move the new app in place: \(error.localizedDescription)")
             }
         }
@@ -448,10 +534,88 @@ enum UpdateWorker {
             log("the previous version is at \(old.path) (cannot move it to \(previous.path): \(error.localizedDescription))")
         }
     }
+
+    /// The marker in the stage folder that names the commit of the staged build.
+    static func markerURL(_ stage: URL) -> URL { stage.appendingPathComponent(".commit") }
+
+    /// The staged app, when the stage holds a finished build of `commit` that passes checkBundle.
+    static func stagedBuild(_ stage: URL, commit: String) -> URL? {
+        guard let data = try? Data(contentsOf: markerURL(stage)),
+              String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == commit
+        else { return nil }
+        let app = stage.appendingPathComponent(appName, isDirectory: true)
+        do { try checkBundle(app) } catch {
+            log("the staged build of \(commit) is not usable: \(UpdateError.text(error))")
+            return nil
+        }
+        return app
+    }
+
+    /// Before the swap: source.json gets the new commit. Returns the old file, to restore it
+    /// when the swap fails. It throws when it cannot write the file.
+    static func writeSource(_ s: UpdateLogic.Source, commit: String) throws -> Data? {
+        let before = try? Data(contentsOf: sourceURL)
+        var n = s
+        n.commit = commit
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do {
+            try enc.encode(n).write(to: sourceURL, options: .atomic)
+        } catch {
+            throw UpdateError("cannot write \(sourceURL.path): \(error.localizedDescription)")
+        }
+        log("source.json: commit \(commit)")
+        return before
+    }
+
+    /// Puts back the source.json that `writeSource` replaced.
+    static func restoreSource(_ before: Data?) {
+        guard let before else { return }
+        do {
+            try before.write(to: sourceURL, options: .atomic)
+            log("restored the old source.json")
+        } catch {
+            log("cannot restore \(sourceURL.path): \(error.localizedDescription)")
+        }
+    }
+
+    /// After the swap: the pinned signers become the commit's allowed_signers, but only when the
+    /// new file also verifies the commit. Else the old file stays.
+    static func pinSigners(_ s: UpdateLogic.Source, commit: String) {
+        let t = git(s, ["ls-tree", commit, "--", "allowed_signers"])
+        guard t.status == 0, t.output.hasPrefix("100644 blob ") else {
+            log("the commit has no plain allowed_signers: the pinned file stays")
+            return
+        }
+        let b = git(s, ["cat-file", "blob", "\(commit):allowed_signers"])
+        guard b.status == 0, b.output.utf8.count <= 1 << 20 else {
+            log("cannot read the allowed_signers of \(commit): the pinned file stays")
+            return
+        }
+        let fm = FileManager.default
+        let temp = configDir.appendingPathComponent("allowed_signers.new-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: temp) }
+        guard fm.createFile(atPath: temp.path, contents: Data((b.output + "\n").utf8),
+                            attributes: [.posixPermissions: 0o600]) else {
+            log("cannot write \(temp.path): the pinned file stays")
+            return
+        }
+        let v = verifySignature(s, commit: commit, signers: temp)
+        guard v.ok else {
+            log("the new allowed_signers does not verify \(commit) \(v.output): the pinned file stays")
+            return
+        }
+        guard rename(temp.path, signersURL.path) == 0 else {
+            log("cannot replace \(signersURL.path): \(String(cString: strerror(errno)))")
+            return
+        }
+        log("pinned the allowed_signers of \(commit)")
+    }
 }
 
-/// Checks GitHub for a new SE Sign Desk, and installs it after strict checks. Off by default.
-/// Use it on the main thread only. The network and the tools run off the main thread.
+/// Updates SE Sign Desk from its source: fetches the branch, checks the newest commit, builds a
+/// clean extract, and swaps the app. Off by default. Use it on the main thread only. Git, the
+/// build, and the files run off the main thread.
 @MainActor
 final class Updater: ObservableObject {
     static let autoKey = "autoUpdate"
@@ -462,10 +626,12 @@ final class Updater: ObservableObject {
         case idle
         case checking
         case upToDate
-        case available(UpdateLogic.Release)
-        /// Ready, but an approval card was open. It tries again later.
-        case waiting(UpdateLogic.Release)
+        case available(String)
+        /// Built, but an approval card was open. It tries again later.
+        case waiting(String)
         case installing(String)
+        /// A check refused the newest commit.
+        case refused(String)
         case failed(String)
     }
 
@@ -473,36 +639,29 @@ final class Updater: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var lastChecked: Date?
-    let current: String
-    let repo: String
-    let team: String
+    @Published private(set) var source: UpdateLogic.Source?
     /// nil: updates can work. Else why they cannot.
-    let unavailableReason: String?
-    /// The version this process put in place. Set: the swap is done and a restart is pending.
-    @Published private(set) var installedVersion: String?
+    @Published private(set) var unavailableReason: String?
+    /// Set when the iPhone app is older than the newest commit.
+    @Published private(set) var phoneNote: String?
+    /// The commit this process put in place. Set: the swap is done and a restart is pending.
+    @Published private(set) var installedCommit: String?
+    /// CFBundleShortVersionString, or empty.
+    let current: String
+    /// The commit of the running app, from source.json at start.
+    let runningCommit: String?
     private var nextAuto = Date().addingTimeInterval(60)
     private var loop: Task<Void, Never>?
     private var sawGoodPoll = false
 
     init() {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let trim: (Any?) -> String = { ($0 as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-        current = trim(info["CFBundleShortVersionString"]).isEmpty ? "0.0.0" : trim(info["CFBundleShortVersionString"])
-        repo = trim(info["SESignUpdateRepo"])
-        team = trim(info["SESignTeamID"])
-        if team.isEmpty || !UpdateLogic.isTeamID(team) || !UpdateLogic.isRepo(repo) || UpdateLogic.version(current) == nil {
-            unavailableReason = "Updates need a release build."
-        } else if Bundle.main.bundleURL.pathExtension != "app" {
-            unavailableReason = "Updates need the installed app."
-        } else {
-            unavailableReason = nil
-        }
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        current = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        runningCommit = UpdateWorker.loadSource().source?.commit
+        reload()
     }
 
     var canUpdate: Bool { unavailableReason == nil }
-    /// A check compares against this: the newer of the running and the installed version.
-    private var baseline: String { installedVersion ?? current }
-    private var agent: String { "SE-Sign-Desk/\(current)" }
 
     var busy: Bool {
         switch phase {
@@ -511,29 +670,30 @@ final class Updater: ObservableObject {
         }
     }
 
-    /// The release that "Install and restart" installs.
-    var available: UpdateLogic.Release? {
-        if installedVersion != nil { return nil }
+    /// The commit that "Install and restart" installs.
+    var available: String? {
+        if installedCommit != nil { return nil }
         switch phase {
-        case .available(let r), .waiting(let r): return r
+        case .available(let c), .waiting(let c): return c
         default: return nil
         }
     }
 
-    /// For Settings, for example: "Version 1.2.0. Up to date. Checked 10:42."
+    /// For Settings, for example: "Commit abc1234. Up to date. Checked 10:42."
     var summary: String {
-        var s = "Version \(current)."
+        var s = UpdateLogic.label(version: current, commit: runningCommit) + "."
         if let why = unavailableReason { return s + " " + why }
-        if let v = installedVersion {
-            return s + " Version \(v) is installed. Restart pending: quit and open SE Sign Desk to finish."
+        if let c = installedCommit {
+            return s + " Commit \(UpdateLogic.short(c)) is installed. Restart pending: quit and open SE Sign Desk to finish."
         }
         switch phase {
         case .idle: if lastChecked == nil { s += " Not checked yet." }
         case .checking: s += " Checking for updates."
         case .upToDate: s += " Up to date."
-        case .available(let r): s += " Version \(r.version) is available."
-        case .waiting(let r): s += " Version \(r.version) installs when the approval card closes."
+        case .available(let c): s += " Commit \(UpdateLogic.short(c)) is available."
+        case .waiting(let c): s += " Commit \(UpdateLogic.short(c)) installs when the approval card closes."
         case .installing(let step): s += " Installing: \(step)."
+        case .refused(let e): s += " \(e)."
         case .failed(let e): s += " Update failed: \(e)."
         }
         if let d = lastChecked { s += " Checked \(DeskState.Recent.timeFormat.string(from: d))." }
@@ -542,10 +702,20 @@ final class Updater: ObservableObject {
 
     private func log(_ s: String) { UpdateWorker.log(s) }
 
+    /// Reads source.json and the pinned signers again.
+    private func reload() {
+        let (s, why) = UpdateWorker.loadSource()
+        let reason = Bundle.main.bundleURL.pathExtension != "app" ? "Updates need the installed app." : why
+        // Publish only a change: tick() reloads every 30 s.
+        if source != s { source = s }
+        if unavailableReason != reason { unavailableReason = reason }
+    }
+
     /// Starts the timer: the first automatic check 60 s after start, then every 6 h.
     func start() {
         guard loop == nil else { return }
-        log(unavailableReason ?? "version \(current), automatic updates \(UserDefaults.standard.bool(forKey: Self.autoKey) ? "on" : "off")")
+        let auto = UserDefaults.standard.bool(forKey: Self.autoKey) ? "on" : "off"
+        log(unavailableReason ?? "commit \(runningCommit ?? "?"), automatic updates \(auto)")
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
@@ -556,85 +726,131 @@ final class Updater: ObservableObject {
     }
 
     private func tick() async {
-        guard canUpdate, installedVersion == nil, UserDefaults.standard.bool(forKey: Self.autoKey), !busy,
+        // install.sh can write source.json and the pinned signers after this process started.
+        if !busy { reload() }
+        guard canUpdate, installedCommit == nil, UserDefaults.standard.bool(forKey: Self.autoKey), !busy,
               Date() >= nextAuto else { return }
         nextAuto = Date().addingTimeInterval(Self.checkInterval)
-        guard let r = await check() else {
+        guard let c = await check() else {
             if case .failed = phase { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
             return
         }
-        if await install(r) == .deferred { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
+        if await install(c) == .deferred { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
     }
 
-    /// Asks GitHub for the newest release. Returns it when it is newer than this app.
+    /// Fetches the branch, and checks its newest commit. Returns it when it can be installed.
     @discardableResult
-    func check() async -> UpdateLogic.Release? {
-        guard canUpdate, !busy else { return nil }
+    func check() async -> String? {
+        guard !busy else { return nil }
+        reload()
+        guard canUpdate, let src = source else { return nil }
+        let pending = installedCommit
         phase = .checking
-        log("checking \(repo)")
+        log("checking \(src.repo) origin/\(src.branch)")
         do {
-            let r = try await UpdateWorker.latest(repo: repo, agent: agent)
+            let found = try await Task.detached { try UpdateWorker.check(src, pending: pending) }.value
             lastChecked = Date()
-            if let r, UpdateLogic.isNewer(r.version, than: baseline) {
-                log("version \(r.version) is available (\(r.tag))")
-                phase = .available(r)
-                return r
+            phoneNote = found.phoneStale ? "iPhone app: rebuild with ./install.sh --phone" : nil
+            if found.candidate {
+                log("commit \(found.newest) is available")
+                phase = .available(found.newest)
+                return found.newest
             }
-            log("up to date (\(baseline))")
+            log("up to date (\(src.commit))")
             phase = .upToDate
         } catch {
             lastChecked = Date()
             log("check failed: \(UpdateError.text(error))")
-            phase = .failed(UpdateError.text(error))
+            let refused = (error as? UpdateError)?.refused == true
+            phase = refused ? .refused(UpdateError.text(error)) : .failed(UpdateError.text(error))
         }
         return nil
     }
 
-    /// Downloads, verifies, swaps, and restarts. Any failure leaves the installed app as it was.
+    /// Checks the commit again, builds it from a clean extract, swaps, and restarts. Any failure
+    /// leaves the installed app as it was.
     @discardableResult
-    func install(_ r: UpdateLogic.Release) async -> Outcome {
-        guard canUpdate, !busy else { return .failed }
-        guard installedVersion == nil else {
-            log("version \(installedVersion ?? "?") is installed and waits for a restart: no new install")
+    func install(_ commit: String) async -> Outcome {
+        guard !busy else { return .failed }
+        guard installedCommit == nil else {
+            log("commit \(installedCommit ?? "?") is installed and waits for a restart: no new install")
             return .failed
         }
+        reload()
+        guard canUpdate, let src = source else { return .failed }
         let installed = Bundle.main.bundleURL
-        let cur = current, tm = team, ua = agent
+        let stage = installed.deletingLastPathComponent().appendingPathComponent(UpdateLogic.stageName, isDirectory: true)
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("se-sign-desk-update-\(UUID().uuidString)", isDirectory: true)
+        let tree = work.appendingPathComponent("tree", isDirectory: true)
+        let short = UpdateLogic.short(commit)
         defer { try? FileManager.default.removeItem(at: work) }
         do {
-            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
-            phase = .installing("downloading \(r.version)")
-            log("installing \(r.tag) into \(installed.path)")
-            let zip = try await UpdateWorker.download(r, work: work, agent: ua)
-            phase = .installing("verifying")
-            let app = try await Task.detached {
-                try UpdateWorker.unpackAndVerify(zip: zip, work: work, version: r.version, current: cur, team: tm)
-            }.value
+            log("installing \(commit) into \(installed.path)")
+            phase = .installing("checking commit \(short)")
+            let ok = try await Task.detached { try UpdateWorker.verify(src, newest: commit) }.value
+            guard ok else { throw UpdateError("commit \(short) is older than the installed commit") }
+            let app: URL
+            if let staged = await Task.detached(operation: { UpdateWorker.stagedBuild(stage, commit: commit) }).value {
+                // An earlier attempt built this commit, then waited for an approval card.
+                log("using the staged build of \(commit)")
+                app = staged
+            } else {
+                phase = .installing("extracting commit \(short)")
+                try await Task.detached {
+                    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+                    try UpdateWorker.extract(src, commit: commit, into: tree)
+                }.value
+                phase = .installing("building commit \(short), this takes minutes")
+                app = try await Task.detached { () throws -> URL in
+                    let app = try UpdateWorker.build(tree: tree, stage: stage, commit: commit)
+                    try UpdateWorker.checkBundle(app)
+                    try Data((commit + "\n").utf8).write(to: UpdateWorker.markerURL(stage), options: .atomic)
+                    return app
+                }.value
+            }
             phase = .installing("waiting for the approval card to close")
             guard await holdGate() else {
+                // Keep the build: the next attempt uses it.
                 log("deferred: an approval card is open")
-                phase = .waiting(r)
+                phase = .waiting(commit)
                 return .deferred
             }
             phase = .installing("replacing the app")
             do {
                 try await Task.detached {
-                    try UpdateWorker.swap(new: app, into: installed, version: r.version, current: cur, team: tm)
+                    try UpdateWorker.checkBundle(app)
+                    // source.json first: when it cannot be written, nothing changes.
+                    let before = try UpdateWorker.writeSource(src, commit: commit)
+                    do {
+                        try UpdateWorker.swap(new: app, into: installed)
+                    } catch {
+                        UpdateWorker.restoreSource(before)
+                        throw error
+                    }
                 }.value
             } catch {
                 PollGate.shared.release()
                 throw error
             }
-            installedVersion = r.version
-            try? FileManager.default.removeItem(at: work)
+            installedCommit = commit
+            await Task.detached {
+                UpdateWorker.pinSigners(src, commit: commit)
+                try? FileManager.default.removeItem(at: UpdateWorker.markerURL(stage))
+                // Empty now, unless the old app could not move to the previous-version path.
+                if (try? FileManager.default.contentsOfDirectory(atPath: stage.path))?.isEmpty == true {
+                    try? FileManager.default.removeItem(at: stage)
+                }
+                try? FileManager.default.removeItem(at: work)
+            }.value
             phase = .installing("restarting")
             restart(installed)
             return .installed
         } catch {
+            try? FileManager.default.removeItem(at: stage)
             log("install failed: \(UpdateError.text(error))")
-            phase = .failed(UpdateError.text(error))
+            let refused = (error as? UpdateError)?.refused == true
+            phase = refused ? .refused(UpdateError.text(error)) : .failed(UpdateError.text(error))
             return .failed
         }
     }
@@ -642,7 +858,7 @@ final class Updater: ObservableObject {
     /// After each poll. At the first poll that reaches a relay, this version works: delete the
     /// previous version that an update kept.
     func notePoll(reachable: [String: Bool]) {
-        guard !sawGoodPoll, installedVersion == nil, reachable.values.contains(true) else { return }
+        guard !sawGoodPoll, installedCommit == nil, reachable.values.contains(true) else { return }
         sawGoodPoll = true
         let installed = Bundle.main.bundleURL
         guard installed.pathExtension == "app" else { return }

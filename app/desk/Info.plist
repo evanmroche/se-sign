@@ -14,14 +14,9 @@
   <key>CFBundleIconFile</key><string>SESign</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <!-- A source build is 0.0.0. The release job (desk-release.yml) writes the version of the
-       tag desk-vX.Y.Z here, and the Developer ID team in SESignTeamID. -->
+  <!-- Always 0.0.0. bundle.sh writes the short git commit of the build in CFBundleVersion. -->
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>0</string>
-  <!-- Automatic updates: the GitHub repo of the releases, and the team ID that must sign an
-       update. An empty team ID (a source build) turns updates off. -->
-  <key>SESignUpdateRepo</key><string>evanmroche/se-sign</string>
-  <key>SESignTeamID</key><string></string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

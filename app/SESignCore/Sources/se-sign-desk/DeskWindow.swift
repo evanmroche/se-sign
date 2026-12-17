@@ -188,19 +188,22 @@ struct DeskWindowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Toggle("Install updates automatically", isOn: $autoUpdate).toggleStyle(.switch)
                     .disabled(!updater.canUpdate)
-                Text("Checks GitHub every 6 hours. Installs only a notarized release signed by the same team.")
+                Text("Checks the source every 6 hours. Builds a newer commit only when it follows the installed one and a trusted key signed it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         Hairline()
         row {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(updater.summary)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let r = updater.available {
-                    Button("Install and restart") { Task { await updater.install(r) } }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(updater.summary)
+                    if let note = updater.phoneNote { Text(note) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let c = updater.available {
+                    Button("Install and restart") { Task { await updater.install(c) } }
                         .disabled(updater.busy)
                 }
                 Button("Check for updates") { Task { await updater.check() } }

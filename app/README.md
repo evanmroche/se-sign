@@ -30,8 +30,13 @@ Each developer's settings live in one file, `~/.config/se-sign/build.env` (or th
 ```bash
 mkdir -p ~/.config/se-sign
 cp app/build.env.example ~/.config/se-sign/build.env   # then put in your own values
+./install.sh --phone    # from the repo root: checks the tools, builds, and installs on SESIGN_DEVICE
+```
+
+`./install.sh --phone` runs `app/build.sh install`. For other builds, call `build.sh` directly:
+
+```bash
 app/build.sh            # signed build for a generic iOS device
-app/build.sh install    # signed build for SESIGN_DEVICE, then install it on the iPhone
 app/build.sh sim        # unsigned simulator build (CI; uses build.env.example with no dotfile)
 ```
 
@@ -87,7 +92,7 @@ signature needs a touch.
 
 ### The menu bar app
 
-`install.sh` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent runs
+`./install.sh --mac` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent runs
 it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
 - **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
@@ -106,19 +111,48 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
 
 ### Updates
 
+The desk updates from its source. There are no release downloads.
+
 - **Install updates automatically** is off by default. Turn it on in Settings or in the menu.
-- When it is on, the desk checks the GitHub releases 60 seconds after it starts, then every
-  6 hours. **Check for updates** works with the setting on or off. It offers
-  **Install and restart** when a newer version exists.
-- The desk installs a release only when all of these checks pass: the SHA-256 of the zip
-  matches its `.sha256` file, `codesign --verify --deep --strict` accepts the app, a Developer ID
-  of the same team signed it, the bundle ID is `se-sign.desk`, the version is newer, and
-  Gatekeeper (`spctl`) accepts it as notarized.
-- It never installs an older version. It never asks for a password.
-- It waits until no approval card is open. Then it swaps the app and restarts the LaunchAgent.
-  When a step fails, the installed app stays as it was, and Settings shows the error.
-- Updates need a release build. A build from source has an empty team ID, so it never updates.
+- When it is on, the desk checks 60 seconds after it starts, then every 6 hours.
+  **Check for updates** works with the setting on or off. It offers **Install and restart**
+  when a newer commit passes the checks.
+- Updates need an install with `./install.sh`. The install writes
+  `~/.config/se-sign/desk/source.json` with the clone, the branch, and the installed commit. It
+  also copies `allowed_signers` of that commit (HEAD, not the working tree) to
+  `~/.config/se-sign/desk/allowed_signers`. This copy is the pinned file. Then it restarts the
+  desk, so the desk reads both files.
+- A check runs `git fetch` in the clone. The desk installs the newest commit of the branch only
+  when all of these checks pass:
+  - The newest commit follows the installed commit (a fast-forward). When someone rewrote the
+    branch, the desk refuses the update.
+  - A key in the pinned `allowed_signers` signed the newest commit with SSH. The desk never uses
+    the `allowed_signers` file in the clone for this check.
+- The desk builds the commit from a clean extract (`git archive`), not from your working tree.
+  Then it checks the bundle ID `se-sign.desk`, swaps the app, and restarts the LaunchAgent.
+- After the swap, the pinned file becomes the `allowed_signers` of the new commit, but only when
+  the new file also verifies that commit. Else the old pinned file stays.
+- The desk waits until no approval card is open before the swap. It keeps a finished build for
+  the next try. When a step fails, the
+  installed app stays as it was, and Settings shows the error. The desk keeps the replaced app
+  at `.se-sign-desk-previous.app` until the new app reaches a relay.
+- Settings shows the installed commit. When the iPhone app files changed after the last phone
+  build, Settings shows "iPhone app: rebuild with ./install.sh --phone".
 - The log `~/Library/Logs/se-sign-desk.log` has one `update:` line for each step.
+
+To add a signing key, add its line to `allowed_signers` at the repo root. Commit the change,
+and sign the commit with a key that is already in the file. After the next update, the desk
+trusts the new key.
+
+To revoke a key, delete its line. Do not use `valid-before`: the signer chooses the commit date.
+
+The signature does not bind a commit to `main`. Whoever controls the remote can offer any newer
+commit that the owner signed, for example one from another branch. They can also hold updates
+back. Keep `main` protected. If that matters to you, keep the setting off.
+
+A merge in the GitHub web page makes a commit that GitHub signs. The desk does not trust that
+key, so it refuses the update. Merge on your Mac with a signed commit
+(`git merge --ff-only` or `git merge -S`), then push.
 
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:
@@ -137,7 +171,7 @@ fingerprint as a second line of `/etc/se-sign/ca.fp`. On the relay host,
 Install, pair, and use:
 
 ```bash
-app/desk/install.sh                         # build, install the app and ~/.local/bin/se-sign-desk, start the LaunchAgent se-sign.desk
+./install.sh --mac                          # from the repo root: build, install the app and ~/.local/bin/se-sign-desk, start the LaunchAgent se-sign.desk
 # on the relay host: sudo se-sign pair   (copy the link)
 ~/.local/bin/se-sign-desk pair '<link>'     # registers yk-git, yk-login, and yk-ca as device mac-desk
 ~/.local/bin/se-sign-desk list
@@ -150,7 +184,7 @@ git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add
 The desk keeps its state (paired relays, keys, host pins, the transport key, the device name,
 the icons) in
 `~/.config/se-sign/desk`, mode `0700`. On its first run it moves the state of an older install
-from `~/Library/Application Support/SE Sign Desk` there, and `install.sh` replaces the older
+from `~/Library/Application Support/SE Sign Desk` there, and `./install.sh --mac` replaces the older
 LaunchAgent label. `$SESIGN_DESK_HOME` sets another folder (tests use it).
 
 The YubiKey must be loaded in the agent (`ssh-add -s <PKCS#11 library>`, for example the one

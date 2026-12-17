@@ -107,8 +107,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let check = action("Check for updates\u{2026}", #selector(checkUpdates))
         check.isEnabled = updater.canUpdate && !updater.busy
         menu.addItem(check)
-        if let r = updater.available {
-            let install = action("Install version \(r.version) and restart", #selector(installUpdate))
+        if let c = updater.available {
+            let install = action("Install commit \(UpdateLogic.short(c)) and restart", #selector(installUpdate))
             install.isEnabled = !updater.busy
             menu.addItem(install)
         }
