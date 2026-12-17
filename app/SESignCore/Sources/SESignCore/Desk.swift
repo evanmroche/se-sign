@@ -426,6 +426,9 @@ public final class DeskSigner {
         }
     }
 
+    /// Per relay rk: true when the last poll reached it. Read it on the task that calls pollOnce.
+    public private(set) var reachable: [String: Bool] = [:]
+
     /// Returns one log line per request it handled.
     public func pollOnce() async -> [String] {
         var log: [String] = []
@@ -434,9 +437,11 @@ public final class DeskSigner {
             await reportPresence(client, relay: relay, log: &log)
             let pending: [SignRequest]
             do { pending = try await client.pending() } catch {
+                reachable[relay.rk] = false
                 log.append("\(relay.name): \(error)")
                 continue
             }
+            reachable[relay.rk] = true
             for r in pending where !handled.contains(relay.rk + r.id) {
                 handled.insert(relay.rk + r.id)
                 log.append(await handle(r, relay: relay, client: client))
