@@ -236,6 +236,9 @@ if [ "$mac" = 1 ]; then
   echo "+ $root/app/desk/install.sh $dryflag"
   # shellcheck disable=SC2086
   "$root/app/desk/install.sh" $dryflag
+  # A manual install replaces any update: the kept app, the launch count, and the failed commit go.
+  run rm -rf "$HOME/Applications/.se-sign-desk-previous.app"
+  run rm -f "$desk_state/launch-count" "$desk_state/previous-commit" "$desk_state/failed-commit"
   write_source mac
   # Pin the allowed_signers of HEAD, not the working tree file: source.json names HEAD.
   # A pinned file that exists stays, unless it verifies the signature of HEAD (or --repin).
