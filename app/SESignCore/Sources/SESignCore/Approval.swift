@@ -140,10 +140,17 @@ public final class ApprovalController: ObservableObject {
     }
 }
 
+extension UserDefaults {
+    /// The App Group's defaults, shared by the app and its extensions. Standard if the group is unset.
+    public static var appGroup: UserDefaults { UserDefaults(suiteName: Store.appGroup) ?? .standard }
+}
+
 /// The card: what is asked, what the app checked, and Approve or Deny.
 public struct ApprovalCard: View {
     @ObservedObject var model: ApprovalController
     var onHeight: ((CGFloat) -> Void)?
+    /// Shared with the app through the App Group. Off by default.
+    @AppStorage(Theme.showDetailsKey, store: UserDefaults.appGroup) private var showDetails = false
     @State private var naming = false
     @State private var hostName = ""
 
@@ -162,12 +169,13 @@ public struct ApprovalCard: View {
                     Label("Also asked: \(others.joined(separator: ", ")). The first answer wins.", systemImage: "rectangle.stack")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if !v.body.isEmpty { messageBody(v.body) }
+                if !v.body.isEmpty { messageBody(v.visibleBody(showDetails: showDetails)) }
+                if v.hasDetails { DetailsToggle(on: $showDetails) }
                 if v.unknownHostKey != nil, v.status == .approvable, model.phase == .idle { trustButton }
                 if !v.durations.isEmpty, v.status == .approvable, model.phase == .idle || isFailed { durationPicker(v) }
                 footer(v)
             } else if let err = model.loadError {
-                Label(err, systemImage: "wifi.exclamationmark").font(.subheadline).foregroundStyle(.red)
+                Label(err, systemImage: "wifi.exclamationmark").font(.subheadline).foregroundStyle(Theme.danger)
             } else {
                 HStack(spacing: 10) { ProgressView(); Text("Fetching the request").foregroundStyle(.secondary) }
                     .frame(minHeight: 60)
@@ -179,6 +187,7 @@ public struct ApprovalCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(CardHeightKey.self) { h in onHeight?(h) }
         .animation(.snappy(duration: 0.25), value: model.phase)
+        .animation(.snappy(duration: 0.2), value: showDetails)
         .alert("Name this host", isPresented: $naming) {
             TextField("server", text: $hostName).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Trust") { model.trust(as: hostName.trimmingCharacters(in: .whitespaces)) }
@@ -190,25 +199,36 @@ public struct ApprovalCard: View {
 
     private func header(_ v: Review) -> some View {
         HStack(spacing: 12) {
-            AppTile(size: 44)
+            AppTile(size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(v.kindLabel).font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
+                Text(v.kindLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Text(v.title).font(.headline).lineLimit(2)
             }
             Spacer(minLength: 0)
             // The relay's name: it has no row of its own.
-            Text(v.relayName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 6) {
+                StatusDot(statusColor(v))
+                Text(v.relayName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    /// Green when the request can be approved, red when refused, gray when it ended.
+    private func statusColor(_ v: Review) -> Color {
+        switch v.status {
+        case .approvable: return Theme.online
+        case .refused: return Theme.danger
+        case .finished: return Theme.idle
         }
     }
 
     private func rows(_ v: Review) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(v.rows.enumerated()), id: \.offset) { i, row in
-                if i > 0 { Divider().padding(.leading, 44) }
+        GroupedList {
+            ForEach(Array(v.visibleRows(showDetails: showDetails).enumerated()), id: \.offset) { i, row in
+                if i > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 44) }
                 RowView(row: row)
             }
         }
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func messageBody(_ lines: [String]) -> some View {
@@ -242,6 +262,7 @@ public struct ApprovalCard: View {
             }
         }
         .font(.subheadline.weight(.semibold))
+        .tint(Theme.accent)
     }
 
     static var inExtension: Bool { Bundle.main.bundlePath.hasSuffix(".appex") }
@@ -249,9 +270,9 @@ public struct ApprovalCard: View {
     @ViewBuilder private func footer(_ v: Review) -> some View {
         switch (v.status, model.phase) {
         case (.refused(let why), _):
-            status("xmark.octagon.fill", "Refused: \(why)", .red)
+            status("xmark.octagon.fill", "Refused: \(why)", Theme.danger)
         case (_, .approved):
-            status("checkmark.seal.fill", "Signed and sent", .green)
+            status("checkmark.seal.fill", "Signed and sent", Theme.online)
         case (_, .denied):
             status("xmark.circle.fill", "Denied. Nothing was signed.", .secondary)
         case (.finished(let s), _):
@@ -260,7 +281,7 @@ public struct ApprovalCard: View {
             status("faceid", "Waiting for Face ID", .secondary, spinning: true)
         case (.approvable, .failed(let msg)):
             VStack(alignment: .leading, spacing: 10) {
-                status("exclamationmark.triangle.fill", msg, .red)
+                status("exclamationmark.triangle.fill", msg, Theme.danger)
                 buttons
             }
         case (.approvable, .idle):
@@ -277,7 +298,7 @@ public struct ApprovalCard: View {
     /// where menus may not open.
     private func durationPicker(_ v: Review) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("ALLOW FOR").font(.caption2.weight(.semibold)).tracking(0.6).foregroundStyle(.secondary)
+            SectionLabel("Allow for")
             HStack(spacing: 6) {
                 ForEach(v.durations, id: \.self) { d in
                     let on = model.duration == d
@@ -285,8 +306,8 @@ public struct ApprovalCard: View {
                         Text(Self.label(d)).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                             .foregroundStyle(on ? Color.white : Color.primary)
-                            .background(on ? Color.orange : Color(.tertiarySystemFill),
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .background(on ? Theme.accent : Color(.tertiarySystemFill),
+                                        in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -296,14 +317,15 @@ public struct ApprovalCard: View {
 
     private var buttons: some View {
         HStack(spacing: 10) {
-            Button(role: .destructive) { model.deny() } label: { Text("Deny").frame(maxWidth: .infinity) }
+            Button { model.deny() } label: { Text("Deny").frame(maxWidth: .infinity) }
                 .buttonStyle(.bordered)
+                .tint(Color.primary)
             Button { model.approve() } label: {
                 Label("Approve", systemImage: "faceid")
                     .frame(maxWidth: .infinity)
             }
                 .buttonStyle(.borderedProminent)
-                .tint(.green)
+                .tint(Theme.accent)
         }
         .controlSize(.large)
         .fontWeight(.semibold)
@@ -323,41 +345,43 @@ public struct ApprovalCard: View {
 struct RowView: View {
     let row: Review.Row
 
+    /// Tailscale-style row: a small gray label, the value under it, and a dot for trouble.
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: row.icon).foregroundStyle(iconColor).frame(width: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(row.label).foregroundStyle(.secondary)
-                if row.style == .vmSays {
-                    Text("VM says").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(row.label).font(.caption).foregroundStyle(.secondary)
+                    if row.style == .vmSays {
+                        Text("VM says").font(.caption2.weight(.semibold)).foregroundStyle(Theme.warning)
+                    }
                 }
+                Text(row.value)
+                    .font(row.style == .mono || row.label == "Host key" ? .system(.footnote, design: .monospaced) : .subheadline)
+                    .fontWeight(.medium)
+                    .foregroundStyle(valueColor)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.75)
             }
-            .frame(width: 64, alignment: .leading)
-            Text(row.value)
-                .font(row.style == .mono || row.label == "Host key" ? .system(.footnote, design: .monospaced) : .subheadline)
-                .fontWeight(.medium)
-                .foregroundStyle(valueColor)
-                .lineLimit(3)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if row.style == .warning || row.style == .danger { StatusDot(iconColor) }
         }
         .font(.subheadline)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(Theme.rowPadding)
     }
 
     private var iconColor: Color {
         switch row.style {
-        case .danger: return .red
-        case .warning: return .orange
+        case .danger: return Theme.danger
+        case .warning: return Theme.warning
         default: return .secondary
         }
     }
 
     private var valueColor: Color {
         switch row.style {
-        case .danger: return .red
-        case .warning: return .orange
+        case .danger: return Theme.danger
+        case .warning: return Theme.warning
         case .vmSays: return .secondary
         default: return .primary
         }
