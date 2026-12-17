@@ -704,7 +704,7 @@ public final class DeskKeyManager: @unchecked Sendable {
                 results[r.rk] = false
             }
         }
-        record(results)
+        record(results, sent: lines)
         return report
     }
 
@@ -717,11 +717,22 @@ public final class DeskKeyManager: @unchecked Sendable {
     /// Sets `keysStale` from `results` (rk: sent). Reads relays.json again under the lock: a
     /// pairing or the poll loop may have changed it meanwhile. A relays.json that cannot be read
     /// stays as it is.
-    private func record(_ results: [String: Bool]) {
+    ///
+    /// `sent` is the key set this sync sent. Two syncs can overlap (the poll loop's retry, the
+    /// window, the CLI), and the older set can reach a relay last. So a relay counts as synced
+    /// only while keys.json still holds `sent`. Otherwise it stays stale, and the next retry
+    /// sends the newest set.
+    private func record(_ results: [String: Bool], sent: [String: String]? = nil) {
         _ = try? store.updateRelays { relays in
+            var changed = false
+            if let sent {
+                var current: [String: String] = [:]
+                if let keys = try? store.keysForWrite() { for k in keys { current[k.name] = k.line } }
+                changed = current != sent
+            }
             var now = relays
             for i in now.indices {
-                if let ok = results[now[i].rk] { now[i].keysStale = ok ? nil : true }
+                if let ok = results[now[i].rk] { now[i].keysStale = ok && !changed ? nil : true }
             }
             return now
         }
