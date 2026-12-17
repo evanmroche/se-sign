@@ -3,10 +3,11 @@
 //
 //	se-sign cert -key <name>[,<name>...] -in <key.pub> -out <key-cert.pub> [-sock <path>]
 //
-// With several names, the relay picks one first (pick@se-sign.evanmroche.com): the
-// first name whose device reports that it is present and can sign with it now, else
-// the last name. So "yk-ca,ssh-ca" asks the Mac when its owner is at it with the
-// YubiKey in, and the phone otherwise.
+// With several names it sends cert-any@se-sign.evanmroche.com: the relay asks every
+// device that holds one of the keys at once, and the first approval wins. A device whose
+// fresh presence report says it cannot sign now (a locked Mac, a YubiKey that is out) is
+// not asked. An older relay without cert-any gets a pick (pick@se-sign.evanmroche.com)
+// and then a cert request to the picked key.
 package certcmd
 
 import (
@@ -31,6 +32,9 @@ import (
 // ExtCert is the agent extension name.
 const ExtCert = "cert@se-sign.evanmroche.com"
 
+// ExtCertAny asks several keys at once. The first approval wins.
+const ExtCertAny = "cert-any@se-sign.evanmroche.com"
+
 // ExtPick picks one key of a candidate list by presence.
 const ExtPick = "pick@se-sign.evanmroche.com"
 
@@ -42,11 +46,16 @@ const pickWait = 15 * time.Second
 const Wait = 75 * time.Second
 
 const (
-	agentFailure   = 5
-	agentSuccess   = 6
-	agentExtension = 27
-	maxReply       = 256 << 10
+	agentFailure          = 5
+	agentSuccess          = 6
+	agentExtension        = 27
+	agentExtensionFailure = 28
+	maxReply              = 256 << 10
 )
+
+// errNoCertAny means the relay made no cert-any request: an older relay, or a refusal.
+// Asking another way is safe, because no device saw a request.
+var errNoCertAny = errors.New("the relay made no cert-any request")
 
 // ErrRefused means the relay answered FAILURE: the phone denied, the request
 // expired, or the relay refused it.
@@ -72,6 +81,33 @@ func Request(sock, name string, keyBlob []byte, wait time.Duration) ([]byte, err
 		return nil, errors.New("malformed reply from the agent")
 	}
 	return append([]byte(nil), cert...), nil
+}
+
+// RequestAny sends cert-any@se-sign.evanmroche.com for keyBlob with the candidate
+// list "a,b,c" and returns the name of the key that signed and the certificate blob.
+func RequestAny(sock, list string, keyBlob []byte, wait time.Duration) (string, []byte, error) {
+	msg := []byte{agentExtension}
+	msg = sshwire.AppendString(msg, []byte(ExtCertAny))
+	msg = sshwire.AppendString(msg, []byte(list))
+	msg = sshwire.AppendString(msg, keyBlob)
+	reply, err := roundTrip(sock, msg, wait)
+	if err != nil {
+		return "", nil, err
+	}
+	switch reply[0] {
+	case agentSuccess:
+	case agentFailure:
+		return "", nil, errNoCertAny
+	default:
+		return "", nil, ErrRefused
+	}
+	r := sshwire.NewReader(reply[1:])
+	name := r.String()
+	cert := r.String()
+	if r.Done() != nil || len(name) == 0 {
+		return "", nil, errors.New("malformed reply from the agent")
+	}
+	return string(name), append([]byte(nil), cert...), nil
 }
 
 // Pick sends pick@se-sign.evanmroche.com with the candidate list "a,b,c" and
@@ -147,24 +183,14 @@ func Run(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "se-sign: no agent socket: set SSH_AUTH_SOCK or -sock")
 		return 1
 	}
-	name := *key
-	if strings.Contains(name, ",") {
-		picked, err := Pick(*sock, name)
-		if err != nil {
-			fmt.Fprintln(stderr, "se-sign:", err)
-			return 1
-		}
-		fmt.Fprintln(stderr, "se-sign: asking", picked)
-		name = picked
-	}
-	if err := run(*sock, name, *in, *out); err != nil {
+	if err := run(*sock, *key, *in, *out, stderr); err != nil {
 		fmt.Fprintln(stderr, "se-sign:", err)
 		return 1
 	}
 	return 0
 }
 
-func run(sock, name, in, out string) error {
+func run(sock, name, in, out string, stderr io.Writer) error {
 	b, err := os.ReadFile(in)
 	if err != nil {
 		return err
@@ -176,7 +202,7 @@ func run(sock, name, in, out string) error {
 	if _, isCert := pub.(*ssh.Certificate); isCert {
 		return fmt.Errorf("%s: is a certificate, not a public key", in)
 	}
-	blob, err := Request(sock, name, pub.Marshal(), Wait)
+	blob, err := ask(sock, name, pub.Marshal(), stderr)
 	if err != nil {
 		return err
 	}
@@ -194,6 +220,29 @@ func run(sock, name, in, out string) error {
 		line += " " + comment
 	}
 	return writeFile(out, []byte(line+"\n"))
+}
+
+// ask gets the certificate: from one key, or for a list from whichever device
+// approves first.
+func ask(sock, name string, keyBlob []byte, stderr io.Writer) ([]byte, error) {
+	if !strings.Contains(name, ",") {
+		return Request(sock, name, keyBlob, Wait)
+	}
+	signer, blob, err := RequestAny(sock, name, keyBlob, Wait)
+	if err == nil {
+		fmt.Fprintln(stderr, "se-sign: signed by", signer)
+		return blob, nil
+	}
+	if !errors.Is(err, errNoCertAny) {
+		return nil, err
+	}
+	// An older relay: pick one key, then ask only that key.
+	picked, err := Pick(sock, name)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintln(stderr, "se-sign: asking", picked)
+	return Request(sock, picked, keyBlob, Wait)
 }
 
 // writeFile writes b to path with mode 0600 through a temp file and a rename.

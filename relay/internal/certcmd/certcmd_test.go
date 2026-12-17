@@ -22,6 +22,8 @@ import (
 // when it is empty). cert signs with a test CA and records the key name it was asked for.
 type fakeAgent struct {
 	pickName string
+	anyMode  string // "": no cert-any (an older relay), "ok": pickName signs, "deny": denied
+	anyLists []string
 	ca       ssh.Signer
 	mu       sync.Mutex
 	picks    []string
@@ -63,30 +65,59 @@ func (f *fakeAgent) handle(t *testing.T, c net.Conn) {
 			out = sshwire.AppendString([]byte{agentSuccess}, []byte(f.pickName))
 			out = sshwire.AppendString(out, f.ca.PublicKey().Marshal())
 		}
+	case ExtCertAny:
+		list := string(r.String())
+		blob := r.String()
+		f.mu.Lock()
+		f.anyLists = append(f.anyLists, list)
+		f.mu.Unlock()
+		switch f.anyMode {
+		case "ok":
+			cert, ok := f.sign(blob)
+			if !ok {
+				out = []byte{agentFailure}
+				break
+			}
+			out = sshwire.AppendString([]byte{agentSuccess}, []byte(f.pickName))
+			out = sshwire.AppendString(out, cert)
+		case "deny":
+			out = []byte{agentExtensionFailure}
+		default:
+			out = []byte{agentFailure}
+		}
 	case ExtCert:
 		name := string(r.String())
 		blob := r.String()
 		f.mu.Lock()
 		f.certKeys = append(f.certKeys, name)
 		f.mu.Unlock()
-		pub, err := ssh.ParsePublicKey(blob)
-		if err != nil {
+		cert, ok := f.sign(blob)
+		if !ok {
 			out = []byte{agentFailure}
 			break
 		}
-		cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "test", ValidBefore: ssh.CertTimeInfinity}
-		if err := cert.SignCert(rand.Reader, f.ca); err != nil {
-			out = []byte{agentFailure}
-			break
-		}
-		out = sshwire.AppendString([]byte{agentSuccess}, cert.Marshal())
+		out = sshwire.AppendString([]byte{agentSuccess}, cert)
 	default:
 		out = []byte{agentFailure}
 	}
 	c.Write(append(sshwire.AppendUint32(nil, uint32(len(out))), out...))
 }
 
-func setup(t *testing.T, pickName string) (*fakeAgent, string, string, string) {
+func (f *fakeAgent) sign(blob []byte) ([]byte, bool) {
+	{
+		pub, err := ssh.ParsePublicKey(blob)
+		if err != nil {
+			return nil, false
+		}
+		cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "test", ValidBefore: ssh.CertTimeInfinity}
+		if err := cert.SignCert(rand.Reader, f.ca); err != nil {
+			return nil, false
+		}
+		return cert.Marshal(), true
+	}
+}
+
+func setup(t *testing.T, pickName, anyMode string) (*fakeAgent, string, string, string) {
 	t.Helper()
 	_, caKey, _ := ed25519.GenerateKey(rand.Reader)
 	ca, err := ssh.NewSignerFromKey(caKey)
@@ -104,7 +135,7 @@ func setup(t *testing.T, pickName string) (*fakeAgent, string, string, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	f := &fakeAgent{pickName: pickName, ca: ca}
+	f := &fakeAgent{pickName: pickName, anyMode: anyMode, ca: ca}
 	go f.serve(t, l)
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	sp, _ := ssh.NewPublicKey(pub)
@@ -116,18 +147,46 @@ func setup(t *testing.T, pickName string) (*fakeAgent, string, string, string) {
 }
 
 func TestOneKeyMakesNoPick(t *testing.T) {
-	f, sock, in, out := setup(t, "yk-ca")
+	f, sock, in, out := setup(t, "yk-ca", "ok")
 	var stderr bytes.Buffer
 	if code := Run([]string{"-key", "ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if len(f.picks) != 0 || len(f.certKeys) != 1 || f.certKeys[0] != "ssh-ca" {
+	if len(f.picks) != 0 || len(f.anyLists) != 0 || len(f.certKeys) != 1 || f.certKeys[0] != "ssh-ca" {
 		t.Fatalf("picks=%v certKeys=%v", f.picks, f.certKeys)
 	}
 }
 
-func TestListPicksThenAsksThePickedKey(t *testing.T) {
-	f, sock, in, out := setup(t, "yk-ca")
+func TestListAsksAllAtOnce(t *testing.T) {
+	f, sock, in, out := setup(t, "yk-ca", "ok")
+	var stderr bytes.Buffer
+	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if len(f.anyLists) != 1 || f.anyLists[0] != "yk-ca,ssh-ca" || len(f.picks) != 0 || len(f.certKeys) != 0 {
+		t.Fatalf("anyLists=%v picks=%v certKeys=%v", f.anyLists, f.picks, f.certKeys)
+	}
+	if !strings.Contains(stderr.String(), "signed by yk-ca") {
+		t.Fatalf("stderr=%q", stderr.String())
+	}
+	if b, err := os.ReadFile(out); err != nil || !strings.HasPrefix(string(b), "ssh-ed25519-cert-v01@openssh.com ") {
+		t.Fatalf("cert file %q, %v", b, err)
+	}
+}
+
+func TestDeniedListAsksNoMore(t *testing.T) {
+	f, sock, in, out := setup(t, "yk-ca", "deny")
+	var stderr bytes.Buffer
+	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1: %s", code, stderr.String())
+	}
+	if len(f.picks) != 0 || len(f.certKeys) != 0 {
+		t.Fatalf("asked again: picks=%v certKeys=%v", f.picks, f.certKeys)
+	}
+}
+
+func TestOlderRelayPicksThenAsksThePickedKey(t *testing.T) {
+	f, sock, in, out := setup(t, "yk-ca", "")
 	var stderr bytes.Buffer
 	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
@@ -148,7 +207,7 @@ func TestListPicksThenAsksThePickedKey(t *testing.T) {
 }
 
 func TestFailedPickAsksNoCert(t *testing.T) {
-	f, sock, in, out := setup(t, "")
+	f, sock, in, out := setup(t, "", "")
 	var stderr bytes.Buffer
 	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 1 {
 		t.Fatalf("exit %d, want 1: %s", code, stderr.String())

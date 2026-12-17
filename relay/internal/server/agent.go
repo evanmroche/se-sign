@@ -42,6 +42,7 @@ const (
 	extPayload     = "payload@se-sign.evanmroche.com"
 	extCert        = "cert@se-sign.evanmroche.com"
 	extSignAny     = "sign-any@se-sign.evanmroche.com"
+	extCertAny     = "cert-any@se-sign.evanmroche.com"
 )
 
 // Size limits.
@@ -210,6 +211,8 @@ func (s *Server) handleAgentMsg(st *agentConn, msg []byte) []byte {
 			return s.pick(st, contents)
 		case extSignAny:
 			return s.signAny(st, contents)
+		case extCertAny:
+			return s.certAny(st, contents)
 		}
 		// Unknown extensions get a plain FAILURE, as the design says.
 		return failure
@@ -391,6 +394,77 @@ func (s *Server) certify(st *agentConn, contents []byte) []byte {
 		return failure
 	}
 	return sshwire.AppendString([]byte{agentSuccess}, cert)
+}
+
+// certAny handles cert-any@se-sign.evanmroche.com: string candidate key names
+// ("yk-ca,ssh-ca"), string public key blob. It asks every device that holds a candidate
+// at once, at most one key per device, and skips a device whose fresh presence report
+// says the key cannot sign now. The first approval wins. The reply is SUCCESS, string key
+// name, string certificate blob. A request that was made and then denied, expired, or
+// failed answers EXTENSION_FAILURE, so the client does not ask again another way. A
+// request that could not be made answers FAILURE.
+func (s *Server) certAny(st *agentConn, contents []byte) []byte {
+	r := sshwire.NewReader(contents)
+	list := r.String()
+	blob := r.String()
+	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents || len(blob) > maxSignData {
+		s.refuse(st, "bad cert-any request")
+		return failure
+	}
+	pub, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		s.refuse(st, "bad key to certify")
+		return failure
+	}
+	if _, isCert := pub.(*ssh.Certificate); isCert {
+		s.refuse(st, "key to certify is a certificate")
+		return failure
+	}
+	ts, why := s.anyTargets(string(list))
+	if why != "" {
+		s.refuse(st, why)
+		return failure
+	}
+	cert, k, made, ok := s.submitGroup(st, ts, blob, 0, true)
+	if !made {
+		return failure
+	}
+	if !ok {
+		return []byte{agentExtensionFailure}
+	}
+	out := sshwire.AppendString([]byte{agentSuccess}, []byte(k.name))
+	return sshwire.AppendString(out, cert)
+}
+
+// anyTargets turns a candidate list into one target per device: the first candidate
+// each device holds that it may be asked for now. why is set when there is none.
+func (s *Server) anyTargets(list string) ([]target, string) {
+	names := strings.Split(list, ",")
+	if len(names) > maxPickNames {
+		return nil, "too many candidates"
+	}
+	now := s.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ts []target
+	seen := map[*Device]bool{}
+	for _, n := range names {
+		if !keyNameRE.MatchString(n) {
+			continue
+		}
+		for _, d := range s.devices {
+			k := d.findName(n)
+			if k == nil || seen[d] || !s.mayAskLocked(d, n, now) {
+				continue
+			}
+			seen[d] = true
+			ts = append(ts, target{d, k})
+		}
+	}
+	if len(ts) == 0 {
+		return nil, "no candidate key can sign now"
+	}
+	return ts, ""
 }
 
 // refuse writes the journal line for a request refused before it was made.
@@ -682,31 +756,9 @@ func (s *Server) signAny(st *agentConn, contents []byte) []byte {
 		s.refuse(st, "sign-any data is not an sshsig blob")
 		return failure
 	}
-	names := strings.Split(string(list), ",")
-	if len(names) > maxPickNames {
-		s.refuse(st, "too many candidates")
-		return failure
-	}
-	now := s.Now()
-	s.mu.Lock()
-	var ts []target
-	seen := map[*Device]bool{}
-	for _, n := range names {
-		if !keyNameRE.MatchString(n) {
-			continue
-		}
-		for _, d := range s.devices {
-			k := d.findName(n)
-			if k == nil || seen[d] || !s.mayAskLocked(d, n, now) {
-				continue
-			}
-			seen[d] = true
-			ts = append(ts, target{d, k})
-		}
-	}
-	s.mu.Unlock()
-	if len(ts) == 0 {
-		s.refuse(st, "no candidate key can sign now")
+	ts, why := s.anyTargets(string(list))
+	if why != "" {
+		s.refuse(st, why)
 		return failure
 	}
 	sig, k, made, ok := s.submitGroup(st, ts, data, flags, false)

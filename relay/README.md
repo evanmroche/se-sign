@@ -20,10 +20,10 @@ app is `../docs/design.md`.
   `$SSH_AUTH_SOCK` unless `-sock` is given, waits at most 75 seconds, and writes the
   certificate with mode `0600`. It needs no root and reads no config. On a denial or a
   timeout it prints `se-sign: certificate refused or timed out` and exits 1.
-  `-key` also takes a comma list, such as `yk-ca,ssh-ca`. The command then asks the relay for
-  a pick first (see "Picking the signer by presence"), prints `se-sign: asking <name>`, and
-  asks only the picked key. So the request goes to the Mac when you are at it with the
-  YubiKey in, and to the phone otherwise.
+  `-key` also takes a comma list, such as `yk-ca,ssh-ca`. The command then sends
+  `cert-any`: every device that holds one of the keys gets the request, and the first
+  approval wins. It prints `se-sign: signed by <name>`. A relay without `cert-any` gets a
+  pick and a request to the picked key (see "Picking the signer by presence").
 - `se-sign-git`: git's `gpg.ssh.program`. It sends the commit to the relay, then runs
   `/usr/bin/ssh-keygen`.
 
@@ -202,6 +202,13 @@ Limits on the Mac:
   `git config se-sign.prefer` is set. It writes the picked key to a `0600` temp file, passes
   that file to `ssh-keygen` as `-f`, and removes it afterwards. The payload still goes first.
   If the pick fails, it signs with the `-f` key from git (`user.signingkey`).
+- The agent extension `cert-any@se-sign.evanmroche.com` takes `string "a,b,c"` and
+  `string public key blob`. It works like `sign-any`: one request per device that holds a
+  candidate, no request to a device whose fresh presence report leaves the key out, and the
+  first approval wins. While the desk reports active, the phone's push waits, as for
+  `sign-any`. The answer is `SUCCESS`, `string name`, `string certificate blob`. A denial,
+  an expiry, or a failure after the request was made answers `EXTENSION_FAILURE`. A request
+  that was never made answers `FAILURE`.
 - `se-sign-git-setup` sets `se-sign.prefer` to `yk-git,git` when the relay lists both
   `yubikey-yk-git` and `iphone-se-sign-git`. `--undo` removes it, and `--env` prints it as a
   fourth `GIT_CONFIG_*` entry.

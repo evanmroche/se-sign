@@ -20,8 +20,8 @@
 #   SE_SIGN_HOST        HOST        SSH host alias of the server          (default: server)
 #   SE_SIGN_SSH_CONFIG  SSH_CONFIG  ssh config file, passed with -F       (default: /etc/ssh/ssh_config)
 #   SE_SIGN_SOCK        SOCK        the relay's agent socket              (default: /run/se-sign/agent.sock)
-#   SE_SIGN_CA_KEY      CA_KEY      paired CA key, or a comma list that the relay picks from
-#                                   by presence, such as yk-ca,ssh-ca      (default: ssh-ca)
+#   SE_SIGN_CA_KEY      CA_KEY      paired CA key, or a comma list such as yk-ca,ssh-ca:
+#                                   every device gets it, first approval wins (default: ssh-ca)
 #   SE_SIGN_ONCE_MAX    ONCE_MAX    seconds a one-time master stays up    (default: 14700, 4h05m)
 #   SE_SIGN_UNLOCK_CONF names another config file.
 # The ssh config file is read with -F, so ~/.ssh/config is never read. Keep it root-owned.
