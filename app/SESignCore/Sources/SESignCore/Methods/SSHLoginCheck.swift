@@ -68,15 +68,16 @@ public struct SSHLoginCheck: RequestCheck {
         let fp = hostKey.fingerprint
         let hostName = c.hostPins[fp]
         review.title = "\(user)@\(hostName ?? "unknown host")"
-        review.rows.append(.init("person.fill", "User", user))
+        // The title already says user@host. A trusted host gets one short row; the fingerprint
+        // shows only for an unknown host, where the owner must judge it.
         if let hostName {
-            review.rows.append(.init("lock.shield.fill", "Host", hostName))
+            review.rows.append(.init("lock.shield.fill", "Host", "\(hostName), trusted key"))
         } else {
             review.rows.append(.init("exclamationmark.shield.fill", "Host", "Unknown host key", .danger))
+            review.rows.append(.init("key.horizontal", "Host key", fp, .danger))
             review.unknownHostKey = fp
             review.suggestedHostName = r.caller?.cmdline.flatMap(Self.destination)
         }
-        review.rows.append(.init("key.horizontal", "Host key", fp, hostName == nil ? .danger : .mono))
         if service != "ssh-connection" {
             review.rows.append(.init("exclamationmark.triangle.fill", "Service", service, .warning))
         }

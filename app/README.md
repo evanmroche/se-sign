@@ -70,6 +70,7 @@ signature needs a touch.
 |-----|----------------|--------------|--------------|
 | `yk-git` | YubiKey PIV 9c ("Digital Signature"), through the ssh-agent | a touch | `git` |
 | `yk-login` | YubiKey PIV 9a ("PIV Authentication"), through the ssh-agent | a touch | `login` |
+| `yk-ca` | YubiKey PIV 9d ("Key Management"), through the ssh-agent | a touch | `ssh-ca` |
 | `mac-git` | The Mac's Secure Enclave | Touch ID | `git` |
 | `mac-login` | The Mac's Secure Enclave | Touch ID | `login` |
 
@@ -79,15 +80,31 @@ signature needs a touch.
 - A YubiKey request while the YubiKey is out is refused at once, with the reason.
 - Mac Secure Enclave keys work only while the Mac is unlocked.
 - It polls every paired relay every 2 seconds (the Mac has no push).
+- A `yk-ca` request shows a time picker: **One time** (selected first), 15 min, 1 h, 4 h, 8 h.
+  The desk builds the same certificate as the phone, and the YubiKey signs it.
 - A refused request shows the reason, and the desk answers Deny. A window that times out is a
   Deny, and so are Esc and the close button.
+
+To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
+once. This replaces any key that is already in 9d, so check `ykman piv info` first:
+
+```bash
+ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9d yk-ca.pem
+ykman piv certificates generate --subject "CN=SE Sign CA" 9d yk-ca.pem   # PKCS#11 lists only slots with a certificate
+yk-load                                                                    # load the YubiKey into the agent again
+ssh-keygen -i -m PKCS8 -f yk-ca.pem                                        # the line for the server's cert-authority entry
+```
+
+Then pair again, and on the server add a second `cert-authority` line with that key, and its
+fingerprint as a second line of `/etc/se-sign/ca.fp`. On the relay host,
+`SE_SIGN_CA_KEY=yk-ca se-sign-unlock` (or `CA_KEY=yk-ca` in the unlock config) asks the Mac.
 
 Install, pair, and use:
 
 ```bash
 app/desk/install.sh                         # build, install to ~/.local/bin, start the LaunchAgent se-sign.desk
 # on the relay host: sudo se-sign pair   (copy the link)
-~/.local/bin/se-sign-desk pair '<link>'     # registers yk-git and yk-login as device mac-desk
+~/.local/bin/se-sign-desk pair '<link>'     # registers yk-git, yk-login, and yk-ca as device mac-desk
 ~/.local/bin/se-sign-desk list
 ~/.local/bin/se-sign-desk try          # opens the approval window with a sample, signs nothing
 # on the relay host, to sign a commit with the YubiKey instead of the phone:

@@ -24,12 +24,16 @@ public protocol DeskApprover {
     /// the ssh-agent, or it forgot its PIN. Returns the PIN on Approve, nil on Deny or timeout.
     /// `note` says why, or what went wrong on the last try.
     func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String?
+    /// The time picked on the last card that ask or askPIN showed, for methods that offer one.
+    /// nil: the method's first time.
+    func pickedDuration() -> Int?
 }
 
 public extension DeskApprover {
     func dismiss() {}
     func offerTrust(_ handler: ((String) -> Review?)?) {}
     func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? { nil }
+    func pickedDuration() -> Int? { nil }
 }
 
 /// Loads the YubiKey into the macOS ssh-agent with the steps of yk-load
@@ -320,6 +324,8 @@ public enum DeskKeys {
             guard let k = try? SSHPublicKey(blob: id.blob), k.type == "ecdsa-sha2-nistp256" else { continue }
             if id.comment.contains("Digital Signature") { out["yk-git"] = id }
             if id.comment.contains("PIV Authentication") { out["yk-login"] = id }
+            // Slot 9d holds the SSH certificate authority key (design: "Method ssh-ca").
+            if id.comment.contains("Key Management") { out["yk-ca"] = id }
         }
         return out
     }
@@ -516,9 +522,9 @@ public final class DeskSigner {
             // The YubiKey signs after a touch, or the Mac's Secure Enclave after Touch ID.
             let sig: Data
             if key.isEnclave {
-                sig = try store.enclaveSign(key.name, data, reason: "approve \(review.kindLabel.lowercased()): \(review.title)")
+                sig = try signature(fresh, data: data, key: key, review: review, relay: relay)
             } else {
-                do { sig = try agent.sign(key: key.blob, data: data) } catch {
+                do { sig = try signature(fresh, data: data, key: key, review: review, relay: relay) } catch {
                     // A YubiKey that forgot its PIN (it was unplugged) refuses to sign. Reloading
                     // with the PIN fixes that. A missed touch fails the same way: reloading does no harm.
                     guard yubiKeyPlugged() else { throw error }
@@ -527,7 +533,7 @@ public final class DeskSigner {
                 }
             }
             let after = try await client.answer(fresh.id, approve: true, signature: sig)
-            return "\(tag): \(after.state)"
+            return "\(tag): \(after.state)\(forTime(review))"
         } catch {
             return "\(tag): failed (\(error))"
         }
@@ -535,6 +541,26 @@ public final class DeskSigner {
 }
 
 extension DeskSigner {
+    /// What Approve sends: a signature over `data`, or for a certificate method (`yk-ca`) the
+    /// certificate for the time picked on the card, signed by the same key.
+    func signature(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, review: Review, relay: Relay) throws -> Data {
+        let sign: (Data) throws -> Data = { [store, agent] bytes in
+            if key.isEnclave {
+                return try store.enclaveSign(key.name, bytes, reason: "approve \(review.kindLabel.lowercased()): \(review.title)")
+            }
+            return try agent.sign(key: key.blob, data: bytes)
+        }
+        guard let ca = Checks.check(for: key.name) as? SSHCertCheck else { return try sign(data) }
+        return try ca.certificate(request: r, data: data, relayName: relay.name,
+                                  duration: approver.pickedDuration() ?? review.durations.first, caKey: key.blob, sign: sign)
+    }
+
+    /// " for 15 min" after a certificate approval, for the log. Empty for other methods.
+    func forTime(_ review: Review) -> String {
+        guard !review.durations.isEmpty, let d = approver.pickedDuration() ?? review.durations.first else { return "" }
+        return " for \(Review.durationLabel(d))"
+    }
+
     /// Asks for the YubiKey PIN on the card, loads the YubiKey, and signs. At most
     /// YubiKeyLoader.maxTries PINs, so a typo cannot lock the PIN (3 wrong ones do).
     func unlockAndSign(_ r: SignRequest, review: Review, key: DeskStore.DeskKey, relay: Relay, client: RelayClient,
@@ -571,9 +597,9 @@ extension DeskSigner {
             }
             guard let data = Data(base64Encoded: r.data) else { return "\(tag): failed (bad data)" }
             do {
-                let sig = try agent.sign(key: key.blob, data: data)
+                let sig = try signature(r, data: data, key: key, review: review, relay: relay)
                 let after = try await client.answer(r.id, approve: true, signature: sig)
-                return "\(tag): \(after.state) (YubiKey loaded)"
+                return "\(tag): \(after.state)\(forTime(review)) (YubiKey loaded)"
             } catch {
                 return "\(tag): failed after loading (\(error))"
             }

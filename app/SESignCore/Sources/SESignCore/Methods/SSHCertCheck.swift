@@ -2,16 +2,25 @@ import Foundation
 import Security
 
 /// Method `ssh-ca`: SSH access for a time the owner picks (design: "Method ssh-ca").
-/// The relay sends only the public key to certify. The phone fills every other field, so the
+/// The relay sends only the public key to certify. The signer fills every other field, so the
 /// VM cannot choose the principal, the time, or the options.
+/// `ssh-ca` is the phone's Secure Enclave key. `yk-ca` is a YubiKey PIV key on the desk signer,
+/// which builds the same certificate and signs it through the ssh-agent (DeskSigner).
 public struct SSHCertCheck: RequestCheck {
-    public init() {}
-    public let keyName = "ssh-ca"
+    public init(keyName: String = "ssh-ca") { self.keyName = keyName }
+    public let keyName: String
     public let kindLabel = "SSH ACCESS"
     public let icon = "clock.badge.checkmark"
     public let verb = "SSH access"
-    /// 15 minutes, 1 hour, 4 hours, 8 hours. The card selects the first by default.
-    public let durations = [15 * 60, 3600, 4 * 3600, 8 * 3600]
+    /// The times on the card. The card selects the first by default. The desk adds "One time"
+    /// first: a certificate valid for one login (see `oneTime`).
+    public var durations: [Int] {
+        keyName == "ssh-ca" ? [15 * 60, 3600, 4 * 3600, 8 * 3600] : [Self.oneTime, 15 * 60, 3600, 4 * 3600, 8 * 3600]
+    }
+    /// "One time": a certificate that lets one login start in the next minute. Its key ID ends in
+    /// " once", so the host's session cap gives that session its normal cap, not the
+    /// certificate's end time.
+    public static let oneTime = 60
 
     public func check(_ review: inout Review, request r: SignRequest, data: Data, context c: CheckContext) {
         // The data must be a plain public key of a type we certify, never a certificate.
@@ -20,25 +29,30 @@ public struct SSHCertCheck: RequestCheck {
             return review.refuse("Cannot certify a \(subject.type) key")
         }
         review.title = "SSH access for \(review.relayName)"
-        review.rows.append(.init("person.badge.key.fill", "Principal", SSHCertificate.principal(relay: review.relayName), .mono))
-        review.rows.append(.init("key.horizontal", "For key", subject.fingerprint, .mono))
-        review.rows.append(.init("lock.open.fill", "Grants", "New SSH logins until the time you pick. Hosts end open sessions then."))
+        review.rows.append(.init("lock.open.fill", "Allows", "New SSH logins until the time ends"))
         review.status = .approvable
     }
 
     public func answer(request r: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data {
-        guard let seconds = duration, durations.contains(seconds) else { throw KeyError("Pick a time first.") }
         guard let ca = Keys.publicKeyBlob(.sshCA) else { throw KeyError("The SSH access key is missing.") }
+        return try certificate(request: r, data: data, relayName: relay.name, duration: duration, caKey: ca) { tbs in
+            try SSHSignature.ecdsaP256Blob(der: try Keys.signDER(.sshCA, tbs))
+        }
+    }
+
+    /// Builds the certificate for `duration` seconds. `sign` returns an SSH signature blob over
+    /// the bytes it gets, made with the CA key `caKey`.
+    public func certificate(request r: SignRequest, data: Data, relayName: String, duration: Int?, caKey: Data,
+                            sign: (Data) throws -> Data) throws -> Data {
+        guard let seconds = duration, durations.contains(seconds) else { throw KeyError("Pick a time first.") }
         let now = UInt64(Date().timeIntervalSince1970)
         let until = now + UInt64(seconds)
         let fields = SSHCertificate.Fields(
-            subject: data, caKey: ca, serial: SSHCertificate.randomUInt64(),
-            keyID: "se-sign \(relay.name) req=\(r.id) until=\(until)",
-            principal: SSHCertificate.principal(relay: relay.name),
+            subject: data, caKey: caKey, serial: SSHCertificate.randomUInt64(),
+            keyID: "se-sign \(relayName) req=\(r.id) until=\(until)" + (seconds == Self.oneTime ? " once" : ""),
+            principal: SSHCertificate.principal(relay: relayName),
             validAfter: now - 60, validBefore: until)
-        return try SSHCertificate.build(fields) { tbs in
-            try SSHSignature.ecdsaP256Blob(der: try Keys.signDER(.sshCA, tbs))
-        }
+        return try SSHCertificate.build(fields, sign: sign)
     }
 }
 

@@ -150,8 +150,7 @@ case "try":
     let sample = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
                         title: "Sample request (signs nothing)",
                         rows: [.init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
-                               .init("folder.fill", "Repo", "/home/agent/project", .vmSays),
-                               .init("server.rack", "Relay", "build-vm")],
+                               .init("folder.fill", "Repo", "/home/agent/project", .vmSays)],
                         body: [], unknownHostKey: nil, relayName: "build-vm")
     let req = try! JSONDecoder().decode(SignRequest.self, from: Data("""
     {"id":"sample","relay":"build-vm","rk":"","state":"pending","created":0,"expires":0,"key":"yk-git",
@@ -167,19 +166,23 @@ case "preview":
     // Renders sample cards to PNG files, to see the window without a request.
     let out = args.count > 1 ? args[1] : "."
     let rows: [Review.Row] = [
-        .init("person.fill", "Author", "Ada Lovelace <ada@example.com>, 16 Dec 2026 17:40"),
-        .init("tree", "Tree", "4b825dc642", .mono),
-        .init("arrow.triangle.merge", "Parent", "96fd32cd82", .mono),
+        .init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
         .init("folder.fill", "Repo", "/home/agent/project", .vmSays),
-        .init("terminal", "Caller", "git < bash < agent, as agent, pid 4123", .vmSays),
-        .init("server.rack", "Relay", "build-vm"),
+        .init("terminal", "Caller", "git < bash < agent, as agent", .vmSays),
     ]
     let git = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
                      title: "Fix the pod timer drift", rows: rows, body: ["The timer now uses the monotonic clock."],
                      unknownHostKey: nil, relayName: "build-vm")
+    let access = Review(method: "yk-ca", status: .approvable, kindLabel: "SSH ACCESS", icon: "clock.badge.checkmark",
+                        verb: "SSH access", title: "SSH access for build-vm",
+                        rows: [.init("lock.open.fill", "Allows", "New SSH logins until the time ends"),
+                               .init("terminal", "Caller", "se-sign < se-sign-unlock, as agent", .vmSays)],
+                        body: [], unknownHostKey: nil, relayName: "build-vm",
+                        durations: SSHCertCheck(keyName: "yk-ca").durations)
     var refused = git
     refused.status = .refused("Payload does not match")
     for (name, v, mode, hint) in [("desk-card-git.png", git, DeskCardView.Mode.ask, "Approve, then touch the YubiKey."),
+                                  ("desk-card-access.png", access, DeskCardView.Mode.ask, "Approve, then touch the YubiKey."),
                                   ("desk-card-refused.png", refused, DeskCardView.Mode.refused("Payload does not match"), ""),
                                   ("desk-card-pin.png", git, DeskCardView.Mode.pin("The YubiKey is not loaded. Enter its PIN to load it and approve."), "")] {
         if let d = await DeskCardRenderer.png(v, mode: mode, hint: hint) {

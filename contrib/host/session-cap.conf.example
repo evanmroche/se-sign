@@ -6,7 +6,8 @@ SRC=10.0.0.30
 # The relay's name (its config.json "name"). Certificate key IDs read
 # "se-sign <RELAY_NAME> req=<id> until=<unix>". Empty: no certificate windows.
 RELAY_NAME=build-vm
-# The SE Sign CA key's fingerprint, one line: ssh-keygen -lf ssh-ca.pub | awk '{print $2}'
+# The SE Sign CA keys' fingerprints, one per line (the phone's ssh-ca, the YubiKey's yk-ca):
+#   ssh-keygen -lf ssh-ca.pub | awk '{print $2}' >> /etc/se-sign/ca.fp
 CA_FP_FILE=/etc/se-sign/ca.fp
 # The user the relay machine logs in as.
 USER=root
