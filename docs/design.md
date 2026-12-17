@@ -652,7 +652,7 @@ again.
   sorted names. `REQUEST_IDENTITIES` shows the new set at once.
 - A pending request of the device fails with `key removed` when its key is gone, or when its name
   now has another public key. Requests for kept keys stay pending.
-- The device keeps its presence report. The relay drops the names that are gone from it.
+- The device keeps its presence report. The relay drops the names that are gone from it. When the new set adds a key, the relay drops the whole report, and the device sends a new one.
 
 ### Key names
 

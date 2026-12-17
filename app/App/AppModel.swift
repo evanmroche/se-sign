@@ -267,6 +267,9 @@ final class AppModel: ObservableObject {
             // The relay must say the same rk that the link's key gives.
             guard res.rk == relay.rk else { return "The relay answered with another identity (\(res.rk))." }
             Store.save(relay)
+            // A key change while the pairing waited went to the other relays only. Send this
+            // relay the newest set on the next refresh.
+            if keyLines() != keys { Store.setKeysStale(true, rk: relay.rk) }
             if let t = Store.apnsToken {
                 var sent = Store.tokenSent
                 sent[relay.rk] = t
