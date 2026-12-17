@@ -98,7 +98,7 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
 - **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
   **Relays** (each with a dot and its URL), the **Keys** (click one to copy its fingerprint),
   the YubiKey (plugged in or not), the **Recent requests**, then **Open SE Sign Desk…**,
-  **Settings…**, the two toggles, and **Quit SE Sign Desk**.
+  **Settings…**, the toggles, **Check for updates…**, and **Quit SE Sign Desk**.
 - **Window**: the device and its status, then the relays, the keys, the recent requests, and
   the settings. Closing it does not quit the desk.
 - **Show details**: off, the window and the approval card show names and status only. On,
@@ -112,6 +112,51 @@ it at login. It never shows in the Dock. It lives in the menu bar, like Tailscal
   LaunchAgent's copy finds another desk, it waits, and launchd tries again every 10 seconds.
 - `app/desk/install.sh --remove` stops the desk and removes the LaunchAgent, the app, and the
   command. The pairing files stay. Add `--dry-run` to print the steps only.
+
+### Updates
+
+The desk updates from its source. There are no release downloads.
+
+- **Install updates automatically** is off by default. Turn it on in Settings or in the menu.
+- When it is on, the desk checks 60 seconds after it starts, then every 6 hours.
+  **Check for updates** works with the setting on or off. It offers **Install and restart**
+  when a newer commit passes the checks.
+- Updates need an install with `./install.sh`. The install writes
+  `~/.config/se-sign/desk/source.json` with the clone, the branch, and the installed commit. It
+  also copies `allowed_signers` of that commit (HEAD, not the working tree) to
+  `~/.config/se-sign/desk/allowed_signers`. This copy is the pinned file. Then it restarts the
+  desk, so the desk reads both files.
+- A check runs `git fetch` in the clone. The desk installs the newest commit of the branch only
+  when all of these checks pass:
+  - The newest commit follows the installed commit (a fast-forward). When someone rewrote the
+    branch, the desk refuses the update.
+  - A key in the pinned `allowed_signers` signed the newest commit with SSH. The desk never uses
+    the `allowed_signers` file in the clone for this check.
+- The desk builds the commit from a clean extract (`git archive`), not from your working tree.
+  Then it checks the bundle ID `se-sign.desk`, swaps the app, and restarts the LaunchAgent.
+- After the swap, the pinned file becomes the `allowed_signers` of the new commit, but only when
+  the new file also verifies that commit. Else the old pinned file stays.
+- The desk waits until no approval card is open before the swap. It keeps a finished build for
+  the next try. When a step fails, the
+  installed app stays as it was, and Settings shows the error. The desk keeps the replaced app
+  at `.se-sign-desk-previous.app` until the new app reaches a relay.
+- Settings shows the installed commit. When the iPhone app files changed after the last phone
+  build, Settings shows "iPhone app: rebuild with ./install.sh --phone".
+- The log `~/Library/Logs/se-sign-desk.log` has one `update:` line for each step.
+
+To add a signing key, add its line to `allowed_signers` at the repo root. Commit the change,
+and sign the commit with a key that is already in the file. After the next update, the desk
+trusts the new key.
+
+To revoke a key, delete its line. Do not use `valid-before`: the signer chooses the commit date.
+
+The signature does not bind a commit to `main`. Whoever controls the remote can offer any newer
+commit that the owner signed, for example one from another branch. They can also hold updates
+back. Keep `main` protected. If that matters to you, keep the setting off.
+
+A merge in the GitHub web page makes a commit that GitHub signs. The desk does not trust that
+key, so it refuses the update. Merge on your Mac with a signed commit
+(`git merge --ff-only` or `git merge -S`), then push.
 
 To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
 once. This replaces any key that is already in 9d, so check `ykman piv info` first:

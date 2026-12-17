@@ -8,7 +8,7 @@
 #     --dry-run  print the steps, change nothing
 #   ./install.sh --mac --stage <dir> [--commit <sha>]
 #     build SE Sign Desk from this tree into <dir>/SE Sign Desk.app and change nothing else.
-#     --commit sets the app's commit.
+#     The desk's updater uses it. --commit sets the app's commit.
 # With no part on a terminal, it asks for each part. With no part and no terminal, it stops.
 # The relay needs its phone URL: SESIGN_RELAY_URL, or the url in ~/.config/se-sign/config.json.
 set -eu
@@ -45,6 +45,7 @@ else
 fi
 cfg=${HOME}/.config/se-sign
 desk_state=$cfg/desk
+source_json=$desk_state/source.json
 buildenv=${SESIGN_BUILD_ENV:-$cfg/build.env}
 
 if [ -n "$stage" ]; then
@@ -130,6 +131,9 @@ except Exception:
     problem "The relay needs its phone URL: set SESIGN_RELAY_URL=https://<mac>.<tailnet>.ts.net:8443"
 fi
 has git || problem "No git. Run: xcode-select --install"
+if [ "$mac" = 1 ] || [ "$phone" = 1 ]; then
+  [ -n "$stage" ] || has python3 || problem "No python3. Run: xcode-select --install"
+fi
 if [ -n "$problems" ]; then
   echo "Fix these first, then run ./install.sh again:$problems" >&2
   exit 1
@@ -138,7 +142,7 @@ fi
 dryflag=""
 [ "$dry" = 0 ] || dryflag="--dry-run"
 
-# --- The stage build: the app bundle in <dir>, nothing else.
+# --- The stage build for the updater: the app bundle in <dir>, nothing else.
 if [ -n "$stage" ]; then
   # shellcheck disable=SC2086
   exec "$root/app/desk/install.sh" $dryflag --stage "$stage" ${stage_commit:+--commit "$stage_commit"}
@@ -151,14 +155,96 @@ run() {
   [ "$dry" = 1 ] || "$@"
 }
 
+commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
+
+# write_source mac|phone: records in source.json which commit this checkout installed.
+# mac sets repo, branch, and commit, and keeps phone_commit. phone sets phone_commit, and adds
+# repo and branch only when the file has none.
+write_source() {
+  if [ "$dry" = 1 ]; then
+    echo "+ write $source_json ($1: commit ${commit:-unknown})"
+    return
+  fi
+  mkdir -p "$desk_state"
+  chmod 0700 "$cfg" "$desk_state"
+  python3 -I -c 'import json, os, sys
+path, part, repo, commit = sys.argv[1:5]
+d = {}
+try:
+    with open(path) as f:
+        d = json.load(f)
+    if not isinstance(d, dict):
+        d = {}
+except (OSError, ValueError):
+    d = {}
+if part == "mac":
+    d["repo"] = repo
+    d["branch"] = "main"
+    if commit:
+        d["commit"] = commit
+    else:
+        d.pop("commit", None)
+else:
+    d.setdefault("repo", repo)
+    d.setdefault("branch", "main")
+    if commit:
+        d["phone_commit"] = commit
+out = {k: d[k] for k in ("repo", "branch", "commit", "phone_commit") if k in d}
+out.update({k: v for k, v in d.items() if k not in out})
+tmp = path + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(out, f, indent=2)
+    f.write("\n")
+os.replace(tmp, path)' "$source_json" "$1" "$root" "$commit"
+}
+
+# warn_base: the desk's updater takes the installed commit as its base. Say so when that commit
+# is not the clean origin/main.
+warn_base() {
+  if [ -n "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    echo "warning: the working tree has changes that are not committed. The build includes them, but the updater records only commit ${commit:-unknown} as its base." >&2
+  fi
+  main=$(git -C "$root" rev-parse --verify -q origin/main 2>/dev/null || true)
+  if [ -z "$main" ]; then
+    echo "warning: this checkout has no origin/main. The updater takes commit ${commit:-unknown} as its base." >&2
+  elif [ "$main" != "$commit" ]; then
+    echo "warning: HEAD ($commit) is not origin/main ($main). The updater takes HEAD as its base." >&2
+  fi
+}
+
 done_parts=""
 next=""
 
 if [ "$mac" = 1 ]; then
   echo "== SE Sign Desk"
+  warn_base
   echo "+ $root/app/desk/install.sh $dryflag"
   # shellcheck disable=SC2086
   "$root/app/desk/install.sh" $dryflag
+  write_source mac
+  # Pin the allowed_signers of HEAD, not the working tree file: source.json names HEAD.
+  if git -C "$root" cat-file -e HEAD:allowed_signers 2>/dev/null; then
+    if [ "$dry" = 1 ]; then
+      echo "+ git -C '$root' show HEAD:allowed_signers > '$desk_state/allowed_signers' (mode 0600)"
+    else
+      mkdir -p "$desk_state"
+      chmod 0700 "$cfg" "$desk_state"
+      tmp="$desk_state/allowed_signers.tmp.$$"
+      (umask 077 && git -C "$root" show HEAD:allowed_signers > "$tmp") || { rm -f "$tmp"; exit 1; }
+      chmod 0600 "$tmp"
+      mv -f "$tmp" "$desk_state/allowed_signers"
+    fi
+  else
+    echo "warning: HEAD has no allowed_signers. The updater cannot check commit signatures without it." >&2
+  fi
+  # The desk started before source.json and the pinned file were in place. Restart it, so it
+  # reads them now.
+  if [ "$dry" = 1 ]; then
+    echo "+ launchctl kickstart -k gui/$(id -u)/se-sign.desk"
+  else
+    launchctl kickstart -k "gui/$(id -u)/se-sign.desk" >/dev/null 2>&1 || true
+  fi
   done_parts="$done_parts
 - SE Sign Desk: ~/Applications/SE Sign Desk.app, the command ~/.local/bin/se-sign-desk, and its state in $desk_state"
   if [ "$relay" = 1 ]; then
@@ -173,6 +259,7 @@ fi
 if [ "$phone" = 1 ]; then
   echo "== The iOS app"
   run "$root/app/build.sh" install
+  write_source phone
   done_parts="$done_parts
 - The iOS app: on the iPhone in SESIGN_DEVICE"
   next="$next
