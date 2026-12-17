@@ -144,6 +144,19 @@ func (s *Server) failDeviceLocked(d *Device, result string) {
 	}
 }
 
+// failRemovedKeysLocked fails the pending requests of device d whose key d no
+// longer holds under the same name with the same public key.
+func (s *Server) failRemovedKeysLocked(d *Device, result string) {
+	for _, r := range s.reqs {
+		if r.State != StatePending || !r.ownedBy(d) {
+			continue
+		}
+		if k := d.findName(r.Key); k == nil || !bytes.Equal(k.blob, r.pub.Marshal()) {
+			s.finishLocked(r, StateFailed, result, nil)
+		}
+	}
+}
+
 // ownedBy reports whether the request belongs to device d.
 func (r *request) ownedBy(d *Device) bool {
 	return d != nil && bytes.Equal(r.tk, d.tkRaw)

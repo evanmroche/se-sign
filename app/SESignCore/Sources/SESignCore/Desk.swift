@@ -54,16 +54,24 @@ public enum YubiKeyLoader {
     public static let maxTries = 2
 
     /// True when a Yubico USB device (vendor 0x1050) is plugged in.
-    public static func isPluggedIn() -> Bool {
-        guard let match = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return false }
+    public static func isPluggedIn() -> Bool { pluggedInCount() > 0 }
+
+    /// The number of Yubico USB devices (vendor 0x1050) plugged in.
+    public static func pluggedInCount() -> Int {
+        guard let match = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return 0 }
         // idVendor is not a key IOUSBHostDevice matches on directly: it must go in IOPropertyMatch.
         match[kIOPropertyMatchKey] = ["idVendor": 0x1050]
         var it: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) == KERN_SUCCESS else { return false }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) == KERN_SUCCESS else { return 0 }
         defer { IOObjectRelease(it) }
-        let dev = IOIteratorNext(it)
-        if dev != 0 { IOObjectRelease(dev); return true }
-        return false
+        var n = 0
+        var dev = IOIteratorNext(it)
+        while dev != 0 {
+            IOObjectRelease(dev)
+            n += 1
+            dev = IOIteratorNext(it)
+        }
+        return n
     }
 
     /// Removes the provider, then adds it again with the PIN. Returns nil on success, or why not.
@@ -227,6 +235,64 @@ public struct DeskStore {
         return try? JSONDecoder().decode(T.self, from: d)
     }
 
+    /// For a write: `empty` only when the file does not exist. A file that cannot be read or
+    /// decoded throws, so a write never replaces it with less.
+    private func loadForWrite<T: Decodable>(_ name: String, empty: T) throws -> T {
+        let url = dir.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path) else { return empty }
+        do {
+            return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
+        } catch {
+            throw KeyError("\(url.path) cannot be read (\(error)). SE Sign does not write over it. Fix or move the file, then try again.")
+        }
+    }
+
+    /// Runs `body` while this process holds an advisory lock (flock) on store.lock in the desk
+    /// folder. The CLI and the window take it around each read-modify-write of keys.json,
+    /// relays.json, and pins.json, so neither loses the other's change. Never nest it: a second
+    /// lock in the same process waits for the first.
+    public func withLock<T>(_ body: () throws -> T) throws -> T {
+        let path = dir.appendingPathComponent("store.lock").path
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw KeyError("cannot open \(path): \(String(cString: strerror(errno)))") }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw KeyError("cannot lock \(path): \(String(cString: strerror(errno)))") }
+        }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    /// keys.json for a write. Throws when it exists but cannot be read.
+    public func keysForWrite() throws -> [DeskKey] { try loadForWrite("keys.json", empty: []) }
+    /// relays.json for a write. Throws when it exists but cannot be read.
+    public func relaysForWrite() throws -> [Relay] { try loadForWrite("relays.json", empty: []) }
+
+    /// Under the lock: reads keys.json, passes it to `change`, and saves what it returns.
+    @discardableResult
+    public func updateKeys(_ change: ([DeskKey]) throws -> [DeskKey]) throws -> [DeskKey] {
+        try withLock {
+            let new = try change(try keysForWrite())
+            try saveKeys(new)
+            return new
+        }
+    }
+
+    /// Under the lock: reads relays.json, passes it to `change`, and saves what it returns.
+    @discardableResult
+    public func updateRelays(_ change: ([Relay]) throws -> [Relay]) throws -> [Relay] {
+        try withLock {
+            let new = try change(try relaysForWrite())
+            try saveRelays(new)
+            return new
+        }
+    }
+
+    /// Under the lock: reads pins.json, passes it to `change`, and saves what it returns.
+    public func updatePins(_ change: ([String: String]) throws -> [String: String]) throws {
+        try withLock { try savePins(try change(try loadForWrite("pins.json", empty: [:]))) }
+    }
+
     private func save<T: Encodable>(_ name: String, _ v: T) throws {
         let url = dir.appendingPathComponent(name)
         let enc = JSONEncoder()
@@ -254,9 +320,13 @@ public struct DeskStore {
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &err) else {
             throw err!.takeRetainedValue() as Error
         }
-        let k = try SecureEnclave.P256.Signing.PrivateKey(accessControl: ac)
         let url = enclaveURL(name)
-        try k.dataRepresentation.write(to: url, options: .atomic)
+        // Never over another key's blob: that would destroy the key for good.
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            throw KeyError("\(url.path) already exists. SE Sign does not write over a key file. Use another name, or delete that key first.")
+        }
+        let k = try SecureEnclave.P256.Signing.PrivateKey(accessControl: ac)
+        try k.dataRepresentation.write(to: url, options: .withoutOverwriting)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         let blob = SSHSignature.p256PublicKeyBlob(x963: k.publicKey.x963Representation)
         return DeskKey(name: name, line: try SSHPublicKey(blob: blob).line(comment: "mac-se-\(name)"), source: .enclave)
@@ -328,6 +398,332 @@ public enum DeskKeys {
             if id.comment.contains("Key Management") { out["yk-ca"] = id }
         }
         return out
+    }
+}
+
+extension DeskStore {
+    /// Destroys a Mac Secure Enclave key: overwrites its blob with zeros, then removes the file.
+    /// The blob is the only handle to the key (there is no keychain item), so the key is gone.
+    public func destroyEnclaveKey(_ name: String) throws {
+        guard KeyNames.isValidRelayName(name) else { throw KeyError("bad key name") }
+        let url = enclaveURL(name)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        if let h = try? FileHandle(forWritingTo: url) {
+            let size = (try? h.seekToEnd()) ?? 0
+            try? h.seek(toOffset: 0)
+            try? h.write(contentsOf: Data(count: Int(size)))
+            try? h.synchronize()
+            try? h.close()
+        }
+        try FileManager.default.removeItem(at: url)
+    }
+}
+
+/// Adds and deletes single desk keys (design: "Adding and deleting keys"), then sends the whole
+/// key set to every paired relay (`POST /v1/keys`). A relay that does not take it is marked
+/// `keysStale`, and the poll loop tries it again.
+///
+/// Every delete goes: remove from keys.json, destroy the key material, sync the relays. The
+/// window and the CLI ask the owner first (a dialog, then the typed key name); these functions
+/// check the typed name again.
+public final class DeskKeyManager: @unchecked Sendable {
+    public struct SyncReport: Equatable {
+        public var synced: [String] = []
+        /// Relay name: why not.
+        public var failed: [String: String] = [:]
+        public var summary: String { DeskKeyRules.syncSummary(synced: synced, failed: failed) }
+        public init() {}
+    }
+
+    public struct Outcome {
+        /// False when the key material was not (fully) made or destroyed.
+        public var ok: Bool
+        public var message: String
+        public var sync: SyncReport
+        /// The message and which relays took the change.
+        public var text: String {
+            let s = sync.synced.isEmpty && sync.failed.isEmpty ? "" : " " + sync.summary
+            return message + s
+        }
+    }
+
+    let store: DeskStore
+    let agentSocket: String
+    let transport: () throws -> TransportSigner
+    let session: URLSession?
+
+    /// Makes a Mac Secure Enclave key. Tests make one without Touch ID, or a software stand-in.
+    public var makeEnclaveKey: (String) throws -> DeskStore.DeskKey
+    /// Loads the YubiKey into the agent with the PIN. Returns nil or the error.
+    public var loadYubiKey: (_ pin: String, _ agentSocket: String) -> String? = YubiKeyLoader.load
+    /// The serial of the one YubiKey plugged in, or a refusal. No PIN.
+    public var yubiKeySerial: () throws -> String = YubiKeyManager.serial
+    /// Slot, the key's SSH blob in keys.json, the serial the owner confirmed (if any). No PIN.
+    public var yubiKeyTarget: (KeyNames.YubiKeySlot, Data, String?) throws -> YubiKeyManager.Target = YubiKeyManager.target
+    /// Slot, PIN, serial.
+    public var yubiKeyCreate: (KeyNames.YubiKeySlot, String, String) throws -> Data = YubiKeyManager.create
+    /// Target, the key's SSH blob in keys.json, PIN.
+    public var yubiKeyDelete: (YubiKeyManager.Target, Data, String) throws -> String = YubiKeyManager.delete
+
+    public init(store: DeskStore, agentSocket: String, transport: @escaping () throws -> TransportSigner,
+                session: URLSession? = nil) {
+        self.store = store
+        self.agentSocket = agentSocket
+        self.transport = transport
+        self.session = session
+        self.makeEnclaveKey = { name in try store.makeEnclaveKey(name) }
+    }
+
+    typealias Refusal = DeskKeyRules.Refusal
+
+    /// The keys the agent shows for each YubiKey slot name.
+    public func agentYubiKeys() -> [String: AgentClient.Identity] {
+        guard !agentSocket.isEmpty else { return [:] }
+        var agent = AgentClient(socketPath: agentSocket)
+        agent.timeout = 5
+        return DeskKeys.pick(from: (try? agent.identities()) ?? [])
+    }
+
+    /// `keys`: keys.json as read for the write (under the store lock when it saves after).
+    private func checkRemoval(_ name: String, confirm: String, keys: [DeskStore.DeskKey]) throws {
+        if let r = DeskKeyRules.confirmationRefusal(typed: confirm, name: name) { throw r }
+        let paired = try !store.relaysForWrite().isEmpty
+        if let r = DeskKeyRules.removalRefusal(name: name, existing: keys.map(\.name), relaysPaired: paired) { throw r }
+    }
+
+    /// Checks the PIN once, by loading the YubiKey into the agent (one PIN try, as any wrong PIN).
+    /// Nothing else uses the PIN when this fails. The load removes the YubiKey from the agent
+    /// first (`ssh-add -e`), so after a failure the agent shows no YubiKey keys.
+    /// `creating`: the check comes before a create, so the message tells how to make the first
+    /// key of a YubiKey that has none (libykcs11 shows no slot then, and the load fails).
+    private func checkPIN(_ pin: String, creating: Bool = false) throws {
+        guard let err = loadYubiKey(pin, agentSocket) else { return }
+        var text = "The PIN did not load the YubiKey into the ssh-agent (\(err)). SE Sign did not try the PIN again, and did not change the YubiKey or the key list. Check the PIN: the YubiKey locks after 3 wrong PINs."
+        text += " The check unloaded the YubiKey from the ssh-agent. To load it again, run yk-load, or: ssh-add -s \(YubiKeyLoader.provider)."
+        if creating {
+            text += " A YubiKey with no keys at all cannot load, so SE Sign cannot check the PIN: make its first key by hand with ykman (see the SE Sign README), then make the others here."
+        }
+        throw Refusal(text)
+    }
+
+    // MARK: Mac Secure Enclave keys
+
+    /// Makes a Mac Secure Enclave key named by `KeyNames.make` (mac-login, mac-git-oss, ...).
+    /// Refused when keys.json has the name, or a key file for it exists already.
+    public func createMacKey(kind: KeyKind, label: String) async throws -> Outcome {
+        var made: DeskStore.DeskKey?
+        do {
+            try store.updateKeys { keys in
+                let name = try DeskKeyRules.newMacKeyName(kind: kind, label: label, existing: keys.map(\.name))
+                guard !FileManager.default.fileExists(atPath: store.enclaveURL(name).path) else {
+                    throw Refusal("\(store.enclaveURL(name).path) already exists, but keys.json has no \(name). SE Sign does not write over a key file. Use another label, or move the file away.")
+                }
+                let k = try makeEnclaveKey(name)
+                made = k
+                return keys + [k]
+            }
+        } catch {
+            // The key was made but not saved: destroy it, so no file is left without an entry.
+            if let made { try? store.destroyEnclaveKey(made.name) }
+            throw error
+        }
+        guard let k = made else { throw Refusal("No key was made.") }
+        let name = k.name
+        let fp = (try? SSHPublicKey(line: k.line))?.fingerprint ?? "?"
+        return Outcome(ok: true, message: "Made \(name) (\(fp)) in the Mac's Secure Enclave.", sync: await sync())
+    }
+
+    /// Deletes a Mac Secure Enclave key for good.
+    public func deleteMacKey(_ name: String, confirm: String) async throws -> Outcome {
+        try store.updateKeys { keys in
+            guard keys.contains(where: { $0.name == name && $0.isEnclave }) else {
+                throw Refusal("\(name) is not a Mac Secure Enclave key.")
+            }
+            try checkRemoval(name, confirm: confirm, keys: keys)
+            return keys.filter { $0.name != name }
+        }
+        var ok = true, message = "Deleted \(name). It cannot sign again."
+        do { try store.destroyEnclaveKey(name) } catch {
+            ok = false
+            message = "Removed \(name) from SE Sign, but could not delete \(store.enclaveURL(name).path): \(error)"
+        }
+        return Outcome(ok: ok, message: message, sync: await sync())
+    }
+
+    // MARK: YubiKey keys
+
+    /// Takes a YubiKey key out of SE Sign. The key stays on the YubiKey.
+    public func removeYubiKeyKey(_ name: String, confirm: String) async throws -> Outcome {
+        try store.updateKeys { keys in
+            guard keys.contains(where: { $0.name == name && !$0.isEnclave }) else {
+                throw Refusal("\(name) is not a YubiKey key in SE Sign.")
+            }
+            try checkRemoval(name, confirm: confirm, keys: keys)
+            return keys.filter { $0.name != name }
+        }
+        return Outcome(ok: true, message: "Removed \(name) from SE Sign. The key stays on the YubiKey.", sync: await sync())
+    }
+
+    /// Adds a key that the agent shows for a YubiKey slot and keys.json lacks.
+    public func addFromYubiKey(_ name: String) async throws -> Outcome {
+        guard KeyNames.yubiKeySlot(named: name) != nil else { throw Refusal("\(name) is not a YubiKey slot name.") }
+        guard let id = agentYubiKeys()[name], let pub = try? SSHPublicKey(blob: id.blob) else {
+            throw Refusal("The ssh-agent shows no key for \(name). Plug in the YubiKey and load it (yk-load).")
+        }
+        try store.updateKeys { keys in
+            guard !keys.contains(where: { $0.name == name }) else { throw Refusal("SE Sign already has \(name).") }
+            guard !keys.contains(where: { $0.blob == id.blob }) else { throw Refusal("SE Sign already has this key under another name.") }
+            return keys + [.init(name: name, line: pub.line(comment: "yubikey-\(name)"), source: .agent)]
+        }
+        return Outcome(ok: true, message: "Added \(name) (\(pub.fingerprint)) from the YubiKey.", sync: await sync())
+    }
+
+    /// Makes a key in an empty YubiKey slot, loads it into the agent, and adds it. Only with
+    /// exactly one YubiKey plugged in; every ykman call goes to that YubiKey. A wrong PIN costs
+    /// one try: after a failure nothing uses the PIN again.
+    public func createOnYubiKey(_ name: String, pin: String) async throws -> Outcome {
+        guard let slot = KeyNames.yubiKeySlot(named: name) else { throw Refusal("\(name) is not a YubiKey slot name.") }
+        guard try !store.keysForWrite().contains(where: { $0.name == name }) else { throw Refusal("SE Sign already has \(name).") }
+        guard DeskKeyRules.isPlausiblePIN(pin) else { throw Refusal("A YubiKey PIN has 6 to 8 characters.") }
+        let serial = try yubiKeySerial()
+        // A wrong PIN must fail before any ykman write: ykman's first PIN use is the certificate
+        // step, after the key exists. So the PIN is checked every time, by loading the YubiKey
+        // into the agent. When that fails for any reason, nothing is written.
+        try checkPIN(pin, creating: true)
+        let point = try yubiKeyCreate(slot, pin, serial)
+        let blob = SSHSignature.p256PublicKeyBlob(x963: point)
+        let pub = try SSHPublicKey(blob: blob)
+        try store.updateKeys { keys in
+            keys.filter { $0.name != name } + [.init(name: name, line: pub.line(comment: "yubikey-\(name)"), source: .agent)]
+        }
+        var message = "Made \(name) (\(pub.fingerprint)) in slot \(slot.slot) of YubiKey \(serial)."
+        // The check and ykman took the PIN, so this reload uses a PIN known to work.
+        if let err = loadYubiKey(pin, agentSocket) {
+            message += " The ssh-agent did not load it (\(err)): the first request asks for the PIN."
+        } else if let id = agentYubiKeys()[name], id.blob != blob {
+            message += " Warning: the ssh-agent shows another key for slot \(slot.slot)."
+        }
+        return Outcome(ok: true, message: message, sync: await sync())
+    }
+
+    /// The YubiKey and slot that a delete of `name` would act on: the one YubiKey plugged in,
+    /// and only when its slot holds the key keys.json has for `name`. No PIN. The window and the
+    /// CLI show its serial and fingerprint before they ask for the PIN.
+    public func yubiKeyDeleteTarget(_ name: String) throws -> YubiKeyManager.Target {
+        guard let slot = KeyNames.yubiKeySlot(named: name) else { throw Refusal("\(name) is not a YubiKey slot name.") }
+        guard let key = try store.keysForWrite().first(where: { $0.name == name }) else {
+            throw Refusal("SE Sign has no key named \(name). It deletes only a YubiKey key that it holds.")
+        }
+        guard !key.isEnclave else { throw Refusal("\(name) is not a YubiKey key.") }
+        return try yubiKeyTarget(slot, key.blob, nil)
+    }
+
+    /// Deletes a key from the YubiKey and from SE Sign. Only with the setting "Allow deleting
+    /// keys from the YubiKey" on (`allowed`); the caller turns the setting off after each try.
+    ///
+    /// Before any PIN use or change: exactly one YubiKey (by serial, and `serial` when the owner
+    /// confirmed one), and its slot holds the same key as keys.json. Then the PIN is checked once.
+    /// A wrong PIN stops there. The agent is loaded again only after a delete.
+    public func deleteFromYubiKey(_ name: String, confirm: String, pin: String, allowed: Bool, serial: String? = nil) async throws -> Outcome {
+        guard allowed else { throw Refusal("Turn on \"Allow deleting keys from the YubiKey\" first.") }
+        guard let slot = KeyNames.yubiKeySlot(named: name) else { throw Refusal("\(name) is not a YubiKey slot name.") }
+        guard DeskKeyRules.isPlausiblePIN(pin) else { throw Refusal("A YubiKey PIN has 6 to 8 characters.") }
+        if let r = DeskKeyRules.confirmationRefusal(typed: confirm, name: name) { throw r }
+        let keys = try store.keysForWrite()
+        guard let key = keys.first(where: { $0.name == name }) else {
+            throw Refusal("SE Sign has no key named \(name). It deletes only a YubiKey key that it holds.")
+        }
+        guard !key.isEnclave else { throw Refusal("\(name) is not a YubiKey key.") }
+        try checkRemoval(name, confirm: confirm, keys: keys)
+        let target = try yubiKeyTarget(slot, key.blob, serial)
+        try checkPIN(pin)
+        // Out of SE Sign first, so a failed YubiKey step leaves no key that the relays still send.
+        try store.updateKeys { now in
+            guard now.contains(where: { $0.name == name && $0.blob == key.blob }) else {
+                throw Refusal("keys.json changed meanwhile. Nothing deleted from the YubiKey. Try again.")
+            }
+            try checkRemoval(name, confirm: confirm, keys: now)
+            return now.filter { $0.name != name }
+        }
+        var ok = true
+        var message: String
+        do {
+            message = try yubiKeyDelete(target, key.blob, pin)
+            message += " (YubiKey \(target.serial), \(target.fingerprint))"
+            // Load the YubiKey again, so the agent drops the deleted key. With no key left,
+            // ssh-add can fail: that is fine.
+            _ = loadYubiKey(pin, agentSocket)
+        } catch {
+            ok = false
+            message = "Removed \(name) from SE Sign, but the YubiKey delete failed: \(error)"
+        }
+        return Outcome(ok: ok, message: message, sync: await sync())
+    }
+
+    // MARK: Relays
+
+    /// Sends every key to every paired relay (or only the stale ones), and records which did
+    /// not take it in relays.json (`keysStale`).
+    public func sync(onlyStale: Bool = false) async -> SyncReport {
+        var report = SyncReport()
+        let relays = store.relays.filter { !onlyStale || $0.keysStale == true }
+        guard !relays.isEmpty else { return report }
+        var results: [String: Bool] = [:]
+        // A keys.json that cannot be read, or holds no keys, is never sent: a relay that takes
+        // it would drop every key. Those relays stay (or become) stale, so the poll loop tries
+        // again after the owner fixes the file.
+        let keys: [DeskStore.DeskKey]
+        do { keys = try store.keysForWrite() } catch {
+            for r in relays { report.failed[r.name] = "\(error)" }
+            markStale(relays)
+            return report
+        }
+        guard !keys.isEmpty else {
+            for r in relays { report.failed[r.name] = "keys.json holds no keys, so SE Sign does not send it" }
+            markStale(relays)
+            return report
+        }
+        var lines: [String: String] = [:]
+        for k in keys { lines[k.name] = k.line }
+        do {
+            let t = try transport()
+            for r in relays {
+                do {
+                    try await RelayClient(relay: r, signer: t, session: session).updateKeys(lines)
+                    report.synced.append(r.name)
+                    results[r.rk] = true
+                } catch {
+                    report.failed[r.name] = "\(error)"
+                    results[r.rk] = false
+                }
+            }
+        } catch {
+            for r in relays {
+                report.failed[r.name] = "no transport key: \(error)"
+                results[r.rk] = false
+            }
+        }
+        record(results)
+        return report
+    }
+
+    private func markStale(_ relays: [Relay]) {
+        var results: [String: Bool] = [:]
+        for r in relays { results[r.rk] = false }
+        record(results)
+    }
+
+    /// Sets `keysStale` from `results` (rk: sent). Reads relays.json again under the lock: a
+    /// pairing or the poll loop may have changed it meanwhile. A relays.json that cannot be read
+    /// stays as it is.
+    private func record(_ results: [String: Bool]) {
+        _ = try? store.updateRelays { relays in
+            var now = relays
+            for i in now.indices {
+                if let ok = results[now[i].rk] { now[i].keysStale = ok ? nil : true }
+            }
+            return now
+        }
     }
 }
 
@@ -429,9 +825,24 @@ public final class DeskSigner {
     /// Per relay rk: true when the last poll reached it. Read it on the task that calls pollOnce.
     public private(set) var reachable: [String: Bool] = [:]
 
+    /// When the next retry of stale relays may run (`Relay.keysStale`).
+    private var nextStaleRetry = Date.distantPast
+
+    /// Sends the key set again to relays that did not take the last change, at most every 30 s.
+    func retryStaleKeys(log: inout [String]) async {
+        guard store.relays.contains(where: { $0.keysStale == true }), Date() >= nextStaleRetry else { return }
+        nextStaleRetry = Date().addingTimeInterval(30)
+        let t = transport
+        let report = await DeskKeyManager(store: store, agentSocket: agent.socketPath, transport: { t }, session: session)
+            .sync(onlyStale: true)
+        for name in report.synced { log.append("\(name): keys sent") }
+        for (name, why) in report.failed { log.append("\(name): keys not sent (\(why))") }
+    }
+
     /// Returns one log line per request it handled.
     public func pollOnce() async -> [String] {
         var log: [String] = []
+        await retryStaleKeys(log: &log)
         for relay in store.relays {
             let client = RelayClient(relay: relay, signer: transport, session: session)
             await reportPresence(client, relay: relay, log: &log)
@@ -466,9 +877,12 @@ public final class DeskSigner {
                                    at: min(2, review.rows.count))
             }
             approver.offerTrust { [store] name in
-                var pins = store.pins
-                pins[fp] = name
-                guard (try? store.savePins(pins)) != nil else { return nil }
+                let saved: Void? = try? store.updatePins { pins in
+                    var p = pins
+                    p[fp] = name
+                    return p
+                }
+                guard saved != nil else { return nil }
                 return Checks.review(fresh, relay: relay, context: self.context)
             }
         } else {

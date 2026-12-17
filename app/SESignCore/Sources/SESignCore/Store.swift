@@ -35,6 +35,14 @@ public enum Store {
 
     public static func forget(_ r: Relay) { relays = relays.filter { $0.rk != r.rk } }
 
+    /// Marks whether a relay still lacks this device's current key set. It reads the stored relay
+    /// again, so a relay forgotten in the meantime does not come back.
+    public static func setKeysStale(_ stale: Bool, rk: String) {
+        guard var r = relay(rk: rk), (r.keysStale == true) != stale else { return }
+        r.keysStale = stale ? true : nil
+        save(r)
+    }
+
     // MARK: Host pins
 
     /// Host key fingerprint to the owner's name for the host.

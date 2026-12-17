@@ -85,6 +85,13 @@ public struct RelayClient {
         return try JSONDecoder().decode(PairResult.self, from: r.body)
     }
 
+    /// Replaces this device's key set on the relay (design: "Adding and deleting keys").
+    /// `keys` maps every key name the device holds to its authorized_keys line. The relay fails
+    /// pending requests for a key that is gone, and refuses a name or key another device holds.
+    public func updateKeys(_ keys: [String: String]) async throws {
+        _ = try await call("POST", "/v1/keys", body: try JSONEncoder().encode(["keys": keys]))
+    }
+
     public func sendToken(_ token: String, env: String) async throws {
         _ = try await call("POST", "/v1/token", body: try JSONEncoder().encode(["apns_token": token, "apns_env": env]))
     }

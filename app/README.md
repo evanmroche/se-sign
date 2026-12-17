@@ -90,13 +90,100 @@ signature needs a touch.
 - A refused request shows the reason, and the desk answers Deny. A window that times out is a
   Deny, and so are Esc and the close button.
 
+### Add and delete keys
+
+The window's **Keys** section adds and deletes single keys. Every change goes to every paired
+relay at once (`POST /v1/keys`), so you do not pair again.
+
+- **New Mac key…**: choose SSH login or Git signing, and type an optional label. The name is
+  `mac-login`, `mac-git`, or with a label, for example `mac-git-oss`. A name that exists is
+  refused.
+- **Delete…** (a Mac key): the Secure Enclave key is destroyed. This cannot be undone.
+- **Remove from SE Sign…** (a YubiKey key): SE Sign stops using the key. The key stays on the
+  YubiKey, and **Add** brings it back.
+- **Add** (a YubiKey slot): registers a key that the ssh-agent shows for 9a, 9c, or 9d, when
+  SE Sign does not have it.
+- **Create on YubiKey…** (a YubiKey slot): makes a P-256 key (PIN once, touch always) and a
+  self-signed certificate in the slot. It works only on an empty slot. When the slot has a key
+  or a certificate, or the check fails, the desk refuses. Touch the YubiKey when it blinks.
+- **Delete from YubiKey…**: shows only when the setting **Allow deleting keys from the
+  YubiKey** is on. The setting is off by default. It turns itself off after each delete, also
+  after a failed or canceled one, when the window closes, and when the desk starts. A YubiKey
+  before firmware 5.7 cannot delete a key: the desk deletes the certificate, and the key stays
+  in the slot, hidden from the ssh-agent.
+- Before a delete from the YubiKey, the desk checks which key it deletes:
+  - Exactly one YubiKey must be plugged in, and ykman must read its serial number. With two
+    YubiKeys, or none with a serial, the desk refuses.
+  - The slot must hold the key that SE Sign holds under that name (the same public key as in
+    `keys.json`). For another key, for example on a backup YubiKey, the desk refuses. It never
+    deletes a slot that SE Sign does not hold.
+  - The dialog (and the command line) shows the serial and the key fingerprint
+    (`SHA256:...`). Every ykman call goes to that YubiKey only (`ykman --device SERIAL`).
+- A delete from or create on the YubiKey uses one PIN try at most. The desk checks the PIN
+  once, before any ykman write: it loads the YubiKey into the ssh-agent with the PIN. After a
+  wrong PIN it stops and does not use the PIN again.
+- The PIN check unloads the YubiKey from the ssh-agent first. After a failed check, the agent
+  shows no YubiKey keys. To load them again, run `yk-load`, or
+  `ssh-add -s /usr/local/lib/libykcs11.dylib`.
+- A YubiKey with no keys at all cannot load into the agent, so the desk cannot check the PIN
+  and refuses to create. Make its first key by hand with ykman, then make the others in the
+  window. For example, for `yk-git` (slot 9c; use 9a for `yk-login`, 9d for `yk-ca`):
+
+  ```bash
+  ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9c yk.pem
+  ykman piv certificates generate --subject "CN=SE Sign yk-git" 9c yk.pem
+  yk-load
+  ```
+
+  Then use **Add** for the slot.
+
+Each delete or remove has two steps. First a dialog says what happens. Then you type the key
+name. The button stays off until the name matches exactly. Create on and delete from the
+YubiKey then ask for the YubiKey PIN. The YubiKey locks after 3 wrong PINs.
+
+- The desk refuses to delete the last key while a relay is paired. Unpair instead.
+- A new Mac key never writes over a key file (`enclave-<name>.key`) that is already there.
+- The window and the command line lock `store.lock` in the desk folder around each change
+  to `keys.json`, `relays.json`, and `pins.json`, so neither loses the other's change. When
+  one of these files exists but cannot be read, the desk refuses to write it.
+- When a relay does not take a change, the desk marks it in `relays.json` and sends the keys
+  again every 30 seconds. `se-sign-desk list` shows "key changes not sent yet" for it.
+- The YubiKey actions need `ykman` (`brew install ykman`). The desk looks for
+  `$SESIGN_YKMAN`, then `/opt/homebrew/bin/ykman`, then `/usr/local/bin/ykman`. It runs only
+  `list --serials`, and `--device SERIAL` with `piv keys info|generate|delete`,
+  `piv keys export SLOT -`, and `piv certificates export|generate|delete`, only on 9a, 9c,
+  and 9d. Each command must have its exact arguments: the fixed flags and values, the slot,
+  and the fixed file or `-`. Any other argument is refused, for example another slot, `-P`,
+  or `-m`. It never runs `piv reset`.
+- The PIN goes to ykman on stdin, never in the arguments. The management key must be the
+  default one or PIN-protected. For a custom management key, the desk refuses: use `ykman`
+  yourself.
+- `pair` keeps the keys you added, and sends the same key set to the other relays. It reads
+  `keys.json` again when it saves, so a key that the window deletes during a pairing stays
+  deleted. When a pairing fails, `pair` deletes the Mac key files it made in that run, so a
+  retry makes them again. It never deletes a key file that was there before.
+- The desk never sends a `keys.json` that cannot be read or holds no keys. The relay then
+  stays marked, and gets the keys after you fix the file.
+
+The same from the command line (the PIN comes from the terminal or stdin, never an argument):
+
+```bash
+se-sign-desk key new git oss                         # mac-git-oss
+se-sign-desk key delete mac-git-oss --confirm mac-git-oss
+se-sign-desk key add yk-ca                           # the agent shows 9d, SE Sign does not
+se-sign-desk key remove yk-git --confirm yk-git      # stays on the YubiKey
+se-sign-desk key create yk-ca                        # empty slot 9d only, asks for the PIN
+se-sign-desk key delete yk-ca --confirm yk-ca --from-yubikey --allow-yubikey-delete   # shows the serial and fingerprint, then asks for the PIN
+se-sign-desk key sync                                # send the key set to every relay again
+```
+
 ### The menu bar app
 
 `./install.sh --mac` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent runs
 it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
 - **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
-  **Relays** (each with a dot and its URL), the **Keys** (click one to copy its fingerprint),
+  **Relays** (each with a dot and its URL), the **Keys** (click one to copy its fingerprint; **Manage keys…** opens the window),
   the YubiKey (plugged in or not), the **Recent requests**, then **Open SE Sign Desk…**,
   **Settings…**, the toggles, **Check for updates…**, and **Quit SE Sign Desk**.
 - **Window**: the device and its status, then the relays, the keys, the recent requests, and
@@ -172,8 +259,9 @@ A merge in the GitHub web page makes a commit that GitHub signs. The desk does n
 key, so it refuses the update. Merge on your Mac with a signed commit
 (`git merge --ff-only` or `git merge -S`), then push.
 
-To use the YubiKey as an SSH certificate authority (`yk-ca`), make a P-256 key in slot 9d
-once. This replaces any key that is already in 9d, so check `ykman piv info` first:
+To use the YubiKey as an SSH certificate authority (`yk-ca`), use **Create on YubiKey…** for
+`yk-ca` in the window, or `se-sign-desk key create yk-ca`. Or make the key by hand. This
+replaces any key that is already in 9d, so check `ykman piv info` first:
 
 ```bash
 ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9d yk-ca.pem

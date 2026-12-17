@@ -10,6 +10,7 @@ final class DeskWindowController {
     private let state: DeskState
     private let updater: Updater
     private var window: NSWindow?
+    private var closeObserver: NSObjectProtocol?
 
     init(state: DeskState, updater: Updater) {
         self.state = state
@@ -31,6 +32,11 @@ final class DeskWindowController {
             w.setContentSize(NSSize(width: 520, height: 560))
             w.center()
             w.setFrameAutosaveName("SE Sign Desk")
+            // A closed window must not leave YubiKey deletes allowed, also with a dialog open.
+            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w,
+                                                                   queue: .main) { _ in
+                DeskSettings.turnOffYubiKeyDelete()
+            }
             window = w
         }
         // launchd started this copy, so macOS 14 may not let it take focus: bring the window
@@ -49,6 +55,12 @@ struct DeskWindowView: View {
     @AppStorage(Theme.showDetailsKey) private var showDetails = false
     @AppStorage(Theme.showMenuBarIconKey) private var showMenuBarIcon = true
     @AppStorage(Updater.autoKey) private var autoUpdate = false
+    @AppStorage(DeskSettings.allowYubiKeyDeleteKey) private var allowYubiKeyDelete = false
+    /// Step 1 of a key change: the dialog that says what happens.
+    @State private var confirming: DeskState.KeyAction?
+    /// Step 2: the typed key name and the PIN.
+    @State private var sheet: DeskState.KeyAction?
+    @State private var showNewMacKey = false
 
     var body: some View {
         ScrollView {
@@ -63,6 +75,30 @@ struct DeskWindowView: View {
         }
         .frame(minWidth: 420, minHeight: 380)
         .background(Theme.background)
+        .alert(confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+               presenting: confirming) { a in
+            Button("Continue", role: a.isDestructive ? ButtonRole.destructive : nil) {
+                // After the dialog has closed, or the sheet may not show.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { sheet = a }
+            }
+            Button("Cancel", role: .cancel) {
+                if case .deleteFromYubiKey = a { allowYubiKeyDelete = false }
+            }
+        } message: { a in
+            Text(a.explanation)
+        }
+        .sheet(item: $sheet) { a in
+            KeyActionSheet(action: a, state: state) {
+                sheet = nil
+                // The setting allows one try: a cancel counts too.
+                if case .deleteFromYubiKey = a { allowYubiKeyDelete = false }
+            }
+        }
+        .background(
+            Color.clear.sheet(isPresented: $showNewMacKey) {
+                NewMacKeySheet(state: state) { showNewMacKey = false }
+            }
+        )
     }
 
     private var header: some View {
@@ -134,11 +170,81 @@ struct DeskWindowView: View {
                         Text(k.name).fontWeight(.medium)
                         Spacer(minLength: 0)
                         Text(showDetails ? k.sourceLong : k.source).font(.callout).foregroundStyle(.secondary)
+                        keyMenu(k)
                     }
                     if showDetails { MonoLine(text: k.fingerprint) }
                 }
             }
         }
+        // YubiKey slots that SE Sign holds no key for.
+        ForEach(state.freeSlots) { s in
+            Hairline()
+            row {
+                HStack(spacing: 8) {
+                    Image(systemName: "key").foregroundStyle(.tertiary).frame(width: 16)
+                    Text(s.name).foregroundStyle(.secondary)
+                    Text("slot \(s.slot), \(s.inAgent ? "on the YubiKey" : "empty or not loaded")")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if s.inAgent {
+                        Button("Add") { Task { @MainActor in await state.addFromYubiKey(s.name) } }
+                            .help("Use the key in slot \(s.slot) as \(s.name)")
+                            .disabled(state.keyBusy)
+                    } else {
+                        Button("Create on YubiKey\u{2026}") { confirming = .createOnYubiKey(s.name) }
+                            .help("Make a key in slot \(s.slot), only if it is empty")
+                            .disabled(state.keyBusy || !state.yubiKeyPlugged)
+                    }
+                }
+            }
+        }
+        Hairline()
+        row {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if state.keyBusy { ProgressView().controlSize(.small) }
+                Text(state.keyMessage ?? "")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("New Mac key\u{2026}") { showNewMacKey = true }
+                    .disabled(state.keyBusy)
+            }
+        }
+    }
+
+    /// What the owner can do with a key: the rules decide (DeskKeyRules).
+    @ViewBuilder private func keyMenu(_ k: DeskState.KeyInfo) -> some View {
+        let actions = k.isEnclave
+            ? DeskKeyRules.macActions()
+            : DeskKeyRules.yubiKeyActions(inKeys: true, inAgent: state.agentYubiKeyNames.contains(k.name),
+                                          allowDelete: allowYubiKeyDelete && k.slot != nil)
+        Menu {
+            ForEach(actions, id: \.self) { a in
+                switch a {
+                case .deleteMac:
+                    Button("Delete\u{2026}", role: .destructive) { confirming = .deleteMac(k.name) }
+                case .removeFromSESign:
+                    Button("Remove from SE Sign\u{2026}") { confirming = .removeYubiKey(k.name) }
+                case .deleteFromYubiKey:
+                    Button("Delete from YubiKey\u{2026}", role: .destructive) {
+                        // Finds the YubiKey and checks its key first, so the dialog can name both.
+                        Task { @MainActor in
+                            if let a = await state.prepareDeleteFromYubiKey(k.name) { confirming = a }
+                        }
+                    }
+                case .addFromYubiKey, .createOnYubiKey:
+                    EmptyView()
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(state.keyBusy)
+        .help("Key actions")
     }
 
     // MARK: - Recent requests
@@ -186,6 +292,14 @@ struct DeskWindowView: View {
         Hairline()
         row {
             VStack(alignment: .leading, spacing: 2) {
+                Toggle("Allow deleting keys from the YubiKey", isOn: $allowYubiKeyDelete).toggleStyle(.switch)
+                Text("Shows Delete from YubiKey on YubiKey keys. A delete cannot be undone. This turns itself off after each delete, when the window closes, and when the desk starts.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        Hairline()
+        row {
+            VStack(alignment: .leading, spacing: 2) {
                 Toggle("Install updates automatically", isOn: $autoUpdate).toggleStyle(.switch)
                     .disabled(!updater.canUpdate)
                 Text("Checks the source every 6 hours. Builds a newer commit only when it follows the installed one and a trusted key signed it.")
@@ -224,6 +338,150 @@ struct DeskWindowView: View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Theme.rowPadding)
+    }
+}
+
+/// Step 2 of a key change: type the key name (the button stays off until it matches), then
+/// the YubiKey PIN when the change needs it, then the result.
+struct KeyActionSheet: View {
+    enum Stage { case name, pin, running, done }
+
+    let action: DeskState.KeyAction
+    @ObservedObject var state: DeskState
+    let onClose: () -> Void
+    @State private var typed = ""
+    @State private var pin = ""
+    @State private var stage: Stage
+    @State private var result = ""
+
+    init(action: DeskState.KeyAction, state: DeskState, onClose: @escaping () -> Void) {
+        self.action = action
+        self.state = state
+        self.onClose = onClose
+        _stage = State(initialValue: action.needsTypedName ? .name : .pin)
+    }
+
+    private var nameMatches: Bool { KeyNames.confirmationMatches(typed: typed, name: action.keyName) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(action.title).font(.headline)
+            switch stage {
+            case .name:
+                Text("To confirm, type the key name: \(action.keyName)")
+                TextField(action.keyName, text: $typed)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .onSubmit { if nameMatches { next() } }
+                buttons(action.needsPIN ? "Next" : action.button, enabled: nameMatches, destructive: !action.needsPIN) { next() }
+            case .pin:
+                Text(action.needsTypedName ? "Enter the YubiKey PIN." : "Enter the YubiKey PIN. Then touch the YubiKey when it blinks.")
+                Text("The YubiKey locks after 3 wrong PINs.").font(.caption).foregroundStyle(.secondary)
+                SecureField("YubiKey PIN", text: $pin)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if DeskKeyRules.isPlausiblePIN(pin) { run() } }
+                buttons(action.button, enabled: DeskKeyRules.isPlausiblePIN(pin), destructive: action.isDestructive) { run() }
+            case .running:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(action.runningText)
+                }
+            case .done:
+                Text(verbatim: result)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Done") { onClose() }.keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func buttons(_ title: String, enabled: Bool, destructive: Bool, _ go: @escaping () -> Void) -> some View {
+        HStack {
+            Spacer()
+            Button("Cancel") { onClose() }.keyboardShortcut(.cancelAction)
+            Button(title, role: destructive ? ButtonRole.destructive : nil) { go() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!enabled)
+        }
+    }
+
+    private func next() {
+        if action.needsPIN { stage = .pin } else { run() }
+    }
+
+    private func run() {
+        let t = typed, p = pin
+        pin = ""
+        stage = .running
+        Task { @MainActor in
+            result = await state.perform(action, typed: t, pin: p)
+            stage = .done
+        }
+    }
+}
+
+/// A new Mac Secure Enclave key: the kind and an optional label make the name.
+struct NewMacKeySheet: View {
+    @ObservedObject var state: DeskState
+    let onClose: () -> Void
+    @State private var kind: KeyKind = .login
+    @State private var label = ""
+    @State private var running = false
+    @State private var result: String?
+
+    private var name: Result<String, Error> {
+        Result { try DeskKeyRules.newMacKeyName(kind: kind, label: label, existing: state.keys.map(\.name)) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("New Mac key").font(.headline)
+            Picker("Kind", selection: $kind) {
+                ForEach(DeskKeyRules.macKinds, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            TextField("Label (optional), for example work", text: $label)
+                .textFieldStyle(.roundedBorder)
+            switch name {
+            case .success(let n): Text("Name: \(n)").font(.system(.callout, design: .monospaced))
+            case .failure(let e): Text(verbatim: "\(e)").font(.callout).foregroundStyle(Theme.danger)
+            }
+            Text("The key lives in this Mac's Secure Enclave and cannot leave it. Each signature needs Touch ID. SE Sign sends the new key to every paired relay.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let result {
+                Text(verbatim: result).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if running { ProgressView().controlSize(.small) }
+                Spacer()
+                if result == nil {
+                    Button("Cancel") { onClose() }.keyboardShortcut(.cancelAction).disabled(running)
+                    Button("Create") { create() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(running || (try? name.get()) == nil)
+                } else {
+                    Button("Done") { onClose() }.keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func create() {
+        running = true
+        let k = kind, l = label
+        Task { @MainActor in
+            result = await state.createMacKey(kind: k, label: l)
+            running = false
+        }
     }
 }
 

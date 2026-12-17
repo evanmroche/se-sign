@@ -149,7 +149,21 @@ public enum Checks {
         SSHCertCheck(keyName: "yk-ca"),
     ]
 
-    public static func check(for keyName: String) -> RequestCheck? { all.first { $0.keyName == keyName } }
+    /// The method for a key name. A listed method wins. Otherwise the kind in the name picks the
+    /// full check for that kind (design: "Adding and deleting keys"): the phone's "login-work" is
+    /// checked like "login", and the desk's "mac-git-oss" like "mac-git". Any other name has no
+    /// method, so its requests are refused.
+    public static func check(for keyName: String) -> RequestCheck? {
+        if let m = all.first(where: { $0.keyName == keyName }) { return m }
+        if let k = KeyNames.phoneKind(keyName) ?? KeyNames.macKind(keyName) {
+            switch k {
+            case .login: return SSHLoginCheck(keyName: keyName)
+            case .git: return GitSignatureCheck(keyName: keyName)
+            case .sshCA: return SSHCertCheck(keyName: keyName)
+            }
+        }
+        return nil
+    }
 
     /// Runs the common checks, then the method's own checks.
     public static func review(_ r: SignRequest, relay: Relay, context c: CheckContext) -> Review {

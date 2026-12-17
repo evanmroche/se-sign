@@ -9,6 +9,11 @@ struct HomeView: View {
     @State private var showPaste = false
     @State private var pasted = ""
     @State private var confirmReplace = false
+    @State private var showNewKey = false
+    /// Step 1 of a delete: the confirmation dialog for this key.
+    @State private var confirmDelete: PhoneKey?
+    /// Step 2 of a delete: the sheet where the owner types the key's name.
+    @State private var typedDelete: PhoneKey?
     /// Shared with the notification card through the App Group. Off by default.
     @AppStorage(Theme.showDetailsKey, store: UserDefaults.appGroup) private var showDetails = false
     private let timer = Timer.publish(every: 4, on: .main, in: .common).autoconnect()
@@ -57,10 +62,28 @@ struct HomeView: View {
             } message: {
                 Text("Run `sudo se-sign pair` on the relay host. Scan its QR code with the Camera, or paste the link here.")
             }
-            .confirmationDialog("Replace all three keys?", isPresented: $confirmReplace, titleVisibility: .visible) {
-                Button("Replace keys", role: .destructive) { model.createKeys() }
+            .confirmationDialog("Replace all signing keys?", isPresented: $confirmReplace, titleVisibility: .visible) {
+                Button("Replace keys", role: .destructive) { Task { await model.createKeys() } }
             } message: {
-                Text("The old keys are deleted. Hosts and GitHub stop accepting them, and every relay must be paired again.")
+                Text("Each signing key gets a new key with the same name. The old private keys are destroyed. Hosts, GitHub, and servers that trust them stop accepting them. The paired relays get the new public keys.")
+            }
+            .confirmationDialog(confirmDelete.map { "Delete the key \($0.raw)?" } ?? "Delete the key?",
+                                isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+                                titleVisibility: .visible, presenting: confirmDelete) { k in
+                // Open the typed-name sheet after the dialog has gone, or iOS may drop it.
+                Button("Continue", role: .destructive) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { typedDelete = k }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { k in
+                Text(deleteText(k))
+            }
+            .sheet(isPresented: $showNewKey, onDismiss: { model.showPendingNotice() }) {
+                NewKeySheet()
+            }
+            .sheet(item: $typedDelete, onDismiss: { model.showPendingNotice() }) { k in
+                DeleteKeySheet(key: k)
+                    .presentationDetents([.medium, .large])
             }
             .alert("SE Sign", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -171,6 +194,15 @@ struct HomeView: View {
                         if let e = model.relayErrors[r.rk] {
                             Text(e).font(.caption).foregroundStyle(Theme.danger).lineLimit(showDetails ? 6 : 2)
                         }
+                        if r.keysStale == true {
+                            HStack(spacing: 8) {
+                                Label("Keys not synced", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
+                                    .font(.caption).foregroundStyle(Theme.warning)
+                                Button("Retry") { Task { await model.syncKeys(onlyStale: true) } }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderless)
+                            }
+                        }
                     }
                 }
                 .contextMenu {
@@ -179,6 +211,9 @@ struct HomeView: View {
                     }
                     Button { UIPasteboard.general.string = r.rk } label: {
                         Label("Copy rk", systemImage: "doc.on.doc")
+                    }
+                    Button { Task { if let s = await model.syncKeys() { model.notice = s } } } label: {
+                        Label("Send keys again", systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
                 .swipeActions {
@@ -200,20 +235,33 @@ struct HomeView: View {
 
     private var keysSection: some View {
         Section {
-            ForEach(PhoneKey.signing, id: \.self) { k in
-                KeyRow(key: k, showDetails: showDetails)
+            ForEach(model.keys) { k in
+                KeyRow(key: k, showDetails: showDetails) { requestDelete(k) }
+                    .swipeActions {
+                        // Not role .destructive: the row stays until the owner types the name.
+                        Button { requestDelete(k) } label: { Label("Delete", systemImage: "trash") }
+                            .tint(Theme.danger)
+                    }
             }
             // A key that is missing or not safe always shows, with details on or off.
-            ForEach(PhoneKey.allCases.filter { !PhoneKey.signing.contains($0) && !Keys.exists($0) }, id: \.self) { k in
+            if model.keys.isEmpty {
                 HStack {
                     StatusDot(Theme.danger)
-                    Text(k.label).font(.subheadline)
+                    Text("No signing key").font(.subheadline)
+                    Spacer()
+                    Text("Missing").font(.caption).foregroundStyle(Theme.danger)
+                }
+            }
+            if !model.transportReady {
+                HStack {
+                    StatusDot(Theme.danger)
+                    Text(PhoneKey.transport.label).font(.subheadline)
                     Spacer()
                     Text("Missing").font(.caption).foregroundStyle(Theme.danger)
                 }
             }
             if !showDetails {
-                ForEach(PhoneKey.allCases, id: \.self) { k in
+                ForEach(model.keys + [.transport]) { k in
                     ForEach(Array(Keys.details(k).filter { Self.isUnsafe($0.1) }.enumerated()), id: \.offset) { _, kv in
                         Label("\(k.label): \(kv.0) \(kv.1)", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption).foregroundStyle(Theme.danger)
@@ -222,7 +270,7 @@ struct HomeView: View {
             }
             if showDetails {
                 DisclosureGroup("Key security details") {
-                    ForEach(PhoneKey.allCases, id: \.self) { k in
+                    ForEach(model.keys + [.transport]) { k in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(k.label).font(.subheadline.weight(.semibold))
                             ForEach(Array(Keys.details(k).enumerated()), id: \.offset) { _, kv in
@@ -237,17 +285,35 @@ struct HomeView: View {
                     }
                 }
             }
-            if !model.keysReady {
-                Button(model.someKeys ? "Create the missing keys" : "Create the keys") { model.createMissingKeys() }
+            if model.needsFirstKeys {
+                Button(model.someKeys ? "Create the missing keys" : "Create the keys") { Task { await model.createMissingKeys() } }
             }
-            if model.someKeys {
+            if model.transportReady {
+                Button { showNewKey = true } label: { Label("New key…", systemImage: "plus") }
+            }
+            if !model.keys.isEmpty {
                 Button("Replace all keys", role: .destructive) { confirmReplace = true }
             }
         } header: {
-            Text("Keys")
+            Text("Keys\(model.keys.isEmpty ? "" : " (\(model.keys.count))")")
         } footer: {
             Text("Tap a key to copy its public key line. Private keys never leave the Secure Enclave.")
         }
+    }
+
+    /// Step 1 of a delete, or the reason the key cannot go.
+    private func requestDelete(_ k: PhoneKey) {
+        if let why = model.deleteRefusal(k) {
+            model.notice = why
+        } else {
+            confirmDelete = k
+        }
+    }
+
+    private func deleteText(_ k: PhoneKey) -> String {
+        let relays = model.relays.map(\.name)
+        let sync = relays.isEmpty ? "No relay is paired." : "These relays get the new key list: \(relays.joined(separator: ", "))."
+        return "This destroys the private key of \(k.label) in the Secure Enclave. It cannot be undone, and no one can make the same key again. Servers and services that trust this key stop accepting it. \(sync) Next you type the key's name."
     }
 
     /// A key detail value that says the key is not safe.
@@ -305,6 +371,8 @@ struct HomeView: View {
 struct KeyRow: View {
     let key: PhoneKey
     let showDetails: Bool
+    /// Starts a delete. Nil for a key that cannot be deleted.
+    var onDelete: (() -> Void)?
     @State private var copied = false
 
     var body: some View {
@@ -321,6 +389,7 @@ struct KeyRow: View {
                 StatusDot(Keys.exists(key) ? Theme.online : Theme.danger)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(key.label).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(key.raw).font(.caption.monospaced()).foregroundStyle(.secondary)
                     if showDetails {
                         Text(Keys.fingerprint(key) ?? "missing").font(.caption2.monospaced()).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.6)
@@ -343,6 +412,11 @@ struct KeyRow: View {
             if let line = Keys.sshLine(key) {
                 Button { UIPasteboard.general.string = line } label: {
                     Label("Copy public key", systemImage: "key")
+                }
+            }
+            if let onDelete {
+                Button(role: .destructive) { onDelete() } label: {
+                    Label("Delete key…", systemImage: "trash")
                 }
             }
         }

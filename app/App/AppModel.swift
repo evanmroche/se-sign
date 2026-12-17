@@ -24,8 +24,18 @@ final class AppModel: ObservableObject {
     @Published var relays: [Relay] = Store.relays
     @Published var pending: [Pending] = []
     @Published var relayErrors: [String: String] = [:]
-    @Published var keysReady = PhoneKey.allCases.allSatisfy { Keys.exists($0) }
-    @Published var someKeys = PhoneKey.allCases.contains { Keys.exists($0) }
+    /// The signing keys that exist now, the default keys first.
+    @Published var keys: [PhoneKey] = PhoneKey.signing
+    /// A result from a key sheet. It shows after the sheet closes (`showPendingNotice`), because
+    /// iOS drops an alert that opens while a sheet is still on screen.
+    var pendingNotice: String?
+    /// When stale relays were last sent the key set from `refresh`, so a relay that is down is
+    /// tried once a minute, not on every refresh.
+    private var lastStaleSync = Date.distantPast
+    @Published var transportReady = Keys.exists(.transport)
+    /// True when the transport key and at least one signing key exist, so the phone can pair.
+    var keysReady: Bool { transportReady && !keys.isEmpty }
+    var someKeys: Bool { transportReady || !keys.isEmpty }
     @Published var notificationsAllowed: Bool?
     @Published var pairing: PairingLink?
     @Published var opened: Opened?
@@ -35,32 +45,168 @@ final class AppModel: ObservableObject {
 
     // MARK: Keys
 
-    /// Makes only the keys that are missing, so an update that adds a key keeps the others.
-    func createMissingKeys() {
-        do {
-            let missing = PhoneKey.allCases.filter { !Keys.exists($0) }
-            for k in missing { try Keys.create(k) }
-            Store.log("Created keys: \(missing.map { $0.name ?? "transport" }.joined(separator: ", "))")
-            notice = "Made the missing keys. Pair each relay again, so it learns them."
-        } catch {
-            notice = "Key creation failed: \(error.localizedDescription)"
-        }
-        keysReady = PhoneKey.allCases.allSatisfy { Keys.exists($0) }
-        someKeys = PhoneKey.allCases.contains { Keys.exists($0) }
-        reload()
+    func reloadKeys() {
+        let now = PhoneKey.signing
+        if now != keys { keys = now }
+        let t = Keys.exists(.transport)
+        if t != transportReady { transportReady = t }
     }
 
-    func createKeys() {
+    /// True when the app should offer to make the first keys. A key the owner deleted on purpose
+    /// is not offered again.
+    var needsFirstKeys: Bool { KeyRules.needsFirstKeys(transportExists: transportReady, signingCount: keys.count) }
+
+    /// Makes the transport key if it is missing, and the default signing keys if there is no
+    /// signing key at all (the first start).
+    func createMissingKeys() async {
+        var made: [String] = []
         do {
-            for k in PhoneKey.allCases { try Keys.create(k) }
-            Store.log("Created new keys")
-            notice = "New keys made. Install the new public keys on each host, and pair each relay again."
+            if !Keys.exists(.transport) {
+                try Keys.create(.transport)
+                made.append("transport")
+            }
+            if PhoneKey.signing.isEmpty {
+                for k in PhoneKey.defaults {
+                    try Keys.create(k)
+                    made.append(k.raw)
+                }
+            }
+            if !made.isEmpty {
+                Store.log("Created keys: \(made.joined(separator: ", "))")
+                notice = "Made the keys: \(made.joined(separator: ", "))."
+                // A new transport key is a new identity: the relays only know the old one.
+                if made.contains("transport") && !Store.relays.isEmpty { notice! += " Pair each relay again." }
+            }
         } catch {
             notice = "Key creation failed: \(error.localizedDescription)"
         }
-        keysReady = PhoneKey.allCases.allSatisfy { Keys.exists($0) }
-        someKeys = PhoneKey.allCases.contains { Keys.exists($0) }
+        reloadKeys()
         reload()
+        if made.contains(where: { $0 != "transport" }), let s = await syncKeys() { notice = (notice ?? "") + " " + s }
+    }
+
+    /// Replaces every signing key with a new key of the same name. The transport key stays, so
+    /// the relays still know this phone and get the new public keys at once.
+    func createKeys() async {
+        do {
+            if !Keys.exists(.transport) { try Keys.create(.transport) }
+            let current = PhoneKey.signing
+            for k in current.isEmpty ? PhoneKey.defaults : current { try Keys.create(k) }
+            Store.log("Replaced the signing keys")
+            notice = "New keys made. Install the new public keys on each host and on GitHub."
+        } catch {
+            notice = "Key creation failed: \(error.localizedDescription)"
+        }
+        reloadKeys()
+        reload()
+        if let s = await syncKeys() { notice = (notice ?? "") + " " + s }
+    }
+
+    /// The name a new key of this kind and label gets, or why it cannot be made.
+    func newKeyName(kind: KeyKind, label: String) -> KeyRules.NewName {
+        KeyRules.newName(kind: kind, label: label, existing: keys.map(\.raw))
+    }
+
+    /// Makes one new signing key, then sends the new key set to every relay.
+    /// Returns an error to show in the form, or nil.
+    func createKey(kind: KeyKind, label: String) async -> String? {
+        reloadKeys()
+        let result = newKeyName(kind: kind, label: label)
+        guard let name = result.name, let key = PhoneKey(name: name) else { return result.text }
+        guard !Keys.exists(key) else { return "A key named \(name) already exists." }
+        do {
+            try Keys.create(key)
+        } catch {
+            return "Key creation failed: \(error.localizedDescription)"
+        }
+        Store.log("Created key \(name)")
+        reloadKeys()
+        reload()
+        let synced = await syncKeys()
+        pendingNotice = "Made the key \(name). Install its public key where you use it." + (synced.map { " " + $0 } ?? "")
+        return nil
+    }
+
+    /// Why a key cannot be deleted now, or nil.
+    func deleteRefusal(_ k: PhoneKey) -> String? {
+        KeyRules.deleteRefusal(k, signing: keys.map(\.raw), pairedRelays: Store.relays.count)
+    }
+
+    /// Deletes one signing key after the owner's Face ID or passcode: takes it off the list,
+    /// destroys it in the Secure Enclave, then sends the new key set to every relay.
+    /// Returns an error to show, or nil.
+    func deleteKey(_ k: PhoneKey) async -> String? {
+        reloadKeys()
+        if let why = deleteRefusal(k) { return why }
+        do {
+            try await Keys.confirmOwner(reason: "Delete key \(k.raw)")
+        } catch {
+            return "\(error)"
+        }
+        // Check again: the list may have changed while Face ID was showing.
+        reloadKeys()
+        if let why = deleteRefusal(k) { return why }
+        keys.removeAll { $0 == k }
+        guard Keys.delete(k), !Keys.exists(k) else {
+            reloadKeys()
+            return "The keychain did not delete \(k.raw)."
+        }
+        Store.log("Deleted key \(k.raw)")
+        reloadKeys()
+        reload()
+        let synced = await syncKeys()
+        pendingNotice = "Deleted the key \(k.raw)." + (synced.map { " " + $0 } ?? "")
+        return nil
+    }
+
+    /// Shows the result of a key sheet once the sheet has closed.
+    func showPendingNotice() {
+        guard let p = pendingNotice else { return }
+        pendingNotice = nil
+        notice = p
+    }
+
+    /// The authorized_keys line of every signing key, by name.
+    func keyLines() -> [String: String] {
+        var lines: [String: String] = [:]
+        for k in PhoneKey.signing { if let n = k.name, let line = Keys.sshLine(k) { lines[n] = line } }
+        return lines
+    }
+
+    /// Sends the whole key set to each paired relay (`POST /v1/keys`). A relay that fails is
+    /// marked stale and tried again on the next refresh. Returns a line for the owner, or nil
+    /// when there was no relay to send to.
+    @discardableResult
+    func syncKeys(onlyStale: Bool = false) async -> String? {
+        let targets = Store.relays.filter { !onlyStale || $0.keysStale == true }
+        guard !targets.isEmpty else { return nil }
+        let lines = keyLines()
+        var failed: [String] = []
+        for r in targets {
+            // The relay needs at least one key. Without one, keep the relay stale.
+            guard !lines.isEmpty else {
+                failed.append(r.name)
+                Store.setKeysStale(true, rk: r.rk)
+                relayErrors[r.rk] = "Keys not sent: this iPhone has no signing key."
+                continue
+            }
+            do {
+                try await RelayClient(relay: r).updateKeys(lines)
+                Store.setKeysStale(false, rk: r.rk)
+            } catch {
+                failed.append(r.name)
+                Store.setKeysStale(true, rk: r.rk)
+                relayErrors[r.rk] = "Keys not sent: \(error)"
+            }
+        }
+        // Another change may have run while this one waited on the network. A relay could then
+        // hold the older set, so mark every target stale: the next refresh sends the newest set.
+        if keyLines() != lines {
+            for r in targets { Store.setKeysStale(true, rk: r.rk) }
+            lastStaleSync = .distantPast
+        }
+        reload()
+        return KeyRules.syncSummary(failed: failed, total: targets.count)
     }
 
     // MARK: Notifications
@@ -103,10 +249,10 @@ final class AppModel: ObservableObject {
     }
 
     func pair(_ link: PairingLink) async -> String? {
-        if !keysReady { createMissingKeys() }
-        var keys: [String: String] = [:]
-        for k in PhoneKey.signing { if let n = k.name, let line = Keys.sshLine(k) { keys[n] = line } }
-        guard keys.count == PhoneKey.signing.count, let transport = Keys.publicPoint(.transport) else {
+        reloadKeys()
+        if needsFirstKeys { await createMissingKeys() }
+        let keys = keyLines()
+        guard !keys.isEmpty, let transport = Keys.publicPoint(.transport) else {
             return "The keys are missing. Create them first."
         }
         let relay = link.relay
@@ -144,6 +290,12 @@ final class AppModel: ObservableObject {
     // MARK: Requests
 
     func refresh() async {
+        reloadKeys()
+        // A relay that missed a key change gets the current key set again.
+        if Store.relays.contains(where: { $0.keysStale == true }), Date().timeIntervalSince(lastStaleSync) >= 60 {
+            lastStaleSync = Date()
+            await syncKeys(onlyStale: true)
+        }
         var all: [Pending] = []
         for r in Store.relays {
             do {
