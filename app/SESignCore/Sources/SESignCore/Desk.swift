@@ -303,7 +303,8 @@ public struct DeskStore {
 
     // MARK: Mac Secure Enclave signing keys
 
-    func enclaveURL(_ name: String) -> URL { dir.appendingPathComponent("enclave-\(name).key") }
+    /// The file that holds a Mac key's Secure Enclave handle. Public for the desk's messages.
+    public func enclaveURL(_ name: String) -> URL { dir.appendingPathComponent("enclave-\(name).key") }
 
     /// Makes a Secure Enclave signing key on this Mac. With `userCheck`, every signature needs
     /// Touch ID (current enrolment only), or the login password on a Mac without Touch ID. Tests
