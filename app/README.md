@@ -126,6 +126,9 @@ The desk updates from its source. There are no release downloads.
   also copies `allowed_signers` of that commit (HEAD, not the working tree) to
   `~/.config/se-sign/desk/allowed_signers`. This copy is the pinned file. Then it restarts the
   desk, so the desk reads both files.
+- When a pinned file already exists, the install replaces it only when the pinned file verifies
+  the signature of HEAD. Else the pinned file stays, and the install shows a warning. To pin the
+  `allowed_signers` of a HEAD that you trust, run `./install.sh --mac --repin`.
 - A check runs `git fetch` in the clone. The desk installs the newest commit of the branch only
   when all of these checks pass:
   - The newest commit follows the installed commit (a fast-forward). When someone rewrote the
@@ -133,13 +136,20 @@ The desk updates from its source. There are no release downloads.
   - A key in the pinned `allowed_signers` signed the newest commit with SSH. The desk never uses
     the `allowed_signers` file in the clone for this check.
 - The desk builds the commit from a clean extract (`git archive`), not from your working tree.
-  Then it checks the bundle ID `se-sign.desk`, swaps the app, and restarts the LaunchAgent.
+  Then it checks the bundle ID `se-sign.desk` and the commit in the new Info.plist, swaps the
+  app, writes the new commit to `source.json`, and restarts the LaunchAgent. When it cannot
+  write `source.json`, it swaps the old app back.
 - After the swap, the pinned file becomes the `allowed_signers` of the new commit, but only when
   the new file also verifies that commit. Else the old pinned file stays.
 - The desk waits until no approval card is open before the swap. It keeps a finished build for
   the next try. When a step fails, the
   installed app stays as it was, and Settings shows the error. The desk keeps the replaced app
   at `.se-sign-desk-previous.app` until the new app reaches a relay.
+- Automatic rollback: when the new app starts 3 times and reaches no relay, the desk swaps the
+  previous app back, restores its commit in `source.json`, and restarts.
+- When the commit of the installed app and the commit in `source.json` differ, Settings shows
+  "Installed app and source.json disagree". The desk then checks updates against the commit of
+  the installed app.
 - Settings shows the installed commit. When the iPhone app files changed after the last phone
   build, Settings shows "iPhone app: rebuild with ./install.sh --phone".
 - The log `~/Library/Logs/se-sign-desk.log` has one `update:` line for each step.
