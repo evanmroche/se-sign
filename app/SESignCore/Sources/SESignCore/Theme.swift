@@ -96,48 +96,4 @@ public struct DetailsToggle: View {
         .accessibilityLabel(on ? "Hide details" : "Show details")
     }
 }
-
-extension Review.Row {
-    /// True for values drawn in a monospaced font: fingerprints and hashes.
-    public var isMono: Bool { style == .mono || label == "Host key" }
-
-    /// The value as drawn. A long monospaced value with no spaces (a fingerprint) breaks into
-    /// lines of 32 characters. Left to wrap on its own, the text system adds a hyphen that is
-    /// not in the fingerprint.
-    public var displayValue: String {
-        guard isMono, value.count > 32, !value.contains(" ") else { return value }
-        var lines: [Substring] = []
-        var rest = value[...]
-        while !rest.isEmpty {
-            lines.append(rest.prefix(32))
-            rest = rest.dropFirst(32)
-        }
-        return lines.joined(separator: "\n")
-    }
-}
-
-extension Review {
-    /// The rows to show. With details off: every warning, danger, and "VM says" row (the caller,
-    /// the repo), the Author or Tagger row, and the first two other rows. A row that warns or that
-    /// names who asks is never hidden.
-    public func visibleRows(showDetails: Bool) -> [Row] {
-        if showDetails { return rows }
-        var plain = 0
-        return rows.filter { r in
-            if r.style == .warning || r.style == .danger || r.style == .vmSays { return true }
-            if r.label == "Author" || r.label == "Tagger" { return true }
-            plain += 1
-            return plain <= 2
-        }
-    }
-
-    /// The message lines to show. With details off: the first two, and a line that counts the rest.
-    public func visibleBody(showDetails: Bool) -> [String] {
-        if showDetails || body.count <= 2 { return body }
-        return Array(body.prefix(2)) + ["+\(body.count - 2) more lines"]
-    }
-
-    /// True when the compact view hides at least one row or message line.
-    public var hasDetails: Bool { visibleRows(showDetails: false).count < rows.count || body.count > 2 }
-}
 #endif
