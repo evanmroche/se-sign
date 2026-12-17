@@ -97,6 +97,25 @@ public struct DetailsToggle: View {
     }
 }
 
+extension Review.Row {
+    /// True for values drawn in a monospaced font: fingerprints and hashes.
+    public var isMono: Bool { style == .mono || label == "Host key" }
+
+    /// The value as drawn. A long monospaced value with no spaces (a fingerprint) breaks into
+    /// lines of 32 characters. Left to wrap on its own, the text system adds a hyphen that is
+    /// not in the fingerprint.
+    public var displayValue: String {
+        guard isMono, value.count > 32, !value.contains(" ") else { return value }
+        var lines: [Substring] = []
+        var rest = value[...]
+        while !rest.isEmpty {
+            lines.append(rest.prefix(32))
+            rest = rest.dropFirst(32)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 extension Review {
     /// The rows to show. With details off: every warning, danger, and "VM says" row (the caller,
     /// the repo), the Author or Tagger row, and the first two other rows. A row that warns or that

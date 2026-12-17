@@ -356,8 +356,8 @@ struct RowView: View {
                         Text("VM says").font(.caption2.weight(.semibold)).foregroundStyle(Theme.warning)
                     }
                 }
-                Text(row.value)
-                    .font(row.style == .mono || row.label == "Host key" ? .system(.footnote, design: .monospaced) : .subheadline)
+                Text(row.displayValue)
+                    .font(row.isMono ? .system(.footnote, design: .monospaced) : .subheadline)
                     .fontWeight(.medium)
                     .foregroundStyle(valueColor)
                     .lineLimit(3)
