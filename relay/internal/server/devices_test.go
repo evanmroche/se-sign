@@ -434,6 +434,9 @@ func TestControlDevices(t *testing.T) {
 	if r := controlCall(t, ctl, "devices"); !r.OK || r.Devices == nil || len(*r.Devices) != 0 {
 		t.Fatalf("devices when unpaired: %+v", r)
 	}
+	if r := controlCall(t, ctl, "status"); !r.OK || r.Pending == nil || *r.Pending != 0 {
+		t.Fatalf("status when idle: %+v", r)
+	}
 	a := newSigner(t, "16 Pro", "login", "git")
 	b := newSigner(t, "desk", "yk-git", "yk-login")
 	b.token = ""
@@ -460,6 +463,9 @@ func TestControlDevices(t *testing.T) {
 	rA := h.waitPendingAs(a)
 	chB := asyncSign(h.client(), b.pub("yk-login"), []byte("b"))
 	rB := h.waitPendingAs(b)
+	if rep := controlCall(t, ctl, "status"); !rep.OK || rep.Pending == nil || *rep.Pending != 2 {
+		t.Fatalf("status with 2 pending: %+v", rep)
+	}
 	if rep := controlCall(t, ctl, "unpair nobody"); rep.OK {
 		t.Fatal("unpair of an unknown device succeeded")
 	}

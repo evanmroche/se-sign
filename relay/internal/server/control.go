@@ -17,12 +17,13 @@ import (
 )
 
 // The control socket protocol. The client sends one line: "pair", "unpair",
-// "unpair <device>", or "devices". The daemon answers with one JSON line and
-// closes:
+// "unpair <device>", "devices", or "status". The daemon answers with one JSON
+// line and closes:
 //
 //	pair:    {"ok":true,"link":"sesign://pair?..."}
 //	unpair:  {"ok":true}
 //	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...}]}
+//	status:  {"ok":true,"pending":0}
 //	error:   {"ok":false,"error":"<text>"}
 
 // ControlReply is the daemon's answer on the control socket.
@@ -30,7 +31,9 @@ type ControlReply struct {
 	OK      bool          `json:"ok"`
 	Link    string        `json:"link,omitempty"`
 	Devices *[]DeviceInfo `json:"devices,omitempty"`
-	Error   string        `json:"error,omitempty"`
+	// Pending is the number of requests that wait for a device. Only status sets it.
+	Pending *int   `json:"pending,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // DeviceInfo describes one paired device on the control socket.
@@ -99,9 +102,26 @@ func (s *Server) handleControl(c net.Conn) {
 	case cmd == "devices":
 		list := s.Devices()
 		reply(ControlReply{OK: true, Devices: &list})
+	case cmd == "status":
+		n := s.PendingCount()
+		reply(ControlReply{OK: true, Pending: &n})
 	default:
 		reply(ControlReply{Error: "unknown command"})
 	}
+}
+
+// PendingCount returns the number of requests that wait for a device. The updater
+// restarts the relay only when it is 0, because a restart fails pending requests.
+func (s *Server) PendingCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, r := range s.reqs {
+		if r.State == StatePending {
+			n++
+		}
+	}
+	return n
 }
 
 // NewPairLink makes a new one-time code, valid 10 minutes, that replaces any
