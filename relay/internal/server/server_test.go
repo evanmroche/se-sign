@@ -958,7 +958,7 @@ func TestAnyKeyName(t *testing.T) {
 // The pairing link carries local_url only when the config sets it.
 func TestPairLinkLocalURL(t *testing.T) {
 	for _, local := range []string{"", "http://127.0.0.1:7443"} {
-		h := newHarness(t, func(c *Config) { c.LocalURL = local })
+		h := newHarness(t, func(c *Config) { c.Listen = "127.0.0.1:7443"; c.LocalURL = local })
 		link, err := h.s.NewPairLink()
 		if err != nil {
 			t.Fatal(err)

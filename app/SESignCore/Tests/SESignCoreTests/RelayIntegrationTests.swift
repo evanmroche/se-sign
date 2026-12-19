@@ -84,13 +84,21 @@ final class RelayIntegrationTests: XCTestCase {
         relay.url = URL(string: dead)!
         relay.localURL = link.local
         let desk = SoftSigner()
-        let client = RelayClient(relay: relay, signer: desk, useLocal: true)
-        let res = try await client.pair(code: link.code, device: "mac-desk", apnsToken: "", apnsEnv: "development",
+        // Before the code goes to the local URL, the relay proves its key there.
+        var only = relay
+        only.url = try XCTUnwrap(link.local)
+        only.localURL = nil
+        let proven = await RelayClient(relay: only, signer: desk).provesKey()
+        XCTAssertTrue(proven)
+        let unproven = await RelayClient(relay: relay, signer: desk).provesKey()
+        XCTAssertFalse(unproven)
+        let res = try await RelayClient(relay: only, signer: desk).pair(code: link.code, device: "mac-desk", apnsToken: "", apnsEnv: "development",
                                         keys: ["git": try line(for: P256.Signing.PrivateKey(), "mac-git")],
                                         transportKey: desk.publicPoint!)
         XCTAssertEqual(res.rk, relay.rk)
-        XCTAssertEqual(RelayClient.lastRoute(relay.rk), .local)
+        let client = RelayClient(relay: relay, signer: desk, useLocal: true)
         let pending = try await client.pending()
+        XCTAssertEqual(RelayClient.lastRoute(relay.rk), .local)
         XCTAssertTrue(pending.isEmpty)
         // Without the fallback, the same relay cannot be reached.
         do {
@@ -98,6 +106,7 @@ final class RelayIntegrationTests: XCTestCase {
             XCTFail("reached the relay through a dead URL")
         } catch let e as RelayError {
             XCTAssertNil(e.status, e.description)
+            XCTAssertTrue(e.unreachable)
         }
     }
 

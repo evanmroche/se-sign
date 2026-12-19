@@ -858,8 +858,8 @@ public final class DeskSigner {
     private var skipFor: [String: TimeInterval] = [:]
     /// The first and longest wait before a relay that no route reached is polled again.
     /// Tests make them shorter.
-    public var unreachableFirst: TimeInterval = 10
-    public var unreachableMax: TimeInterval = 60
+    public var unreachableFirst: TimeInterval = 5
+    public var unreachableMax: TimeInterval = 15
 
     public func pollOnce() async -> [String] {
         var log: [String] = []
@@ -873,8 +873,8 @@ public final class DeskSigner {
             do { pending = try await client.pending() } catch {
                 reachable[relay.rk] = false
                 log.append("\(relay.name): \(error)")
-                // No answer at all (no HTTP status): wait before the next try.
-                if (error as? RelayError)?.status == nil {
+                // No route answered at all: wait before the next try.
+                if (error as? RelayError)?.unreachable == true {
                     let wait = min(skipFor[relay.rk].map { $0 * 2 } ?? unreachableFirst, unreachableMax)
                     skipFor[relay.rk] = wait
                     skipUntil[relay.rk] = Date().addingTimeInterval(wait)

@@ -339,7 +339,7 @@ final class DeskState: ObservableObject {
 
     nonisolated static func reachText(_ reachable: Bool?, viaLocal: Bool = false) -> String {
         switch reachable {
-        case true?: return viaLocal ? "Connected (local, Tailscale down)" : "Connected"
+        case true?: return viaLocal ? "Connected (local)" : "Connected"
         case false?: return "Cannot reach"
         case nil: return "Waiting"
         }

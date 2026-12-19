@@ -109,6 +109,8 @@ final class FallbackTests: XCTestCase {
             XCTFail("reached the relay without the main URL")
         } catch let e as RelayError {
             XCTAssertTrue(e.description.hasPrefix("Cannot reach mac:"), e.description)
+            XCTAssertTrue(e.unreachable)
+            XCTAssertNil(e.status)
         }
         XCTAssertEqual(Stub.hosts, [main])
         XCTAssertNotEqual(Stub.timeouts, [RelayClient.mainTimeoutWithFallback])
@@ -208,7 +210,8 @@ final class FallbackTests: XCTestCase {
         // The iPhone stores `relay`, which never carries the local URL.
         XCTAssertNil(l.relay.localURL)
         XCTAssertNil(try PairingLink(base).local)
-        XCTAssertThrowsError(try PairingLink(base + "&local=http%3A%2F%2Fevil.example%3A80"))
+        // An invalid local address is dropped, so the iPhone can still pair with the link.
+        XCTAssertNil(try PairingLink(base + "&local=http%3A%2F%2Fevil.example%3A80").local)
     }
 
     func testCheckLocalURL() {
@@ -216,7 +219,9 @@ final class FallbackTests: XCTestCase {
             XCTAssertNoThrow(try Relay.checkLocalURL(ok), ok)
         }
         for bad in ["https://127.0.0.1:7443", "http://localhost:7443", "http://10.0.0.5:7443", "http://127.0.0.1",
-                    "http://127.0.0.1:7443/x", "http://127.0.0.1:7443/?a=b", "http://u:p@127.0.0.1:7443", "127.0.0.1:7443"] {
+                    "http://127.0.0.1:7443/x", "http://127.0.0.1:7443/?a=b", "http://u:p@127.0.0.1:7443", "127.0.0.1:7443",
+                    "http://127.0.0.1:7443?", "HTTP://127.0.0.1:7443", "http://127.0.0.1:07443", "http://127.0.0.1:99999",
+                    "http://127.0.0.%31:7443"] {
             XCTAssertThrowsError(try Relay.checkLocalURL(bad), bad)
         }
     }
@@ -227,5 +232,18 @@ final class FallbackTests: XCTestCase {
         XCTAssertNil(rs.first?.localURL)
         let round = try JSONDecoder().decode([Relay].self, from: JSONEncoder().encode([relay!]))
         XCTAssertEqual(round.first?.localURL, relay.localURL)
+    }
+
+    func testProvesKey() async {
+        // A signed 401 proves the key: a device that is not paired yet sends no secret.
+        Stub.answers = [main: .init(status: 401, body: Data(#"{"error":"unknown device"}"#.utf8))]
+        let ok = await client(useLocal: false).provesKey()
+        XCTAssertTrue(ok)
+        Stub.answers = [main: .init(status: 401, body: Data(#"{"error":"unknown device"}"#.utf8), sign: false)]
+        let unsigned = await client(useLocal: false).provesKey()
+        XCTAssertFalse(unsigned)
+        Stub.answers = [:]
+        let down = await client(useLocal: false).provesKey()
+        XCTAssertFalse(down)
     }
 }
