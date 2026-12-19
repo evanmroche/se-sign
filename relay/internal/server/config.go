@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
+	"strings"
 )
 
 // Config is /etc/se-sign/config.json. It holds no secrets.
@@ -66,13 +68,18 @@ func (c *Config) Check() error {
 	if u, err := url.Parse(c.URL); err != nil || u.Scheme == "" || u.Host == "" {
 		return errors.New("url is not an absolute URL")
 	}
+	if c.Listen == "" {
+		return errors.New("listen is empty")
+	}
 	if c.LocalURL != "" {
 		if err := CheckLocalURL(c.LocalURL); err != nil {
 			return fmt.Errorf("local_url: %w", err)
 		}
-	}
-	if c.Listen == "" {
-		return errors.New("listen is empty")
+		if !localMatchesListen(c.LocalURL, c.Listen) {
+			// Another address could belong to another program, which would then get the
+			// desk's calls and its one-time pairing code.
+			return fmt.Errorf("local_url: must be the address in listen (%s)", c.Listen)
+		}
 	}
 	for _, a := range c.AllowFrom {
 		if net.ParseIP(a) == nil {
@@ -106,14 +113,35 @@ func CheckLocalURL(s string) error {
 	if err != nil {
 		return err
 	}
-	if u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+	if !strings.HasPrefix(s, "http://") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Opaque != "" || (u.Path != "" && u.Path != "/") {
 		return errors.New("must be http://127.0.0.1:<port> or http://[::1]:<port>")
 	}
 	if h := u.Hostname(); h != "127.0.0.1" && h != "::1" {
 		return errors.New("host must be 127.0.0.1 or [::1]")
 	}
-	if p := u.Port(); p == "" || p == "0" {
-		return errors.New("needs a port")
+	if p, err := strconv.Atoi(u.Port()); err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != u.Port() {
+		return errors.New("needs a port from 1 to 65535")
 	}
 	return nil
+}
+
+// localMatchesListen reports whether the relay listens on local's address: the
+// same port, and the same host or a wildcard host.
+func localMatchesListen(local, listen string) bool {
+	u, err := url.Parse(local)
+	if err != nil {
+		return false
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || port != u.Port() {
+		return false
+	}
+	switch host {
+	case "", "0.0.0.0":
+		return u.Hostname() == "127.0.0.1"
+	case "::":
+		return true
+	}
+	return net.ParseIP(host).Equal(net.ParseIP(u.Hostname()))
 }

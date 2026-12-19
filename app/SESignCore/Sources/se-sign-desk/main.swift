@@ -153,10 +153,23 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
     do {
         t = try store.transport()
         var relay = l.relay
-        relay.localURL = l.local
-        let res = try await RelayClient(relay: relay, signer: t, useLocal: true)
-            .pair(code: l.code, device: device, apnsToken: "", apnsEnv: "development", keys: keys,
-                  transportKey: t.publicPoint!)
+        // A link without local= keeps the address that `se-sign-desk local` set before.
+        relay.localURL = l.local ?? store.relays.first { $0.rk == l.relay.rk }?.localURL
+        // The one-time code goes over the main URL. The local URL gets it only after the relay
+        // proved there, with its signature, that it owns that port: the code is sent once, and
+        // a retry after a lost answer would fail anyway.
+        let res: RelayClient.PairResult
+        do {
+            res = try await RelayClient(relay: relay, signer: t)
+                .pair(code: l.code, device: device, apnsToken: "", apnsEnv: "development", keys: keys,
+                      transportKey: t.publicPoint!)
+        } catch let e as RelayError where e.unreachable && relay.localURL != nil {
+            guard await RelayClient(relay: localOnly(relay), signer: t).provesKey() else { throw e }
+            print("\(relay.url.host ?? "the main URL") cannot be reached: pairing through \(relay.localURL!.absoluteString)")
+            res = try await RelayClient(relay: localOnly(relay), signer: t)
+                .pair(code: l.code, device: device, apnsToken: "", apnsEnv: "development", keys: keys,
+                      transportKey: t.publicPoint!)
+        }
         rk = res.rk
         guard rk == l.relay.rk else { fail("the relay answered with another identity") }
         // The local URL stays only when the relay answers through it with its signature.
@@ -188,16 +201,21 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
 /// Calls the relay through its local URL only. Returns nil when the relay answered with its
 /// signature, or the reason it did not.
 func probeLocal(_ relay: Relay, _ t: TransportSigner) async -> String? {
-    guard let local = relay.localURL else { return "no local URL" }
-    var only = relay
-    only.url = local
-    only.localURL = nil
+    guard relay.localURL != nil else { return "no local URL" }
     do {
-        _ = try await RelayClient(relay: only, signer: t).pending()
+        _ = try await RelayClient(relay: localOnly(relay), signer: t).pending()
         return nil
     } catch {
         return "\(error)"
     }
+}
+
+/// The relay with its local URL as its only URL.
+func localOnly(_ relay: Relay) -> Relay {
+    var only = relay
+    if let l = relay.localURL { only.url = l }
+    only.localURL = nil
+    return only
 }
 
 /// `se-sign-desk local <relay> <url|off>`: sets or clears the loopback fallback of a relay
@@ -215,15 +233,20 @@ func localCommand(_ a: [String]) async {
         do { t = try store.transport() } catch { die("\(error)") }
         if let why = await probeLocal(changed, t) { die("\(a[1]) did not answer as \(relay.name): \(why)") }
     }
+    var found = false
     do {
         try store.updateRelays { rs in
             rs.map { r in
                 var r = r
-                if r.rk == relay.rk { r.localURL = changed.localURL }
+                if r.rk == relay.rk {
+                    r.localURL = changed.localURL
+                    found = true
+                }
                 return r
             }
         }
     } catch { die("\(error)") }
+    guard found else { die("\(relay.name) is no longer paired") }
     print(changed.localURL.map { "\(relay.name): falls back to \($0.absoluteString) when \(relay.url.host ?? "the main URL") cannot be reached" }
           ?? "\(relay.name): no local fallback")
 }

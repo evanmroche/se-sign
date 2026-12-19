@@ -9,6 +9,10 @@ public struct RelayError: Error, CustomStringConvertible {
     /// True when the call failed over to the local URL after the main URL failed. The main
     /// URL may have taken the call before it failed.
     public var failedOver = false
+    /// True when no route answered at all: a network error, not an answer from the relay.
+    public var unreachable = false
+    /// True when an answer came back without a valid signature of the pinned relay key.
+    public var unsigned = false
     public init(_ d: String, status: Int? = nil, current: SignRequest? = nil) {
         description = d
         self.status = status
@@ -46,7 +50,7 @@ public struct RelayClient {
     public enum Route: String, Sendable { case main, local }
 
     /// How long the main URL may take before the local URL is tried.
-    static let mainTimeoutWithFallback: TimeInterval = 4
+    static let mainTimeoutWithFallback: TimeInterval = 8
     /// After the main URL fails, it is skipped for this long, doubled each time, up to the max.
     static let skipFirst: TimeInterval = 30
     static let skipMax: TimeInterval = 300
@@ -144,6 +148,19 @@ public struct RelayClient {
         }
     }
 
+    /// True when the relay answers at its URL with a response that the pinned key signed, an
+    /// error included. It sends no secret: a device that is not paired yet gets a signed 401.
+    public func provesKey() async -> Bool {
+        do {
+            _ = try await pending()
+            return true
+        } catch let e as RelayError {
+            return !e.unreachable && !e.unsigned && e.status != nil
+        } catch {
+            return false
+        }
+    }
+
     /// Request IDs are b64url. Anything else could change the path, so it is refused.
     static func pathSafe(_ id: String) -> String {
         id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" } ? id : "invalid"
@@ -180,7 +197,9 @@ public struct RelayClient {
                 throw e
             }
         }
-        throw lastError ?? RelayError("Cannot reach \(relay.name)")
+        var e = lastError ?? RelayError("Cannot reach \(relay.name)")
+        e.unreachable = true
+        throw e
     }
 
     /// A network error: no answer came back, so another route may work.
@@ -223,8 +242,10 @@ public struct RelayClient {
                                     signature: http.value(forHTTPHeaderField: "SE-Sign-Signature") ?? "")
         // A response that the pinned relay key did not sign is dropped, errors included.
         guard signed.verify(with: relay) else {
-            throw RelayError("\(relay.name) answered without a valid relay signature (HTTP \(http.statusCode))",
-                             status: http.statusCode)
+            var e = RelayError("\(relay.name) answered without a valid relay signature (HTTP \(http.statusCode))",
+                               status: http.statusCode)
+            e.unsigned = true
+            throw e
         }
         guard (200..<300).contains(http.statusCode) else {
             struct E: Codable { var error: String? }

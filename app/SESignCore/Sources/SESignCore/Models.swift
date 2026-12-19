@@ -73,11 +73,13 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     /// signs every response, so this path is as authenticated as `url`; the rules keep it on
     /// this Mac and keep the signed path the same.
     public static func checkLocalURL(_ s: String) throws -> URL {
-        guard let c = URLComponents(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let c = URLComponents(string: s),
               c.scheme == "http", c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
               c.path.isEmpty || c.path == "/",
-              let host = c.host, host == "127.0.0.1" || host == "::1" || host == "[::1]",
-              let port = c.port, port > 0,
+              let host = c.percentEncodedHost, host == "127.0.0.1" || host == "[::1]" || host == "::1",
+              let port = c.port, (1...65535).contains(port),
+              let pr = c.rangeOfPort, s[pr] == String(port),
               let u = c.url else {
             throw WireError("local URL must be http://127.0.0.1:<port> or http://[::1]:<port>")
         }
@@ -108,7 +110,8 @@ public struct PairingLink: Equatable {
     public var local: URL?
 
     public init(_ s: String) throws {
-        guard let c = URLComponents(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let c = URLComponents(string: s),
               c.scheme == "sesign", c.host == "pair" else { throw WireError("not an SE Sign pairing link") }
         var q: [String: String] = [:]
         for item in c.queryItems ?? [] { q[item.name] = item.value }
@@ -132,7 +135,9 @@ public struct PairingLink: Equatable {
         self.url = u
         self.key = k
         self.code = code
-        if let l = q["local"] { local = try Relay.checkLocalURL(l) }
+        // An invalid local address is dropped, not refused: the iPhone reads the same link
+        // and never uses it, so it must not stop the pairing.
+        local = q["local"].flatMap { try? Relay.checkLocalURL($0) }
     }
 
     public var relay: Relay { Relay(name: name, url: url, key: key.base64URL) }
