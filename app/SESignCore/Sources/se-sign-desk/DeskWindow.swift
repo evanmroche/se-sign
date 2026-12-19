@@ -138,7 +138,7 @@ struct DeskWindowView: View {
                         StatusDot(DeskState.color(reachable: r.reachable))
                         Text(r.name).fontWeight(.medium)
                         Spacer(minLength: 0)
-                        Text(DeskState.reachText(r.reachable)).font(.callout).foregroundStyle(.secondary)
+                        Text(r.reachText).font(.callout).foregroundStyle(.secondary)
                     }
                     if showDetails {
                         MonoLine(text: r.url)

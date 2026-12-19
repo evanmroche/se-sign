@@ -56,6 +56,51 @@ final class RelayIntegrationTests: XCTestCase {
         try SSHPublicKey(blob: SSHSignature.p256PublicKeyBlob(x963: key.publicKey.x963Representation)).line(comment: comment)
     }
 
+    /// The desk's offline fallback against the real relay: the main URL cannot be reached, so
+    /// pairing and polling go through the `local=` address from the pairing link.
+    func testLocalFallbackEndToEnd() async throws {
+        RelayClient.resetRoutes()
+        let port = Int.random(in: 20000..<40000)
+        let local = "http://127.0.0.1:\(port)"
+        // Port 9 on loopback: nothing listens there, like a ts.net name that does not answer.
+        let dead = "http://127.0.0.1:9"
+        let config = """
+        {"name":"mac-test","url":"https://mac.example.ts.net:8443","local_url":"\(local)","listen":"127.0.0.1:\(port)",
+         "allow_from":["127.0.0.1","::1"],"ntfy_url":"","timeout_seconds":30,"rate":{"max":20,"window_seconds":600}}
+        """
+        let cfg = dir.appendingPathComponent("config.json")
+        try config.write(to: cfg, atomically: true, encoding: .utf8)
+        let run = dir.appendingPathComponent("run").path
+        daemon = try self.run(relayBin, ["serve", "-config", cfg.path, "-state", dir.appendingPathComponent("state").path,
+                                         "-run", run], wait: false).0
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let (_, out) = try self.run(relayBin, ["pair", "-run", run])
+        let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let link = try PairingLink(try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix("sesign://") }.map(String.init)))
+        XCTAssertEqual(link.local?.absoluteString, local)
+        var relay = link.relay
+        relay.url = URL(string: dead)!
+        relay.localURL = link.local
+        let desk = SoftSigner()
+        let client = RelayClient(relay: relay, signer: desk, useLocal: true)
+        let res = try await client.pair(code: link.code, device: "mac-desk", apnsToken: "", apnsEnv: "development",
+                                        keys: ["git": try line(for: P256.Signing.PrivateKey(), "mac-git")],
+                                        transportKey: desk.publicPoint!)
+        XCTAssertEqual(res.rk, relay.rk)
+        XCTAssertEqual(RelayClient.lastRoute(relay.rk), .local)
+        let pending = try await client.pending()
+        XCTAssertTrue(pending.isEmpty)
+        // Without the fallback, the same relay cannot be reached.
+        do {
+            _ = try await RelayClient(relay: relay, signer: desk).pending()
+            XCTFail("reached the relay through a dead URL")
+        } catch let e as RelayError {
+            XCTAssertNil(e.status, e.description)
+        }
+    }
+
     func testGitSignatureEndToEnd() async throws {
         let port = Int.random(in: 20000..<40000)
         let base = "http://127.0.0.1:\(port)"

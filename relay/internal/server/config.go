@@ -12,8 +12,11 @@ import (
 
 // Config is /etc/se-sign/config.json. It holds no secrets.
 type Config struct {
-	Name           string      `json:"name"`
-	URL            string      `json:"url"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	// LocalURL is the relay's own loopback address, for a desk app on the same
+	// Mac (design: "Offline fallback"). The pairing link carries it. Optional.
+	LocalURL       string      `json:"local_url"`
 	Listen         string      `json:"listen"`
 	AllowFrom      []string    `json:"allow_from"`
 	APNs           *APNsConfig `json:"apns"`
@@ -63,6 +66,11 @@ func (c *Config) Check() error {
 	if u, err := url.Parse(c.URL); err != nil || u.Scheme == "" || u.Host == "" {
 		return errors.New("url is not an absolute URL")
 	}
+	if c.LocalURL != "" {
+		if err := CheckLocalURL(c.LocalURL); err != nil {
+			return fmt.Errorf("local_url: %w", err)
+		}
+	}
 	if c.Listen == "" {
 		return errors.New("listen is empty")
 	}
@@ -86,6 +94,26 @@ func (c *Config) Check() error {
 	if c.APNs != nil && (c.APNs.KeyID == "" || c.APNs.TeamID == "" || c.APNs.Topic == "") {
 		// The topic is the app's bundle ID. There is no safe default.
 		return errors.New("apns: key_id, team_id, and topic must all be set")
+	}
+	return nil
+}
+
+// CheckLocalURL accepts only plain HTTP to a literal loopback address with a
+// port and no path, such as http://127.0.0.1:7443. The desk app checks the
+// same rules before it uses the address.
+func CheckLocalURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return errors.New("must be http://127.0.0.1:<port> or http://[::1]:<port>")
+	}
+	if h := u.Hostname(); h != "127.0.0.1" && h != "::1" {
+		return errors.New("host must be 127.0.0.1 or [::1]")
+	}
+	if p := u.Port(); p == "" || p == "0" {
+		return errors.New("needs a port")
 	}
 	return nil
 }

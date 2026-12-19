@@ -6,6 +6,9 @@ public struct RelayError: Error, CustomStringConvertible {
     public var status: Int?
     /// For a 409: the request in its current state.
     public var current: SignRequest?
+    /// True when the call failed over to the local URL after the main URL failed. The main
+    /// URL may have taken the call before it failed.
+    public var failedOver = false
     public init(_ d: String, status: Int? = nil, current: SignRequest? = nil) {
         description = d
         self.status = status
@@ -29,14 +32,30 @@ public struct SignedResponse: Codable, Equatable {
 
 /// Talks to one relay (design: "API"). Every response must carry a valid relay signature,
 /// and every call except pairing carries the phone's transport signature.
+///
+/// With `useLocal` and a `Relay.localURL`, a call that cannot reach `relay.url` is sent again
+/// to the local URL (design: "Offline fallback"). Only a network error fails over: any signed
+/// answer, an error included, is the relay's real answer. Only the desk app sets `useLocal`.
 public struct RelayClient {
     public let relay: Relay
     let signer: TransportSigner
     let session: URLSession
+    let useLocal: Bool
 
-    public init(relay: Relay, signer: TransportSigner = EnclaveTransportSigner(), session: URLSession? = nil) {
+    /// Which address answered.
+    public enum Route: String, Sendable { case main, local }
+
+    /// How long the main URL may take before the local URL is tried.
+    static let mainTimeoutWithFallback: TimeInterval = 4
+    /// After the main URL fails, it is skipped for this long, doubled each time, up to the max.
+    static let skipFirst: TimeInterval = 30
+    static let skipMax: TimeInterval = 300
+
+    public init(relay: Relay, signer: TransportSigner = EnclaveTransportSigner(), session: URLSession? = nil,
+                useLocal: Bool = false) {
         self.relay = relay
         self.signer = signer
+        self.useLocal = useLocal
         if let session {
             self.session = session
         } else {
@@ -115,7 +134,14 @@ public struct RelayClient {
     public func answer(_ id: String, approve: Bool, signature: Data? = nil) async throws -> SignRequest {
         struct Answer: Codable { var approve: Bool; var signature: String? }
         let body = try JSONEncoder().encode(Answer(approve: approve, signature: signature?.base64EncodedString()))
-        return try await call("POST", "/v1/requests/\(Self.pathSafe(id))/answer", body: body).request()
+        do {
+            return try await call("POST", "/v1/requests/\(Self.pathSafe(id))/answer", body: body).request()
+        } catch let e as RelayError where e.status == 409 && e.failedOver {
+            // The main URL may have taken this answer before it failed. Then the retry on the
+            // local URL finds the request answered already, the way this answer left it.
+            if let c = e.current, c.state == (approve ? "approved" : "denied") { return c }
+            throw e
+        }
     }
 
     /// Request IDs are b64url. Anything else could change the path, so it is refused.
@@ -123,8 +149,46 @@ public struct RelayClient {
         id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" } ? id : "invalid"
     }
 
+    /// The addresses to try, in order. The main URL comes first unless it failed recently.
+    func routes(now: Date = Date()) -> [(URL, Route)] {
+        guard useLocal, let local = relay.localURL else { return [(relay.url, .main)] }
+        return RouteMemory.shared.skipMain(relay.rk, now: now)
+            ? [(local, .local), (relay.url, .main)]
+            : [(relay.url, .main), (local, .local)]
+    }
+
+    /// The route of the last call that got a signed answer from this relay, or nil.
+    public static func lastRoute(_ rk: String) -> Route? { RouteMemory.shared.last(rk) }
+
+    /// For tests: forgets every route failure.
+    static func resetRoutes() { RouteMemory.shared.reset() }
+
     private func call(_ method: String, _ path: String, body: Data = Data(), auth: Bool = true) async throws -> SignedResponse {
-        guard var comps = URLComponents(url: relay.url, resolvingAgainstBaseURL: false) else {
+        let order = routes()
+        var lastError: RelayError?
+        for (i, (base, route)) in order.enumerated() {
+            do {
+                let r = try await send(method, path, base: base, body: body, auth: auth,
+                                       timeout: route == .main && order.count > 1 ? Self.mainTimeoutWithFallback : nil)
+                RouteMemory.shared.answered(relay.rk, route: route)
+                return r
+            } catch let e as Unreachable {
+                if route == .main && order.count > 1 { RouteMemory.shared.mainFailed(relay.rk) }
+                lastError = RelayError("Cannot reach \(relay.name)\(order.count > 1 ? " (\(route == .main ? relay.url.host ?? "main" : "local"))" : ""): \(e.error.localizedDescription)")
+            } catch var e as RelayError {
+                e.failedOver = i > 0
+                throw e
+            }
+        }
+        throw lastError ?? RelayError("Cannot reach \(relay.name)")
+    }
+
+    /// A network error: no answer came back, so another route may work.
+    struct Unreachable: Error { let error: Error }
+
+    private func send(_ method: String, _ path: String, base: URL, body: Data, auth: Bool,
+                      timeout: TimeInterval?) async throws -> SignedResponse {
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             throw RelayError("bad relay URL")
         }
         let fullPath = (comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path) + path
@@ -132,11 +196,13 @@ public struct RelayClient {
         guard let url = comps.url else { throw RelayError("bad relay URL") }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if let timeout { req.timeoutInterval = timeout }
         if !body.isEmpty || method == "POST" {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if auth {
+            // A fresh time and nonce for each route: the relay refuses a nonce it has seen.
             let time = Int(Date().timeIntervalSince1970)
             var nb = Data(count: 16)
             _ = nb.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
@@ -150,7 +216,7 @@ public struct RelayClient {
         do {
             (data, resp) = try await session.data(for: req)
         } catch {
-            throw RelayError("Cannot reach \(relay.name): \(error.localizedDescription)")
+            throw Unreachable(error: error)
         }
         guard let http = resp as? HTTPURLResponse else { throw RelayError("no HTTP response") }
         let signed = SignedResponse(path: fullPath, body: data,
@@ -167,5 +233,48 @@ public struct RelayClient {
                              current: http.statusCode == 409 ? try? signed.request() : nil)
         }
         return signed
+    }
+}
+
+/// Per relay: when the main URL failed, and which route answered last. Shared by every
+/// RelayClient in the process, because the desk makes a new client for each poll.
+final class RouteMemory: @unchecked Sendable {
+    static let shared = RouteMemory()
+    private let lock = NSLock()
+    private var skipUntil: [String: Date] = [:]
+    private var skipFor: [String: TimeInterval] = [:]
+    private var lastRoute: [String: RelayClient.Route] = [:]
+
+    func skipMain(_ rk: String, now: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (skipUntil[rk] ?? .distantPast) > now
+    }
+
+    func mainFailed(_ rk: String, now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        let wait = min((skipFor[rk].map { $0 * 2 }) ?? RelayClient.skipFirst, RelayClient.skipMax)
+        skipFor[rk] = wait
+        skipUntil[rk] = now.addingTimeInterval(wait)
+    }
+
+    func answered(_ rk: String, route: RelayClient.Route) {
+        lock.lock(); defer { lock.unlock() }
+        lastRoute[rk] = route
+        if route == .main {
+            skipFor[rk] = nil
+            skipUntil[rk] = nil
+        }
+    }
+
+    func last(_ rk: String) -> RelayClient.Route? {
+        lock.lock(); defer { lock.unlock() }
+        return lastRoute[rk]
+    }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        skipUntil = [:]
+        skipFor = [:]
+        lastRoute = [:]
     }
 }

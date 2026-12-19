@@ -152,12 +152,19 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
     let merged: [DeskStore.DeskKey]
     do {
         t = try store.transport()
-        let res = try await RelayClient(relay: l.relay, signer: t).pair(code: l.code, device: device, apnsToken: "",
-                                                                         apnsEnv: "development", keys: keys,
-                                                                         transportKey: t.publicPoint!)
+        var relay = l.relay
+        relay.localURL = l.local
+        let res = try await RelayClient(relay: relay, signer: t, useLocal: true)
+            .pair(code: l.code, device: device, apnsToken: "", apnsEnv: "development", keys: keys,
+                  transportKey: t.publicPoint!)
         rk = res.rk
         guard rk == l.relay.rk else { fail("the relay answered with another identity") }
-        try store.updateRelays { $0.filter { $0.rk != l.relay.rk } + [l.relay] }
+        // The local URL stays only when the relay answers through it with its signature.
+        if relay.localURL != nil, let why = await probeLocal(relay, t) {
+            print("local URL \(relay.localURL!.absoluteString) not kept: \(why)")
+            relay.localURL = nil
+        }
+        try store.updateRelays { $0.filter { $0.rk != l.relay.rk } + [relay] }
         // Under the lock, keys.json as it is now: a key that the window added meanwhile stays,
         // and a key that the window deleted meanwhile stays deleted. Only this run's keys are
         // added; each replaces a key with the same name or blob.
@@ -176,6 +183,49 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
     if store.relays.count > 1 || sent != keys {
         print(await DeskKeyManager(store: store, agentSocket: sock, transport: { t }).sync().summary)
     }
+}
+
+/// Calls the relay through its local URL only. Returns nil when the relay answered with its
+/// signature, or the reason it did not.
+func probeLocal(_ relay: Relay, _ t: TransportSigner) async -> String? {
+    guard let local = relay.localURL else { return "no local URL" }
+    var only = relay
+    only.url = local
+    only.localURL = nil
+    do {
+        _ = try await RelayClient(relay: only, signer: t).pending()
+        return nil
+    } catch {
+        return "\(error)"
+    }
+}
+
+/// `se-sign-desk local <relay> <url|off>`: sets or clears the loopback fallback of a relay
+/// that runs on this Mac (design: "Offline fallback").
+func localCommand(_ a: [String]) async {
+    let usage = "usage: se-sign-desk local <relay name> <http://127.0.0.1:port | off>"
+    guard a.count == 2 else { die(usage) }
+    guard let relay = store.relays.first(where: { $0.name == a[0] }) else { die("no paired relay named \(a[0])") }
+    var changed = relay
+    if a[1] == "off" {
+        changed.localURL = nil
+    } else {
+        do { changed.localURL = try Relay.checkLocalURL(a[1]) } catch { die("\(error)") }
+        let t: TransportSigner
+        do { t = try store.transport() } catch { die("\(error)") }
+        if let why = await probeLocal(changed, t) { die("\(a[1]) did not answer as \(relay.name): \(why)") }
+    }
+    do {
+        try store.updateRelays { rs in
+            rs.map { r in
+                var r = r
+                if r.rk == relay.rk { r.localURL = changed.localURL }
+                return r
+            }
+        }
+    } catch { die("\(error)") }
+    print(changed.localURL.map { "\(relay.name): falls back to \($0.absoluteString) when \(relay.url.host ?? "the main URL") cannot be reached" }
+          ?? "\(relay.name): no local fallback")
 }
 
 /// The YubiKey PIN for `key create` and `key delete --from-yubikey`: from the terminal without
@@ -469,7 +519,7 @@ case "preview":
     }
 case "list":
     for r in store.relays {
-        print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)\(r.keysStale == true ? "  (key changes not sent yet)" : "")")
+        print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)\(r.localURL.map { "  local \($0.absoluteString)" } ?? "")\(r.keysStale == true ? "  (key changes not sent yet)" : "")")
     }
     for k in store.keys {
         print("key   \(k.name)  \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?")  \(k.isEnclave ? "Mac Secure Enclave (Touch ID)" : "YubiKey via ssh-agent")")
@@ -480,6 +530,8 @@ case "forget":
     print("forgot \(args[1]). On that VM, run: sudo se-sign unpair mac-desk")
 case "key":
     await keyCommand(Array(args.dropFirst()))
+case "local":
+    await localCommand(Array(args.dropFirst()))
 case "trust":
     guard args.count == 3, args[1].hasPrefix("SHA256:") else { die("usage: se-sign-desk trust SHA256:<fp> <name>") }
     do {
@@ -491,7 +543,7 @@ case "trust":
     } catch { die("\(error)") }
     print("trusted \(args[1]) as \(args[2])")
 default:
-    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | show | list | forget <relay> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
+    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | show | list | forget <relay> | local <relay> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
     exit(args.isEmpty ? 0 : 1)
 }
 #endif

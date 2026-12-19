@@ -124,7 +124,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         for r in state.relays {
             let i = copyItem(r.name, copies: r.url)
             i.image = Self.dot(NSColor(DeskState.color(reachable: r.reachable)))
-            i.toolTip = "\(DeskState.reachText(r.reachable)). Click to copy the URL."
+            i.toolTip = "\(r.reachText). Click to copy the URL."
             items.append(i)
             items.append(detail(r.url, copies: r.url))
         }

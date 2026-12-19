@@ -1,6 +1,7 @@
 {
   "name": "mac",
   "url": "https://my-mac.example-tailnet.ts.net:8443",
+  "local_url": "http://127.0.0.1:7443",
   "listen": "127.0.0.1:7443",
   "allow_from": ["127.0.0.1", "::1"],
   "apns": {"key_file": "/Users/you/.config/se-sign/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.sesign"},

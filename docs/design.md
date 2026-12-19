@@ -677,3 +677,44 @@ The name of a key tells its kind. The checks find the kind from the name.
   from the YubiKey only when the setting **Allow deleting keys from the YubiKey** is on. The
   setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
   asks for the PIN.
+
+## Offline fallback (`2026-12-19`)
+
+A desk that pairs with a relay on the same Mac must still sign when the Mac has no internet.
+The ts.net URL can fail then: Tailscale loses its peer list when it restarts offline. Some
+macOS builds of Tailscale also drop calls from the Mac to its own `tailscale serve` port.
+
+### The relay
+
+- `local_url` in the config is the relay's loopback address, such as `http://127.0.0.1:7443`.
+  It is optional. The macOS install script writes it. A relay on a Linux VM does not set it.
+- The relay accepts only `http://127.0.0.1:<port>` or `http://[::1]:<port>`, with no path.
+- `se-sign pair` adds `&local=<local_url>` to the pairing link.
+
+### The desk
+
+- The desk keeps the address as `localURL` in `relays.json`. It keeps it only when a call
+  through it gets an answer that the relay key signed.
+- `se-sign-desk local <relay> <url|off>` sets or clears the address for an existing pairing.
+- Each call goes to the ts.net URL first, with a 4 second timeout. On a network error the desk
+  sends the same call again to the local URL, with a new time and nonce.
+- Only a network error starts the fallback. A signed answer, an error included, is the
+  relay's real answer. An answer without a valid signature stays an error.
+- After the ts.net URL fails, the desk tries the local URL first for 30 seconds. Each new
+  failure doubles that time, up to 5 minutes. A ts.net answer resets it.
+- An answer can reach the relay through ts.net and lose its reply. The retry then gets a 409.
+  When the request is in the state that the answer asked for, the desk counts it as done.
+- A relay that no route reaches is skipped for 10 seconds, doubled up to 60 seconds. So a
+  remote relay that is down does not hold up the poll of the local one.
+- The window and the menu show "Connected (local, Tailscale down)" while the local URL answers.
+
+### Security
+
+- The relay signs every response, and the desk signs every request. Neither signature covers
+  the host name. So the local URL is as authenticated as the ts.net URL.
+- Tailscale Serve already forwards to the same port over plain HTTP. Any process on the Mac
+  can reach that port today.
+- Another program that takes the port when the relay is down cannot forge an answer. It can
+  only deny service.
+- The iPhone never stores the local URL. `PairingLink.relay` leaves it out, and only the desk
+  turns on the fallback.

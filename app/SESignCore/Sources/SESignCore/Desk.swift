@@ -690,7 +690,7 @@ public final class DeskKeyManager: @unchecked Sendable {
             let t = try transport()
             for r in relays {
                 do {
-                    try await RelayClient(relay: r, signer: t, session: session).updateKeys(lines)
+                    try await RelayClient(relay: r, signer: t, session: session, useLocal: true).updateKeys(lines)
                     report.synced.append(r.name)
                     results[r.rk] = true
                 } catch {
@@ -852,18 +852,37 @@ public final class DeskSigner {
     }
 
     /// Returns one log line per request it handled.
+    /// Per relay rk: a relay that no route reached is skipped until then, so it cannot hold
+    /// up the poll of the others on every round (each try may wait for a timeout).
+    private var skipUntil: [String: Date] = [:]
+    private var skipFor: [String: TimeInterval] = [:]
+    /// The first and longest wait before a relay that no route reached is polled again.
+    /// Tests make them shorter.
+    public var unreachableFirst: TimeInterval = 10
+    public var unreachableMax: TimeInterval = 60
+
     public func pollOnce() async -> [String] {
         var log: [String] = []
         await retryStaleKeys(log: &log)
+        let now = Date()
         for relay in store.relays {
-            let client = RelayClient(relay: relay, signer: transport, session: session)
+            if let until = skipUntil[relay.rk], until > now { continue }
+            let client = RelayClient(relay: relay, signer: transport, session: session, useLocal: true)
             await reportPresence(client, relay: relay, log: &log)
             let pending: [SignRequest]
             do { pending = try await client.pending() } catch {
                 reachable[relay.rk] = false
                 log.append("\(relay.name): \(error)")
+                // No answer at all (no HTTP status): wait before the next try.
+                if (error as? RelayError)?.status == nil {
+                    let wait = min(skipFor[relay.rk].map { $0 * 2 } ?? unreachableFirst, unreachableMax)
+                    skipFor[relay.rk] = wait
+                    skipUntil[relay.rk] = Date().addingTimeInterval(wait)
+                }
                 continue
             }
+            skipFor[relay.rk] = nil
+            skipUntil[relay.rk] = nil
             reachable[relay.rk] = true
             for r in pending where !handled.contains(relay.rk + r.id) {
                 handled.insert(relay.rk + r.id)

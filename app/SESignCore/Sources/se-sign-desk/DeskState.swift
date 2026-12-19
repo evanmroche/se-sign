@@ -26,6 +26,9 @@ final class DeskState: ObservableObject {
         let rk: String
         /// nil: not polled yet.
         let reachable: Bool?
+        /// True when the last answer came through the relay's local URL (offline fallback).
+        var viaLocal = false
+        var reachText: String { DeskState.reachText(reachable, viaLocal: viaLocal) }
     }
 
     struct KeyInfo: Identifiable, Equatable {
@@ -276,7 +279,8 @@ final class DeskState: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         set(\.device, name.isEmpty ? "mac-desk" : name)
         set(\.relays, store.relays.map {
-            RelayInfo(name: $0.name, url: $0.url.absoluteString, rk: $0.rk, reachable: reachable[$0.rk])
+            RelayInfo(name: $0.name, url: $0.url.absoluteString, rk: $0.rk, reachable: reachable[$0.rk],
+                      viaLocal: $0.localURL != nil && RelayClient.lastRoute($0.rk) == .local)
         })
         set(\.keys, store.keys.map {
             KeyInfo(name: $0.name, fingerprint: (try? SSHPublicKey(line: $0.line))?.fingerprint ?? "?", isEnclave: $0.isEnclave)
@@ -333,9 +337,9 @@ final class DeskState: ObservableObject {
         }
     }
 
-    static func reachText(_ reachable: Bool?) -> String {
+    nonisolated static func reachText(_ reachable: Bool?, viaLocal: Bool = false) -> String {
         switch reachable {
-        case true?: return "Connected"
+        case true?: return viaLocal ? "Connected (local, Tailscale down)" : "Connected"
         case false?: return "Cannot reach"
         case nil: return "Waiting"
         }

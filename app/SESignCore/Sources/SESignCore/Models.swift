@@ -62,8 +62,27 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     /// True when this device's keys changed and the relay has not taken the new set yet
     /// (`RelayClient.updateKeys`). The device tries again later. Nil in files from before.
     public var keysStale: Bool?
+    /// The relay's loopback address, such as http://127.0.0.1:7443, for a relay on this Mac.
+    /// Only the desk app sets and uses it, as the fallback when `url` cannot be reached
+    /// (design: "Offline fallback"). Nil in files from before, and always nil on the iPhone.
+    public var localURL: URL?
 
     public var id: String { rk }
+
+    /// Accepts only plain HTTP to a literal loopback address with a port and no path. The relay
+    /// signs every response, so this path is as authenticated as `url`; the rules keep it on
+    /// this Mac and keep the signed path the same.
+    public static func checkLocalURL(_ s: String) throws -> URL {
+        guard let c = URLComponents(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme == "http", c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
+              c.path.isEmpty || c.path == "/",
+              let host = c.host, host == "127.0.0.1" || host == "::1" || host == "[::1]",
+              let port = c.port, port > 0,
+              let u = c.url else {
+            throw WireError("local URL must be http://127.0.0.1:<port> or http://[::1]:<port>")
+        }
+        return u
+    }
 
     /// The first 8 bytes of SHA-256 of the relay key, as hex (design: "Relay identity").
     public var rk: String { Relay.rk(for: Data(base64URL: key) ?? Data()) }
@@ -84,6 +103,9 @@ public struct PairingLink: Equatable {
     public var url: URL
     public var key: Data
     public var code: String
+    /// The relay's loopback address (`local=`), for the desk app only. `relay` leaves it out,
+    /// so the iPhone never stores it.
+    public var local: URL?
 
     public init(_ s: String) throws {
         guard let c = URLComponents(string: s.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -110,6 +132,7 @@ public struct PairingLink: Equatable {
         self.url = u
         self.key = k
         self.code = code
+        if let l = q["local"] { local = try Relay.checkLocalURL(l) }
     }
 
     public var relay: Relay { Relay(name: name, url: url, key: key.base64URL) }
