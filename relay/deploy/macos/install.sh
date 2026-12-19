@@ -74,6 +74,10 @@ run chmod 0700 "$cfgdir" "$state"
 # 3. The config, only if there is none. The APNs block is added when apns.p8 is in place.
 if [ -e "$cfgdir/config.json" ]; then
   echo "kept $cfgdir/config.json"
+  if ! grep -q '"local_url"' "$cfgdir/config.json"; then
+    echo "For the desk app's offline fallback, add \"local_url\": \"http://127.0.0.1:$port\" to it,"
+    echo "or run on the desk: se-sign-desk local $name http://127.0.0.1:$port"
+  fi
 else
   apns=""
   if [ -e "$cfgdir/apns.p8" ]; then
@@ -86,6 +90,7 @@ else
 {
   "name": "$name",
   "url": "$url",
+  "local_url": "http://127.0.0.1:$port",
   "listen": "127.0.0.1:$port",
   "allow_from": ["127.0.0.1", "::1"],$apns
   "ntfy_url": "",

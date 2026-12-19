@@ -954,3 +954,24 @@ func TestAnyKeyName(t *testing.T) {
 	h.answer(r.ID, false, "")
 	waitResult(t, ch)
 }
+
+// The pairing link carries local_url only when the config sets it.
+func TestPairLinkLocalURL(t *testing.T) {
+	for _, local := range []string{"", "http://127.0.0.1:7443"} {
+		h := newHarness(t, func(c *Config) { c.LocalURL = local })
+		link, err := h.s.NewPairLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("local"); got != local {
+			t.Fatalf("local = %q, want %q (link %q)", got, local, link)
+		}
+		if _, has := u.Query()["local"]; has != (local != "") {
+			t.Fatalf("local present = %v in %q", has, link)
+		}
+	}
+}

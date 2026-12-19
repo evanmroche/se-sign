@@ -28,3 +28,28 @@ func TestConfigAPNsNeedsEveryField(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigLocalURL(t *testing.T) {
+	for _, ok := range []string{"", "http://127.0.0.1:7443", "http://127.0.0.1:7443/", "http://[::1]:7443"} {
+		c := Config{Name: "mac", URL: "https://mac.example.ts.net:8443", Listen: "127.0.0.1:7443", LocalURL: ok}
+		if err := c.Check(); err != nil {
+			t.Errorf("refused %q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"https://127.0.0.1:7443",     // the relay serves plain HTTP
+		"http://localhost:7443",      // a name can resolve elsewhere
+		"http://10.0.0.5:7443",       // not loopback
+		"http://127.0.0.1",           // no port
+		"http://127.0.0.1:0",         // no real port
+		"http://127.0.0.1:7443/x",    // a path changes the signed path
+		"http://127.0.0.1:7443/?a=b", // a query
+		"http://u:p@127.0.0.1:7443",  // user info
+		"127.0.0.1:7443",             // no scheme
+	} {
+		c := Config{Name: "mac", URL: "https://mac.example.ts.net:8443", Listen: "127.0.0.1:7443", LocalURL: bad}
+		if err := c.Check(); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

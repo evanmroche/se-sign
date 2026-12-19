@@ -141,6 +141,11 @@ The relay listens on `127.0.0.1:7443` only. Tailscale Serve gives the phone an H
 `https://<mac>.<tailnet>.ts.net:8443`. Do not serve it under a path on port 443. The phone signs
 the full path, so a path prefix breaks the relay's check of each call.
 
+`local_url` (`http://127.0.0.1:7443`) lets the desk app on the same Mac sign when the ts.net
+URL fails, for example with no internet. New pairing links carry it. For a desk that paired
+before you set it, run `se-sign-desk local <relay name> http://127.0.0.1:7443`. See
+"Offline fallback" in `docs/design.md`.
+
 Install (no sudo): `deploy/macos/install.sh https://my-mac.example-tailnet.ts.net:8443`.
 Add `--dry-run` to see each step first. Add `--from DIR` to copy built binaries that match
 `DIR/SHA256SUMS`. The script prints the next steps.

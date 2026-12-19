@@ -141,6 +141,9 @@ func (s *Server) NewPairLink() (string, error) {
 		"&url=" + url.QueryEscape(s.cfg.URL) +
 		"&key=" + enc.EncodeToString(s.pub) +
 		"&code=" + enc.EncodeToString(code)
+	if s.cfg.LocalURL != "" {
+		link += "&local=" + url.QueryEscape(s.cfg.LocalURL)
+	}
 	s.Log.Printf("pair: new code, valid 10 minutes")
 	return link, nil
 }
