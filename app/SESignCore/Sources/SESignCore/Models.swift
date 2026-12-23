@@ -99,7 +99,8 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     }
 }
 
-/// A `sesign://pair?...` link (design: "Relay identity and pairing").
+/// A `sesign://pair?...` link (design: "Relay identity and pairing"). An app that is built with
+/// its own URL scheme (SESIGN_URL_SCHEME) also takes links with that scheme.
 public struct PairingLink: Equatable {
     public var name: String
     public var url: URL
@@ -109,10 +110,17 @@ public struct PairingLink: Equatable {
     /// so the iPhone never stores it.
     public var local: URL?
 
-    public init(_ s: String) throws {
+    /// The URL schemes in this app's Info.plist.
+    static func appSchemes(_ info: [String: Any]? = Bundle.main.infoDictionary) -> [String] {
+        (info?["CFBundleURLTypes"] as? [[String: Any]] ?? []).flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+    }
+
+    public init(_ s: String) throws { try self.init(s, schemes: Self.appSchemes()) }
+
+    init(_ s: String, schemes: [String]) throws {
         let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let c = URLComponents(string: s),
-              c.scheme == "sesign", c.host == "pair" else { throw WireError("not an SE Sign pairing link") }
+        guard let c = URLComponents(string: s), let scheme = c.scheme,
+              scheme == "sesign" || schemes.contains(scheme), c.host == "pair" else { throw WireError("not an SE Sign pairing link") }
         var q: [String: String] = [:]
         for item in c.queryItems ?? [] { q[item.name] = item.value }
         guard q["v"] == "1" else { throw WireError("unsupported pairing link version") }
@@ -124,6 +132,11 @@ public struct PairingLink: Equatable {
         // The relay URL must be HTTPS: the phone talks to it through a TLS front (a reverse proxy or Tailscale Serve).
         guard let u = q["url"].flatMap(URL.init(string:)), u.scheme == "https", u.host != nil else {
             throw WireError("pairing link URL must be https")
+        }
+        // The owner reads this URL before pairing. A user part can look like the host.
+        guard let uc = URLComponents(url: u, resolvingAgainstBaseURL: false),
+              uc.user == nil, uc.password == nil, uc.query == nil, uc.fragment == nil else {
+            throw WireError("pairing link URL must have no user, password, query, or fragment")
         }
         guard let k = q["key"].flatMap({ Data(base64URL: $0) }), k.count == 32 else {
             throw WireError("pairing link key must be 32 bytes")
