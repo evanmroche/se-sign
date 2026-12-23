@@ -682,7 +682,7 @@ final class DeskTests: XCTestCase {
         // The presence report lists the YubiKey keys although the agent holds none: it is plugged in.
         XCTAssertEqual(desk.availableKeys(unlocked: true), ["yk-git", "yk-login"])
 
-        let payload = Data("tree 1\nauthor A <a@b> 1 +0000\n\nNeeds the PIN\n".utf8)
+        let payload = Data("tree \(String(repeating: "1", count: 40))\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\nNeeds the PIN\n".utf8)
         let agentSock = run + "/agent.sock"
         let signer = Process()
         signer.executableURL = URL(fileURLWithPath: "/bin/sh")

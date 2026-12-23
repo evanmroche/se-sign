@@ -11,6 +11,8 @@ final class CoreTests: XCTestCase {
     let phoneGit = P256.Signing.PrivateKey()
     let relayKey = Curve25519.Signing.PrivateKey()
     let hostKey = Curve25519.Signing.PrivateKey()
+    /// The form of ID that a relay makes: 16 bytes as base64url.
+    static let requestID = Data(repeating: 0xAB, count: 16).base64URL
 
     var loginBlob: Data { SSHSignature.p256PublicKeyBlob(x963: phoneLogin.publicKey.x963Representation) }
     var gitBlob: Data { SSHSignature.p256PublicKeyBlob(x963: phoneGit.publicKey.x963Representation) }
@@ -72,7 +74,7 @@ final class CoreTests: XCTestCase {
 
     func request(key: String, data: Data, publicKey: Data, binds: [SignRequest.Bind] = [], payload: Data? = nil,
                  remote: String? = nil, state: String = "pending", expires: Int = 2_000) -> SignRequest {
-        SignRequest(id: "abc", relay: "build-vm", rk: relay.rk, state: state, created: 900, expires: expires,
+        SignRequest(id: Self.requestID, relay: "build-vm", rk: relay.rk, state: state, created: 900, expires: expires,
                     key: key, publicKey: publicKey.base64EncodedString(), data: data.base64EncodedString(), flags: 0,
                     caller: .init(uid: 1001, user: "dev", pid: 42, exe: "/usr/bin/ssh", cmdline: "ssh server",
                                   cwd: "/home/dev/project", chain: ["ssh", "bash", "claude"]),
@@ -199,8 +201,9 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(v.title, "root@server")
         XCTAssertNil(v.unknownHostKey)
         XCTAssertTrue(v.rows.contains { $0.label == "Caller" && $0.style == .vmSays })
-        // A trusted host shows no fingerprint and no separate user row: the title says it.
-        XCTAssertFalse(v.rows.contains { $0.label == "Host key" || $0.label == "User" })
+        // A trusted host shows no fingerprint. The account has its own row: the title can be cut.
+        XCTAssertFalse(v.rows.contains { $0.label == "Host key" })
+        XCTAssertEqual(v.rows.first { $0.label == "User" }?.value, "root")
     }
 
     func testLoginUnknownHostIsRedButApprovable() {
@@ -417,7 +420,7 @@ final class RegistryTests: XCTestCase {
         let relayKey = Curve25519.Signing.PrivateKey()
         let relay = Relay(name: "r", url: URL(string: "https://r.example")!, key: relayKey.publicKey.rawRepresentation.base64URL)
         let blob = Data([1, 2, 3])
-        let r = SignRequest(id: "x", relay: "r", rk: relay.rk, state: "pending", created: 0, expires: .max, key: "other",
+        let r = SignRequest(id: CoreTests.requestID, relay: "r", rk: relay.rk, state: "pending", created: 0, expires: .max, key: "other",
                             publicKey: blob.base64EncodedString(), data: Data("x".utf8).base64EncodedString(),
                             flags: nil, caller: nil, binds: nil, payload: nil, result: nil)
         let v = Checks.review(r, relay: relay, context: CheckContext(keyBlobs: ["other": blob], hostPins: [:]))
@@ -485,7 +488,7 @@ final class CertificateTests: XCTestCase {
         let relayKey = Curve25519.Signing.PrivateKey()
         let relay = Relay(name: "build-vm", url: URL(string: "https://r.example")!, key: relayKey.publicKey.rawRepresentation.base64URL)
         func review(_ data: Data) -> Review {
-            let r = SignRequest(id: "x", relay: relay.name, rk: relay.rk, state: "pending", created: 0, expires: .max, key: "ssh-ca",
+            let r = SignRequest(id: CoreTests.requestID, relay: relay.name, rk: relay.rk, state: "pending", created: 0, expires: .max, key: "ssh-ca",
                                 publicKey: caBlob.base64EncodedString(), data: data.base64EncodedString(), flags: nil,
                                 caller: nil, binds: nil, payload: nil, result: nil)
             return Checks.review(r, relay: relay, context: CheckContext(keyBlobs: ["ssh-ca": caBlob], hostPins: [:]))
