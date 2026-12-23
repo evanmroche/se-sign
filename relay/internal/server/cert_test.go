@@ -108,6 +108,18 @@ func makeCert(t *testing.T, id string, o certOpts) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(o.principals) == 0 {
+		// SignCert refuses a certificate with no principals, so sign this one by hand: the bytes
+		// are the certificate without its last field, the (empty) signature string.
+		c.Nonce = make([]byte, 32)
+		rand.Read(c.Nonce)
+		c.SignatureKey = signer.PublicKey()
+		blob := c.Marshal()
+		if c.Signature, err = signer.Sign(rand.Reader, blob[:len(blob)-4]); err != nil {
+			t.Fatal(err)
+		}
+		return c.Marshal()
+	}
 	if err := c.SignCert(rand.Reader, signer); err != nil {
 		t.Fatal(err)
 	}

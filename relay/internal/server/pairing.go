@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -11,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -124,15 +122,12 @@ func parseTransportKey(s string) (*ecdsa.PublicKey, []byte, error) {
 	if err != nil || len(b) != 65 || b[0] != 4 {
 		return nil, nil, errors.New("transport_key is not a b64 65-byte P-256 point")
 	}
-	// ecdh checks that the point is on the curve.
-	if _, err := ecdh.P256().NewPublicKey(b); err != nil {
+	// It checks that the point is on the curve.
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), b)
+	if err != nil {
 		return nil, nil, errors.New("transport_key is not on P-256")
 	}
-	return &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(b[1:33]),
-		Y:     new(big.Int).SetBytes(b[33:]),
-	}, b, nil
+	return key, b, nil
 }
 
 // transportFP is the transport key fingerprint: "SHA256:" and the b64 of the

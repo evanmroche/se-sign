@@ -121,10 +121,10 @@ func authorizedLine(pub ssh.PublicKey, comment string) string {
 }
 
 func x963(k *ecdsa.PublicKey) string {
-	b := make([]byte, 65)
-	b[0] = 4
-	k.X.FillBytes(b[1:33])
-	k.Y.FillBytes(b[33:])
+	b, err := k.Bytes()
+	if err != nil {
+		panic(err)
+	}
 	return base64.StdEncoding.EncodeToString(b)
 }
 

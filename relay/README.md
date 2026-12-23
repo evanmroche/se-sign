@@ -75,7 +75,7 @@ set `apns.key_id`, `apns.team_id`, and `apns.topic` (the app's bundle ID) in the
 The relay can update itself from signed commits of `main`, like SE Sign Desk. It is off by
 default. `deploy/install.sh` installs the updater, but does not turn it on.
 
-1. Install Go 1.23 or later and git on the server. Go must be in `PATH` or in
+1. Install Go 1.26.12 or later and git on the server. Go must be in `PATH` or in
    `/usr/local/go/bin`.
 2. On your Mac, get the commit you trust: `git rev-parse origin/main`.
 3. On the server, as root: `se-sign-update enable <commit>`. It prints the keys that may sign

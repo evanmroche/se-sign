@@ -51,7 +51,7 @@ phone pins at pairing. The full contract is [docs/design.md](docs/design.md).
 - An iPhone with Face ID on iOS 17 or later, and an Apple Developer account (push needs one).
 - A server reachable from the phone over HTTPS. A private network such as Tailscale plus a
   reverse proxy works well. The relay itself speaks plain HTTP behind the proxy.
-- Go 1.23 for the relay. Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for the app.
+- Go 1.26.12 or later for the relay. Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for the app.
 
 ## Quick start
 

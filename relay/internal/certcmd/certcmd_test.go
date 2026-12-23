@@ -109,7 +109,7 @@ func (f *fakeAgent) sign(blob []byte) ([]byte, bool) {
 		if err != nil {
 			return nil, false
 		}
-		cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "test", ValidBefore: ssh.CertTimeInfinity}
+		cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "test", ValidPrincipals: []string{"se-sign-test"}, ValidBefore: ssh.CertTimeInfinity}
 		if err := cert.SignCert(rand.Reader, f.ca); err != nil {
 			return nil, false
 		}
