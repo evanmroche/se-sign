@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"sort"
 	"time"
 
@@ -20,6 +21,9 @@ const (
 	StateExpired  = "expired"
 	StateFailed   = "failed"
 )
+
+// resultExpired is the result text of an expired request.
+const resultExpired = "no answer in time"
 
 // Bind is one session-bind@openssh.com that the client sent.
 type Bind struct {
@@ -131,6 +135,17 @@ func (s *Server) groupUpdateLocked(r *request) {
 	close(g.done)
 }
 
+// expireLocked ends every pending request whose published expiry time has passed. It uses the
+// wall clock: a timer stops while the machine sleeps, so after a wake it fires too late.
+// Expires is rounded up, so a request never ends here before its timer.
+func (s *Server) expireLocked(now time.Time) {
+	for _, r := range s.reqs {
+		if r.State == StatePending && now.Unix() >= r.Expires {
+			s.finishLocked(r, StateExpired, resultExpired, nil)
+		}
+	}
+}
+
 // failAllLocked fails every pending request, for example on unpair.
 func (s *Server) failAllLocked(result string) {
 	for _, r := range s.reqs {
@@ -167,6 +182,7 @@ func (r *request) ownedBy(d *Device) bool {
 
 // pendingLocked lists the pending requests of device d, oldest first.
 func (s *Server) pendingLocked(d *Device) []Request {
+	s.expireLocked(s.Now())
 	var rs []*request
 	for _, r := range s.reqs {
 		if r.State == StatePending && r.ownedBy(d) {
@@ -184,6 +200,7 @@ func (s *Server) pendingLocked(d *Device) []Request {
 // pendingForUIDLocked counts the pending client requests of uid. The requests of one group
 // count once.
 func (s *Server) pendingForUIDLocked(uid uint32) int {
+	s.expireLocked(s.Now())
 	groups := map[*reqGroup]bool{}
 	n := 0
 	for _, r := range s.reqs {
@@ -222,8 +239,9 @@ func (s *Server) rateMaxUID() int {
 
 // rateAllowLocked enforces the request caps per window. It records the
 // request only when it allows it, so refused requests do not count. The
-// first refusal by the total cap in a window sends one ntfy. It returns the
-// reason for a refusal, or "" when it allows the request.
+// first refusal by the total cap in a window sends one ntfy, and so does the
+// first refusal of each uid by its own cap. It returns the reason for a
+// refusal, or "" when it allows the request.
 func (s *Server) rateAllowLocked(now time.Time, uid uint32) string {
 	s.pruneRate(now)
 	n := 0
@@ -234,6 +252,7 @@ func (s *Server) rateAllowLocked(now time.Time, uid uint32) string {
 	}
 	// One uid gets at most half of the slots, so it cannot lock out the others.
 	if n >= s.rateMaxUID() {
+		s.noticeUIDLocked(now, uid)
 		return "rate limit for uid"
 	}
 	// At most rate.max requests per window in total.
@@ -246,4 +265,26 @@ func (s *Server) rateAllowLocked(now time.Time, uid uint32) string {
 	}
 	s.rateLog = append(s.rateLog, rateEntry{t: now, uid: uid})
 	return ""
+}
+
+// noticeUIDLocked sends one ntfy per window when uid is over its own cap. With one agent user
+// the total cap is never reached, so this is the only alert about a runaway agent there. It
+// does not use lastNotice, so one noisy uid cannot hide the notice about the total cap.
+func (s *Server) noticeUIDLocked(now time.Time, uid uint32) {
+	if s.Notify == nil {
+		return
+	}
+	for u, t := range s.agent.uidNotice {
+		if now.Sub(t) >= s.rateWindow {
+			delete(s.agent.uidNotice, u)
+		}
+	}
+	if _, sent := s.agent.uidNotice[uid]; sent {
+		return
+	}
+	if s.agent.uidNotice == nil {
+		s.agent.uidNotice = map[uint32]time.Time{}
+	}
+	s.agent.uidNotice[uid] = now
+	go s.Notify(fmt.Sprintf("SE Sign on %s: uid %d made more than its allowed requests in the window. The relay refuses its new requests.", s.cfg.Name, uid))
 }

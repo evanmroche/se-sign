@@ -59,6 +59,8 @@ type Server struct {
 	// before the other devices get their push.
 	escalateAfter time.Duration
 
+	agent agentState // the agent socket's own state, see agent.go
+
 	// Log gets one line per request. Never data or payload.
 	Log *log.Logger
 	// Push is nil when APNs is not set up. Requests then wait in the app's list.

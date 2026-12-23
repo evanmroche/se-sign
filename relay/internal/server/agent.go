@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -53,99 +54,243 @@ const (
 	maxSignData = 64 << 10
 	maxBinds    = 16
 	maxSessID   = 128
+	// maxKeyBlob caps one public key or signature blob. x/crypto accepts RSA up to 16384 bits, about 2 KiB.
+	// The rest is room for a host certificate.
+	maxKeyBlob = 16 << 10
+	// maxBindBytes caps all binds of one connection, because each request carries them.
+	maxBindBytes = 64 << 10
 )
+
+// Timing of the agent socket.
+const (
+	agentWriteWait = 10 * time.Second // a client must read a reply within this time
+	expiryCheck    = time.Second      // how often a waiting request looks at the wall clock
+	acceptBackoff  = time.Second      // the longest pause after a failed accept
+	acceptLogEvery = time.Minute      // one log line for failed accepts in this time
+)
+
+// Refusal lines in the journal: at most logBurst per uid in each logWindow.
+const (
+	logBurst  = 10
+	logWindow = 10 * time.Second
+	noUID     = math.MaxUint32 // the kernel gave no uid
+)
+
+// agentState is the part of Server that only the agent socket uses. The zero value is
+// ready to use. Server.mu guards everything but work.
+type agentState struct {
+	stopping  bool                 // Shutdown started: make no new requests
+	logged    map[uint32]int       // refusal lines per uid in the current logWindow
+	uidNotice map[uint32]time.Time // the last rate limit notice per uid
+	// work counts the requests whose reply is not written yet, and the push goroutines.
+	// Add to it only with mu held and stopping false.
+	work sync.WaitGroup
+}
 
 // agentConn is the state the relay keeps per agent connection.
 type agentConn struct {
-	caller  caller.Info
-	binds   []Bind
-	pending bool
+	caller    caller.Info
+	binds     []Bind
+	bindBytes int
+	badBind   string        // why a session bind was refused, or ""
+	gone      chan struct{} // closed when the client closes its side
+	pending   bool
+	made      string // the IDs of the request that this message made, until its reply is written
+	approved  bool   // that request was approved
 }
 
 // ServeAgent accepts agent connections until the listener closes.
 func (s *Server) ServeAgent(l net.Listener) error {
+	return s.acceptLoop(l, "agent", s.handleAgentConn)
+}
+
+// acceptLoop runs handle for every connection until the listener closes. Any other accept
+// error, such as too many open files, can go away again. It must not stop the relay, so the
+// loop waits a little and tries again.
+func (s *Server) acceptLoop(l net.Listener, name string, handle func(net.Conn)) error {
+	var pause time.Duration
+	var logged time.Time
 	for {
 		c, err := l.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return err
 		}
-		go s.handleAgentConn(c)
+		if err != nil {
+			pause = min(max(2*pause, 5*time.Millisecond), acceptBackoff)
+			if logged.IsZero() || time.Since(logged) >= acceptLogEvery {
+				logged = time.Now()
+				s.Log.Printf("%s: accept: %v. The relay tries again.", name, err)
+			}
+			time.Sleep(pause)
+			continue
+		}
+		pause = 0
+		go handle(c)
+	}
+}
+
+// Shutdown ends the agent side before the process exits. It refuses new requests and fails
+// the pending ones. Then it waits until every client has its reply, every request has its
+// journal line, and every banner has its clear push, or until ctx ends. Call it before the
+// HTTP server and the control socket stop.
+func (s *Server) Shutdown(ctx context.Context) {
+	s.mu.Lock()
+	s.agent.stopping = true
+	s.failAllLocked("relay stopped")
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.agent.work.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
 func (s *Server) handleAgentConn(nc net.Conn) {
 	defer nc.Close()
-	// At most agentMax connections at once. An extra one is closed at once.
-	if !s.addConn() {
-		return
-	}
-	defer s.dropConn()
 	uc, ok := nc.(*net.UnixConn)
 	if !ok {
 		return
 	}
 	// Refuse a caller whose credentials the kernel will not give.
+	uid, err := caller.PeerUID(uc)
+	if err != nil {
+		s.logLimited(noUID, "agent: no caller credentials: %v", err)
+		return
+	}
+	// Check the caps before the slower look at the caller's process, so a uid that is over
+	// its own cap never takes a slot that another uid needs.
+	if why := s.addConn(uid); why != "" {
+		s.logLimited(uid, "agent: %s, refused uid=%d", why, uid)
+		return
+	}
+	defer s.dropConn(uid)
 	info, err := caller.Get(uc)
 	if err != nil {
-		s.Log.Printf("agent: no caller credentials: %v", err)
+		s.logLimited(uid, "agent: no caller credentials: %v", err)
 		return
 	}
-	// At most agentMaxUID connections at once per uid.
-	if !s.addConnUID(info.UID) {
-		s.Log.Printf("agent: too many connections for uid=%d", info.UID)
-		return
-	}
-	defer s.dropConnUID(info.UID)
-	st := &agentConn{caller: info, binds: []Bind{}}
+	st := &agentConn{caller: info, binds: []Bind{}, gone: make(chan struct{})}
+	msgs := make(chan []byte)
+	stop := make(chan struct{})
+	defer close(stop)
+	go st.read(nc, msgs, stop)
 	for {
 		// An idle connection is closed. The deadline covers only the wait for
 		// the next message, so a request waiting for the phone is not cut.
 		if err := nc.SetReadDeadline(time.Now().Add(s.agentIdle)); err != nil {
 			return
 		}
+		msg, ok := <-msgs
+		if !ok {
+			return
+		}
+		if err := nc.SetReadDeadline(time.Time{}); err != nil {
+			return
+		}
+		reply := s.handleAgentMsg(st, msg)
+		// A client that does not read must not hold its slot. The wait for the phone is over
+		// here, so it does not count.
+		err := nc.SetWriteDeadline(time.Now().Add(min(agentWriteWait, s.agentIdle)))
+		if err == nil {
+			err = writeFrame(nc, reply)
+		}
+		s.replied(st, err)
+		if err != nil {
+			return
+		}
+	}
+}
+
+// read passes on one message at a time. It reads ahead by one message, so that it sees a
+// client that leaves while its request waits for the phone, and loses nothing that the client
+// sent early. It closes gone and msgs when the connection ends.
+func (st *agentConn) read(nc net.Conn, msgs chan<- []byte, stop <-chan struct{}) {
+	defer close(msgs)
+	defer close(st.gone)
+	for {
 		msg, err := readFrame(nc)
 		if err != nil {
 			return
 		}
-		if err := writeFrame(nc, s.handleAgentMsg(st, msg)); err != nil {
+		// The deadline was for this message. The next one may have to wait for the phone.
+		if err := nc.SetReadDeadline(time.Time{}); err != nil {
+			return
+		}
+		select {
+		case msgs <- msg:
+		case <-stop:
 			return
 		}
 	}
 }
 
-// addConn counts a new agent connection, or refuses it over the total cap.
-func (s *Server) addConn() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.conns >= s.agentMax {
-		return false
+// replied ends the request that the last message made, now that its reply is written.
+func (s *Server) replied(st *agentConn, err error) {
+	if st.made == "" {
+		return
 	}
-	s.conns++
-	return true
+	if err != nil && st.approved {
+		s.Log.Printf("request id=%s approved, but the client did not get the reply: %v", st.made, err)
+	}
+	st.made = ""
+	s.agent.work.Done()
 }
 
-func (s *Server) dropConn() {
-	s.mu.Lock()
-	s.conns--
-	s.mu.Unlock()
-}
-
-// addConnUID counts a connection for uid, or refuses it over the per-uid cap.
-func (s *Server) addConnUID(uid uint32) bool {
+// addConn counts a new agent connection of uid. It returns the reason when the connection is
+// over the per-uid cap or the total cap.
+func (s *Server) addConn(uid uint32) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.connsUID[uid] >= s.agentMaxUID {
-		return false
+		return "too many connections for uid"
 	}
+	if s.conns >= s.agentMax {
+		return "too many connections in total"
+	}
+	s.conns++
 	s.connsUID[uid]++
-	return true
+	return ""
 }
 
-func (s *Server) dropConnUID(uid uint32) {
+func (s *Server) dropConn(uid uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.conns--
 	if s.connsUID[uid]--; s.connsUID[uid] <= 0 {
 		delete(s.connsUID, uid)
+	}
+}
+
+// logLimited writes a journal line that uid can cause without a request. After logBurst lines
+// in a logWindow it only counts, and writes the count when the window ends. So one uid cannot
+// push the lines of real requests out of the journal. Do not hold s.mu.
+func (s *Server) logLimited(uid uint32, format string, args ...any) {
+	s.mu.Lock()
+	n, open := s.agent.logged[uid]
+	if !open {
+		if s.agent.logged == nil {
+			s.agent.logged = map[uint32]int{}
+		}
+		time.AfterFunc(logWindow, func() { s.endLogWindow(uid) })
+	}
+	s.agent.logged[uid] = n + 1
+	s.mu.Unlock()
+	if n < logBurst {
+		s.Log.Printf(format, args...)
+	}
+}
+
+func (s *Server) endLogWindow(uid uint32) {
+	s.mu.Lock()
+	n := s.agent.logged[uid]
+	delete(s.agent.logged, uid)
+	s.mu.Unlock()
+	if n > logBurst {
+		s.Log.Printf("agent: left out %d more lines for uid=%d", n-logBurst, uid)
 	}
 }
 
@@ -253,27 +398,50 @@ func parseSignature(b []byte) (*ssh.Signature, error) {
 }
 
 // sessionBind stores a bind only when the host key's signature over the
-// session ID verifies.
+// session ID verifies. After a refused bind the connection gets no more
+// signatures, and its later binds are refused without a look. The phone would
+// see an incomplete list of binds, for example without the one that says the
+// agent was forwarded.
 func (s *Server) sessionBind(st *agentConn, contents []byte) []byte {
+	if st.badBind == "" {
+		st.badBind = st.addBind(contents)
+	}
+	if st.badBind != "" {
+		return failure
+	}
+	return success
+}
+
+// addBind checks and stores one bind. It returns the reason for a refusal, or "".
+func (st *agentConn) addBind(contents []byte) string {
 	r := sshwire.NewReader(contents)
 	hostKey := r.String()
 	sessID := r.String()
 	sigBlob := r.String()
 	fwd := r.Bool()
-	if r.Done() != nil || len(sessID) == 0 || len(sessID) > maxSessID || len(st.binds) >= maxBinds {
-		return failure
+	if r.Done() != nil || len(sessID) == 0 || len(sessID) > maxSessID {
+		return "malformed"
+	}
+	if len(st.binds) >= maxBinds {
+		return "too many"
+	}
+	// Check the sizes before the work of parsing and verifying.
+	size := len(hostKey) + len(sessID) + len(sigBlob)
+	if len(hostKey) > maxKeyBlob || len(sigBlob) > maxKeyBlob || st.bindBytes+size > maxBindBytes {
+		return "too large"
 	}
 	pub, err := ssh.ParsePublicKey(hostKey)
 	if err != nil {
-		return failure
+		return "bad host key"
 	}
 	sig, err := parseSignature(sigBlob)
 	if err != nil {
-		return failure
+		return "bad signature"
 	}
 	if err := pub.Verify(sessID, sig); err != nil {
-		return failure
+		return "bad signature"
 	}
+	st.bindBytes += size
 	enc := base64.StdEncoding
 	st.binds = append(st.binds, Bind{
 		HostKey:    enc.EncodeToString(hostKey),
@@ -281,7 +449,7 @@ func (s *Server) sessionBind(st *agentConn, contents []byte) []byte {
 		Signature:  enc.EncodeToString(sigBlob),
 		Forwarding: fwd,
 	})
-	return success
+	return ""
 }
 
 // storePayload keeps a git payload for the caller's uid, keyed by SHA-512,
@@ -301,7 +469,7 @@ func (s *Server) storePayload(st *agentConn, contents []byte) []byte {
 			return failure
 		}
 	}
-	now := s.Now()
+	now := s.Now().Round(0) // wall clock: a payload also ages while the machine sleeps
 	sum := sha512.Sum512(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,7 +542,7 @@ func (s *Server) certify(st *agentConn, contents []byte) []byte {
 	r := sshwire.NewReader(contents)
 	name := r.String()
 	blob := r.String()
-	if r.Done() != nil || len(blob) > maxSignData {
+	if r.Done() != nil || len(blob) > maxKeyBlob {
 		s.refuse(st, "bad cert request")
 		return failure
 	}
@@ -407,7 +575,7 @@ func (s *Server) certAny(st *agentConn, contents []byte) []byte {
 	r := sshwire.NewReader(contents)
 	list := r.String()
 	blob := r.String()
-	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents || len(blob) > maxSignData {
+	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents || len(blob) > maxKeyBlob {
 		s.refuse(st, "bad cert-any request")
 		return failure
 	}
@@ -470,7 +638,7 @@ func (s *Server) anyTargets(list string) ([]target, string) {
 // refuse writes the journal line for a request refused before it was made.
 func (s *Server) refuse(st *agentConn, why string) {
 	c := st.caller
-	s.Log.Printf("request id=- key=- user=%s uid=%d pid=%d exe=%q result=refused(%s) ms=0", c.User, c.UID, c.PID, c.Exe, why)
+	s.logLimited(c.UID, "request id=- key=- user=%s uid=%d pid=%d exe=%q result=refused(%s) ms=0", c.User, c.UID, c.PID, c.Exe, why)
 }
 
 // target is one device and the key on it that a request asks for.
@@ -517,8 +685,17 @@ func (s *Server) submit(st *agentConn, find func(*Device) *pairedKey, data []byt
 func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint32, cert bool) (sig []byte, key *pairedKey, made, ok bool) {
 	start := s.Now()
 	c := st.caller
+	if st.badBind != "" {
+		s.refuse(st, "session bind refused before: "+st.badBind)
+		return nil, nil, false, false
+	}
 
 	s.mu.Lock()
+	if s.agent.stopping {
+		s.mu.Unlock()
+		s.refuse(st, "relay stopped")
+		return nil, nil, false, false
+	}
 	if len(s.devices) == 0 {
 		s.mu.Unlock()
 		s.refuse(st, "not paired")
@@ -624,66 +801,31 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 		if anyActive && len(ts) > 1 && !s.activeLocked(t.d, t.k.name, start) {
 			delay = s.escalateAfter
 		}
-		pushes = append(pushes, pushTo{t.d.APNsEnv, t.d.APNsToken, g.members[i].ID, delay})
+		pushes = append(pushes, pushTo{t.d.Device, t.d.APNsEnv, t.d.APNsToken, g.members[i].ID, delay})
 	}
+	if s.Push == nil {
+		pushes = nil
+	}
+	ids := make([]string, 0, len(g.members))
+	for _, r := range g.members {
+		ids = append(ids, r.ID)
+	}
+	st.made, st.approved = strings.Join(ids, ","), false
+	s.agent.work.Add(1 + len(pushes)) // replied and pushRequest take these off again
 	s.mu.Unlock()
 
-	pushed := &pushedSet{}
-	if s.Push != nil {
-		for _, p := range pushes {
-			n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: g.members[0].Expires}
-			go func(p pushTo) {
-				if p.delay > 0 {
-					select {
-					case <-g.done:
-						return
-					case <-time.After(p.delay):
-					}
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				// Counted as sent even on an error: APNs may still deliver it.
-				pushed.add(p)
-				if err := s.Push.Send(ctx, p.env, p.token, n); err != nil {
-					s.Log.Printf("push id=%s: %v", n.ID, err)
-				}
-			}(p)
-		}
+	pushCtx, endPushes := context.WithCancelCause(context.Background())
+	for _, p := range pushes {
+		n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: g.members[0].Expires}
+		go s.pushRequest(pushCtx, g, p, n)
 	}
-
-	t := time.NewTimer(s.Timeout)
-	select {
-	case <-g.done:
-	case <-t.C:
-		s.mu.Lock()
-		for _, r := range g.members {
-			s.finishLocked(r, StateExpired, "no answer in time", nil)
-		}
-		s.mu.Unlock()
-	}
-	t.Stop()
-
-	// Every banner this request put on a device goes away now that it has ended: answered here
-	// or elsewhere, denied, or expired. A device that got no banner gets no clear push.
-	if s.Push != nil {
-		for _, p := range pushed.list() {
-			go func(p pushTo) {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				n := apns.Notification{ID: p.id, RK: s.rk}
-				if err := s.Push.Clear(ctx, p.env, p.token, n); err != nil {
-					s.Log.Printf("clear push id=%s: %v", n.ID, err)
-				}
-			}(p)
-		}
-	}
+	s.waitGroup(st, g)
 
 	s.mu.Lock()
 	w := g.winner
 	state := StateExpired
-	ids, devs := []string{}, []string{}
+	devs := []string{}
 	for _, r := range g.members {
-		ids = append(ids, r.ID)
 		devs = append(devs, r.Device)
 		if r.State == StateDenied {
 			state = StateDenied
@@ -696,11 +838,21 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 				key = t.k
 			}
 		}
-	} else if g.members[0].State != StateExpired && state != StateDenied {
-		state = g.members[0].State
+	} else if m := g.members[0]; m.State != StateExpired && state != StateDenied {
+		state = m.State
+		if m.Result != nil {
+			state += "(" + *m.Result + ")"
+		}
 	}
 	st.pending = false
+	st.approved = w != nil
 	s.mu.Unlock()
+	// Stop an alert push that is still on its way.
+	if state == StateExpired {
+		endPushes(errPushExpired)
+	} else {
+		endPushes(errPushEnded)
+	}
 
 	who := strings.Join(devs, ",")
 	keyName := g.members[0].Key
@@ -708,31 +860,130 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 		who, keyName = w.Device, w.Key
 	}
 	s.Log.Printf("request id=%s key=%s device=%q user=%s uid=%d pid=%d exe=%q result=%s ms=%d",
-		strings.Join(ids, ","), keyName, who, c.User, c.UID, c.PID, c.Exe, state, s.Now().Sub(start).Milliseconds())
+		st.made, keyName, who, c.User, c.UID, c.PID, c.Exe, state, s.Now().Sub(start).Milliseconds())
 	if w == nil {
 		return nil, nil, true, false
 	}
 	return sig, key, true, true
 }
 
+// waitGroup waits until the group ends. It ends the group itself when the time is over or
+// when the client goes away.
+func (s *Server) waitGroup(st *agentConn, g *reqGroup) {
+	end := func(state, result string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// An answer that came first stays: finishLocked changes only pending requests.
+		for _, r := range g.members {
+			s.finishLocked(r, state, result, nil)
+		}
+	}
+	timeout := time.NewTimer(s.Timeout)
+	defer timeout.Stop()
+	// The timer stops while the machine sleeps. The published expiry time does not.
+	wall := time.NewTicker(expiryCheck)
+	defer wall.Stop()
+	for {
+		select {
+		case <-g.done:
+			return
+		case <-timeout.C:
+			end(StateExpired, resultExpired)
+			return
+		case <-st.gone:
+			end(StateFailed, "client went away")
+			return
+		case <-wall.C:
+			s.mu.Lock()
+			s.expireLocked(s.Now())
+			s.mu.Unlock()
+		}
+	}
+}
+
 // pushTo is one alert push a request sends.
 type pushTo struct {
+	device     string
 	env, token string
 	id         string
 	delay      time.Duration
 }
 
-// pushedSet records the alert pushes sent, from several goroutines.
-type pushedSet struct {
-	mu sync.Mutex
-	ps []pushTo
+// Why the context of an alert push ended.
+var (
+	errPushEnded   = errors.New("the request ended")
+	errPushExpired = errors.New("no answer from APNs before the request expired")
+)
+
+// pushRequest sends the alert push of one request, and the clear push when the group has
+// ended: answered here or elsewhere, denied, failed, or expired. One goroutine does both, so
+// the clear push never goes out before the alert. A device that got no alert gets no clear push.
+// ctx ends with the group.
+func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, n apns.Notification) {
+	defer s.agent.work.Done()
+	if p.delay > 0 {
+		select {
+		case <-g.done:
+		case <-time.After(p.delay):
+		}
+	}
+	// Both can be ready above, so look again.
+	select {
+	case <-g.done:
+		return
+	default:
+	}
+	err, known := pushResult(ctx, s.Push.Send(ctx, p.env, p.token, n))
+	if err != nil {
+		s.Log.Printf("push id=%s device=%q: %v", n.ID, p.device, err)
+	}
+	if known {
+		s.notePushTo(p, err)
+	}
+
+	// Even after an error: APNs may still deliver the alert.
+	<-g.done
+	cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := s.Push.Clear(cctx, p.env, p.token, apns.Notification{ID: p.id, RK: s.rk}); err != nil {
+		s.Log.Printf("clear push id=%s device=%q: %v", p.id, p.device, err)
+		if errors.Is(err, apns.ErrUnregistered) {
+			s.notePushTo(p, err)
+		}
+	}
 }
 
-func (p *pushedSet) add(x pushTo) { p.mu.Lock(); p.ps = append(p.ps, x); p.mu.Unlock() }
-func (p *pushedSet) list() []pushTo {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]pushTo(nil), p.ps...)
+// pushResult reads the result of an alert push. known is false when the push was stopped
+// because its request ended, which says nothing about APNs. A push that got no answer until
+// the request expired is a failure.
+func pushResult(ctx context.Context, err error) (result error, known bool) {
+	if err == nil || ctx.Err() == nil || errors.Is(err, apns.ErrUnregistered) {
+		return err, true
+	}
+	if errors.Is(context.Cause(ctx), errPushExpired) {
+		return fmt.Errorf("%w: %v", errPushExpired, err), true
+	}
+	return nil, false
+}
+
+// notePushTo records a push result, unless the device has another token by now. An old
+// token's result says nothing about the new one.
+func (s *Server) notePushTo(p pushTo, err error) {
+	if s.hasToken(p) {
+		s.notePush(p.device, err)
+	}
+}
+
+// hasToken reports whether the device still has the token that p went to.
+func (s *Server) hasToken(p pushTo) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.devices {
+		if d.Device == p.device && d.APNsToken == p.token && d.APNsEnv == p.env {
+			return true
+		}
+	}
+	return false
 }
 
 // signAny handles sign-any@se-sign.evanmroche.com: string candidate key names ("yk-git,git"),
