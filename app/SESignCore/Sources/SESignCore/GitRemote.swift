@@ -12,12 +12,12 @@ public enum GitRemote {
     static let maxLength = 512
 
     /// The remote as the card shows it, or nil when there is nothing to show: an empty value,
-    /// one that is too long, or one with control or format characters (a bidi override could
-    /// make it read as another URL).
+    /// one that is too long, or one with hidden characters (a bidi override could make it read as
+    /// another URL).
     public static func display(_ raw: String) -> String? {
         let url = raw.trimmingCharacters(in: .whitespaces)
         guard !url.isEmpty, url.utf8.count <= maxLength,
-              !url.unicodeScalars.contains(where: { GitSignatureCheck.hidden($0) || $0 == "\n" || $0 == "\t" })
+              !ShownText.hasHidden(url), !url.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\t" })
         else { return nil }
         let shown: String
         if let sep = url.range(of: "://") {

@@ -15,8 +15,8 @@ public struct GitSignatureCheck: RequestCheck {
         // 1. The data must be an sshsig signed-data blob.
         guard let sig = SSHSig(data) else { return review.refuse("Not a signature request") }
         // 2. Only git signatures, hashed with SHA-512.
-        guard sig.namespace == "git" else { return review.refuse("Namespace is \(sig.namespace), not git") }
-        guard sig.hashAlgorithm == "sha512" else { return review.refuse("Hash is \(sig.hashAlgorithm), not sha512") }
+        guard sig.namespace == "git" else { return review.refuse("Namespace is \(ShownText.clean(sig.namespace, max: 64)), not git") }
+        guard sig.hashAlgorithm == "sha512" else { return review.refuse("Hash is \(ShownText.clean(sig.hashAlgorithm, max: 64)), not sha512") }
         // 3. The payload must hash to exactly what the phone is asked to sign.
         guard let p = r.payload, let payload = Data(base64Encoded: p) else { return review.refuse("No payload to check") }
         guard Data(SHA512.hash(data: payload)) == sig.hash else { return review.refuse("Payload does not match") }
@@ -24,40 +24,56 @@ public struct GitSignatureCheck: RequestCheck {
         guard let obj = GitObject(payload) else { return review.refuse("Payload is not a git object") }
         // Text that displays differently from its bytes (bidi overrides, zero-width marks) could
         // hide what is signed, so it is refused (security review L1).
-        if let text = String(data: payload, encoding: .utf8), text.unicodeScalars.contains(where: Self.hidden) {
+        guard let text = String(data: payload, encoding: .utf8), !ShownText.hasHidden(text) else {
             return review.refuse("Commit text has hidden control characters")
         }
-        review.title = obj.subject.isEmpty ? "(no message)" : obj.subject
-        review.body = Array(obj.bodyLines.prefix(Self.bodyLines))
+        review.title = obj.subject.isEmpty ? "(no message)" : ShownText.clip(obj.subject, max: Self.maxLine)
+        review.body = obj.bodyLines.prefix(Self.bodyLines).map { ShownText.clip($0, max: Self.maxLine) }
         if obj.bodyLines.count > Self.bodyLines { review.body.append("... \(obj.bodyLines.count - Self.bodyLines) more lines") }
         // The card shows only what the owner can judge: who, where, and anything unusual. Tree and
         // parent hashes are left out. Unusual headers (encoding, mergetag, extra headers) still
         // get a warning row.
-        let known: Set<String> = ["tree", "parent", "author", "committer", "object", "type", "tag", "tagger"]
-        for (k, values) in obj.headers.sorted(by: { $0.key < $1.key }) where !known.contains(k) {
-            review.rows.append(.init("exclamationmark.triangle.fill", "Header", "\(k) (\(values.count))", .warning))
+        for (k, values) in obj.headers.sorted(by: { $0.key < $1.key }) where !GitObject.fixedHeaders.contains(k) {
+            review.rows.append(.init("exclamationmark.triangle.fill", "Header", "\(ShownText.clean(k, max: 64)) (\(values.count))", .warning))
+        }
+        // The cards cut a long title, so they say that there is more of it.
+        let length = obj.subject.unicodeScalars.count
+        if length > Self.longSubject {
+            review.rows.append(.init("exclamationmark.triangle.fill", "Subject", "Long: \(length) characters. The card may cut it.", .warning))
         }
         if obj.isTag {
             review.kindLabel = "GIT TAG SIGNATURE"
             review.verb = "Sign tag"
-            if let t = obj.headers["tag"]?.first { review.rows.append(.init("tag.fill", "Tag", t)) }
+            if let t = obj.headers["tag"]?.first { review.rows.append(.init("tag.fill", "Tag", ShownText.clip(t, max: Self.maxValue))) }
             // Which commit the tag points at: without it, a tag on the wrong commit looks the same.
-            if let o = obj.headers["object"]?.first { review.rows.append(.init("number", "Object", String(o.prefix(10)), .mono)) }
+            // The whole ID: another commit can be made to share the first few characters.
+            if let o = obj.headers["object"]?.first { review.rows.append(.init("number", "Object", o, .mono)) }
+            if let type = obj.headers["type"]?.first, type != "commit" {
+                review.rows.append(.init("exclamationmark.triangle.fill", "Tag type", "Tags a \(type), not a commit", .warning))
+            }
         }
         if let a = obj.headers["author"]?.first ?? obj.headers["tagger"]?.first {
-            review.rows.append(.init("person.fill", obj.isTag ? "Tagger" : "Author", GitObject.who(a)))
+            let who = GitObject.who(a)
+            review.rows.append(.init("person.fill", obj.isTag ? "Tagger" : "Author", ShownText.clip(who, max: Self.maxValue)))
+            // Normal after a rebase or a cherry-pick of someone else's commit.
+            if let c = obj.headers["committer"]?.first.map(GitObject.who), c != who {
+                review.rows.append(.init("person.fill.questionmark", "Committer", ShownText.clip(c, max: Self.maxValue), .warning))
+            }
         }
         if (obj.headers["parent"] ?? []).count > 1 {
             review.rows.append(.init("arrow.triangle.merge", "Merge", "\(obj.headers["parent"]!.count) parents"))
         }
         // The repo: its remote, as the git wrapper read it, else the caller's folder. With a
         // remote, the folder is still there with "Show details".
-        let cwd = r.caller?.cwd ?? ""
+        let cwd = ShownText.clean(r.caller?.cwd ?? "", keepEnd: true)
         if let remote = r.remote.flatMap(GitRemote.display) {
             review.rows.append(.init("arrow.triangle.branch", "Repo", remote, .vmSays))
             if !cwd.isEmpty { review.rows.append(.init("folder.fill", "Folder", cwd, .vmSays)) }
         } else if !cwd.isEmpty {
             review.rows.append(.init("folder.fill", "Repo", cwd, .vmSays))
+        }
+        if let raw = r.remote, GitRemote.display(raw) == nil, !raw.allSatisfy(\.isWhitespace) {
+            review.rows.append(.init("exclamationmark.triangle.fill", "Remote", "Not shown: too long, or it has hidden characters", .warning))
         }
         review.status = .approvable
     }
@@ -66,13 +82,22 @@ public struct GitSignatureCheck: RequestCheck {
 extension GitSignatureCheck {
     /// The most message lines the card shows after the subject.
     static let bodyLines = 6
+    /// The most characters of the subject, and of one message line.
+    static let maxLine = 500
+    /// The most characters of a name in a row.
+    static let maxValue = 200
+    /// A subject longer than this gets a warning row.
+    static let longSubject = 200
 
-    /// Control and format characters, except tab and newline.
+    /// Characters that do not show or that change how other text shows, except tab and newline:
+    /// control and format characters, Unicode line and paragraph separators, and characters that
+    /// draw as nothing (Hangul fillers, variation selectors, the blank Braille pattern).
+    /// `ShownText.hasHidden` allows a variation selector after an emoji.
     static func hidden(_ u: Unicode.Scalar) -> Bool {
-        if u == "\n" || u == "\t" { return false }
+        if u.isASCII { return u != "\n" && u != "\t" && (u.value < 0x20 || u.value == 0x7F) }
         switch u.properties.generalCategory {
-        case .control, .format: return true
-        default: return false
+        case .control, .format, .lineSeparator, .paragraphSeparator: return true
+        default: return u.properties.isDefaultIgnorableCodePoint || u == "\u{2800}"
         }
     }
 }

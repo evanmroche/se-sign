@@ -1,5 +1,50 @@
 import Foundation
 
+/// Text that someone else chose, made safe to show. Nothing goes away without a sign: a hidden
+/// character becomes U+FFFD, and cut text gets "…".
+enum ShownText {
+    /// True when `text` has a character that does not show, or that changes how the text around it
+    /// shows (`GitSignatureCheck.hidden`). A variation selector is fine where it belongs: after an
+    /// emoji, or in a keycap such as "1" + U+FE0F + U+20E3.
+    static func hasHidden(_ text: String) -> Bool {
+        let s = text.unicodeScalars
+        return s.indices.contains { hides(s, $0) }
+    }
+
+    private static func hides(_ s: String.UnicodeScalarView, _ i: String.Index) -> Bool {
+        guard GitSignatureCheck.hidden(s[i]) else { return false }
+        guard s[i] == "\u{FE0F}" || s[i] == "\u{FE0E}", i > s.startIndex else { return true }
+        let before = s[s.index(before: i)]
+        guard before.properties.isEmoji else { return true }
+        if !before.isASCII { return false }
+        let next = s.index(after: i)
+        return next == s.endIndex || s[next] != "\u{20E3}"
+    }
+
+    /// One line of at most `max` characters: hidden characters, newlines, and tabs become U+FFFD.
+    /// Text that is too long loses its end, or its start with `keepEnd` (a path ends with the
+    /// folder that names the repo).
+    static func clean(_ text: String, max: Int = 200, keepEnd: Bool = false) -> String {
+        let s = text.unicodeScalars
+        let from = keepEnd ? s.index(s.endIndex, offsetBy: -max, limitedBy: s.startIndex) ?? s.startIndex : s.startIndex
+        let to = keepEnd ? s.endIndex : s.index(s.startIndex, offsetBy: max, limitedBy: s.endIndex) ?? s.endIndex
+        var out = String.UnicodeScalarView()
+        if from > s.startIndex { out.append("…") }
+        for i in s[from..<to].indices {
+            out.append(s[i] == "\n" || s[i] == "\t" || hides(s, i) ? "\u{FFFD}" : s[i])
+        }
+        if to < s.endIndex { out.append("…") }
+        return String(out)
+    }
+
+    /// The first `max` characters, and how many are left out.
+    static func clip(_ text: String, max: Int) -> String {
+        let s = text.unicodeScalars
+        guard let to = s.index(s.startIndex, offsetBy: max, limitedBy: s.endIndex), to < s.endIndex else { return text }
+        return String(s[..<to]) + "… (+\(s.distance(from: to, to: s.endIndex)) characters)"
+    }
+}
+
 /// What a card shows of a review, with "Show details" on or off. Pure, so the tests run on
 /// every platform. Theme.swift and the cards only draw it.
 extension Review.Row {
@@ -26,17 +71,19 @@ extension Review {
     /// Each label is one a check really adds:
     /// - GitSignatureCheck: Tag, Object (without it, a tag on the wrong commit looks the same),
     ///   Author, Tagger, Merge, Repo.
-    /// - SSHLoginCheck: Host, Host key. The desk (Desk.swift) adds "ssh knows" for an unknown host.
+    /// - SSHLoginCheck: User, Host, Host key. The desk (Desk.swift) adds "ssh knows" for an unknown host.
     /// - SSHCertCheck: Allows.
     /// - Checks.callerRows: Caller.
     public static let essentialLabels: Set<String> = [
         "Tag", "Object", "Author", "Tagger", "Merge", "Repo",
-        "Host", "Host key", "ssh knows", "Allows", "Caller",
+        "User", "Host", "Host key", "ssh knows", "Allows", "Caller",
     ]
 
     /// The labels of rows that only "Show details" shows. Each label is one a check really adds:
     /// - GitSignatureCheck: Folder, the caller's folder when the Repo row shows the remote.
-    public static let detailLabels: Set<String> = ["Folder"]
+    /// - SSHLoginCheck: Host certificate.
+    /// - SSHCertCheck: Certified key, Principal.
+    public static let detailLabels: Set<String> = ["Folder", "Host certificate", "Certified key", "Principal"]
 
     /// The rows to show. The rule keeps rows by meaning, not by position. With details off, it
     /// keeps, in their order:
