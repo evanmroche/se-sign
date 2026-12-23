@@ -1,4 +1,5 @@
 import Foundation
+import SESignCore
 #if os(macOS)
 import AppKit
 #endif
@@ -35,6 +36,12 @@ enum UpdateLogic {
     /// A launch less than this many seconds after the one before counts as a quick launch.
     static let quickLaunch: TimeInterval = 300
     static let untrusted = "Newest commit is not signed by a trusted key"
+    /// The start of a release commit's subject. The approval card shows the subject, so the
+    /// owner sees that a signature releases SE Sign.
+    static let releasePrefix = "SE Sign release: "
+    /// The first and the longest wait after an automatic check that failed.
+    static let retryInterval: TimeInterval = 5 * 60
+    static let maxRetryInterval: TimeInterval = 6 * 3600
     /// The paths that go into the iPhone app.
     static let phonePaths = ["app/App", "app/Content", "app/Service", "app/SESignCore", "app/project.yml"]
 
@@ -69,13 +76,28 @@ enum UpdateLogic {
 
     static func short(_ commit: String) -> String { String(commit.prefix(7)) }
 
-    /// The launch count for this launch. `record` is the launch-count file: "<count> <unix time>"
-    /// of the launch before. A quick launch adds 1 to that count. Any other launch starts at 1.
+    /// True when the raw commit object `object` is a release: its subject, as the approval card
+    /// shows it, starts with `releasePrefix` and has text after it.
+    static func isRelease(_ object: Data) -> Bool {
+        guard let o = GitObject(object), !o.isTag, o.subject.hasPrefix(releasePrefix) else { return false }
+        return !o.subject.dropFirst(releasePrefix.count).allSatisfy(\.isWhitespace)
+    }
+
+    /// The wait after `failures` automatic checks in a row that failed: 5 minutes, then twice
+    /// as long each time, up to 6 hours.
+    static func retryDelay(failures: Int) -> TimeInterval {
+        min(maxRetryInterval, retryInterval * pow(2, Double(max(0, min(failures, 20) - 1))))
+    }
+
+    /// The launch count for this launch. `record` is the launch-count file of the launch before:
+    /// "<count> <unix time>", and "clean" after it when that launch ended with a clean exit. A
+    /// quick launch adds 1 to that count, but not after a clean exit. Any other launch starts at 1.
     static func launchCount(record: String, now: TimeInterval) -> Int {
         let parts = record.split(whereSeparator: \.isWhitespace)
-        guard parts.count == 2, let n = Int(parts[0]), n > 0, let t = TimeInterval(parts[1]),
+        let clean = parts.count == 3 && parts[2] == "clean"
+        guard parts.count == 2 || clean, let n = Int(parts[0]), n > 0, let t = TimeInterval(parts[1]),
               now >= t, now - t < quickLaunch else { return 1 }
-        return n + 1
+        return clean ? n : n + 1
     }
 
     /// A commit stamp in Info.plist (SESignCommit): 7 to 64 lower-case hex digits.
@@ -110,11 +132,14 @@ struct UpdateError: Error, CustomStringConvertible {
 }
 
 /// Lets an update replace the app only between two polls: no approval card is open then, and
-/// nothing is being signed. The poll loop and the updater share it. Thread-safe.
+/// nothing is being signed. It also waits for a key change, because a restart in the middle can
+/// leave a key on the YubiKey that keys.json does not name. Polls and key changes can run side by
+/// side. The poll loop, the key changes, and the updater share it. Thread-safe.
 final class PollGate: @unchecked Sendable {
     static let shared = PollGate()
     private let lock = NSLock()
     private var polling = false
+    private var keyChanges = 0
     private var held = false
 
     /// Before a poll. False: the updater holds the gate, skip this poll.
@@ -130,10 +155,23 @@ final class PollGate: @unchecked Sendable {
         polling = false
     }
 
-    /// For the updater. False: a poll (maybe with an approval card) is running.
+    /// Before a key change. False: the updater holds the gate, refuse the key change.
+    func enterKeyChange() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if held { return false }
+        keyChanges += 1
+        return true
+    }
+
+    func leaveKeyChange() {
+        lock.lock(); defer { lock.unlock() }
+        keyChanges -= 1
+    }
+
+    /// For the updater. False: a poll (maybe with an approval card) or a key change is running.
     func tryHold() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        if polling { return false }
+        if polling || keyChanges > 0 { return false }
         held = true
         return true
     }
@@ -152,7 +190,8 @@ enum UpdateWorker {
     static let toolPath = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
     static let buildTimeout: TimeInterval = 30 * 60
 
-    static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+    /// The home folder. Only a test changes it, before it calls anything here.
+    static var home = FileManager.default.homeDirectoryForCurrentUser
     static var configDir: URL { home.appendingPathComponent(".config/se-sign/desk", isDirectory: true) }
     static var sourceURL: URL { configDir.appendingPathComponent("source.json") }
     /// The pinned allowed-signers file. Never the one in the repo.
@@ -325,11 +364,13 @@ enum UpdateWorker {
         return w
     }
 
-    /// A small environment: no inherited secrets. SSH_AUTH_SOCK only for git, so a fetch over SSH works.
-    static func cleanEnv(agent: Bool) -> [String: String] {
-        let inherited = ProcessInfo.processInfo.environment
+    /// A small environment: no inherited secrets. SSH_AUTH_SOCK only for git, so a fetch over SSH
+    /// works. Never a relay's socket (se-sign-mac on): each check would then ask the owner to
+    /// approve a login that nobody started.
+    static func cleanEnv(agent: Bool, inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var e = ["PATH": toolPath, "HOME": home.path]
-        for k in ["TMPDIR", "USER", "LOGNAME"] + (agent ? ["SSH_AUTH_SOCK"] : []) {
+        let useAgent = agent && !isRelaySocket(inherited["SSH_AUTH_SOCK"] ?? "")
+        for k in ["TMPDIR", "USER", "LOGNAME"] + (useAgent ? ["SSH_AUTH_SOCK"] : []) {
             if let v = inherited[k], !v.isEmpty { e[k] = v }
         }
         return e
@@ -360,13 +401,21 @@ enum UpdateWorker {
     /// Fetches the branch. Returns the newest commit of origin/<branch>.
     static func fetch(_ s: UpdateLogic.Source) throws -> String {
         let spec = "+refs/heads/\(s.branch):refs/remotes/origin/\(s.branch)"
-        let f = git(s, ["fetch", "--quiet", "origin", spec], timeout: 5 * 60, isolated: false)
-        guard f.status == 0 else { throw UpdateError("git fetch failed: \(f.output)") }
+        // No tags: a tag with the name of a commit makes git warn about each use of that commit.
+        let f = git(s, ["fetch", "--quiet", "--no-tags", "origin", spec], timeout: 5 * 60, isolated: false)
+        guard f.status == 0 else { throw UpdateError("git fetch failed: \(f.output)\(fetchHint(f.output))") }
         let r = git(s, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(s.branch)^{commit}"])
         guard r.status == 0, UpdateLogic.isCommit(r.output) else {
             throw UpdateError("cannot read origin/\(s.branch): \(r.output)")
         }
         return r.output
+    }
+
+    /// The advice for a fetch that the remote refused because SSH had no key to offer. The
+    /// updater does not use a relay's agent socket.
+    static func fetchHint(_ output: String, socket: String = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] ?? "") -> String {
+        guard output.contains("Permission denied"), isRelaySocket(socket) else { return "" }
+        return ". Updates do not ask SE Sign for an SSH login. Use an HTTPS remote for the clone"
     }
 
     /// The source with the commit of the installed app as its base. When the app's stamp does
@@ -408,6 +457,30 @@ enum UpdateWorker {
         return true
     }
 
+    /// True when `commit` is a release (`UpdateLogic.isRelease`). It throws when it cannot read
+    /// the commit.
+    static func isRelease(_ s: UpdateLogic.Source, commit: String) throws -> Bool {
+        let c = gitRaw(s, ["cat-file", "commit", commit])
+        guard c.status == 0 else { throw UpdateError("cannot read commit \(commit)") }
+        return UpdateLogic.isRelease(c.raw)
+    }
+
+    /// The stdout of an isolated git, as it is: no stderr, and no trimming.
+    static func gitRaw(_ s: UpdateLogic.Source, _ args: [String]) -> (status: Int32, raw: Data) {
+        let r = spawn(gitPath, ["-C", s.repo] + isolatedConfig + args, env: gitEnv(isolated: true),
+                      timeout: 120, stdoutOnly: true)
+        return (r.status, r.raw)
+    }
+
+    /// The content of the plain file `path` in `commit`. nil: no such plain file, or git failed.
+    static func file(_ s: UpdateLogic.Source, commit: String, path: String) -> Data? {
+        let t = gitRaw(s, ["ls-tree", commit, "--", path])
+        guard t.status == 0, t.raw.starts(with: Data("100644 blob ".utf8)) else { return nil }
+        let b = gitRaw(s, ["cat-file", "blob", "\(commit):\(path)"])
+        guard b.status == 0, b.raw.count < 1 << 20 else { return nil }
+        return b.raw
+    }
+
     /// `git verify-commit` against `signers` only. An SSH signature only: the other formats run
     /// /usr/bin/false. minTrustLevel=fully: a valid signature of a key that is not in the file fails.
     static func verifySignature(_ s: UpdateLogic.Source, commit: String, signers: URL) -> (ok: Bool, output: String) {
@@ -440,6 +513,8 @@ enum UpdateWorker {
         let newest: String
         /// True: `newest` passed every check and can be installed.
         let candidate: Bool
+        /// True: `newest` passed every other check, but its subject does not mark a release.
+        let unreleased: Bool
         let phoneStale: Bool
     }
 
@@ -448,10 +523,11 @@ enum UpdateWorker {
         let phone = s.phoneCommit.flatMap { phoneStale(s, phone: $0, newest: newest) } ?? false
         switch UpdateLogic.decide(installed: s.commit, pending: pending, newest: newest) {
         case .upToDate, .restartPending:
-            return Found(newest: newest, candidate: false, phoneStale: phone)
+            return Found(newest: newest, candidate: false, unreleased: false, phoneStale: phone)
         case .candidate:
             let ok = try verify(s, newest: newest)
-            return Found(newest: newest, candidate: ok, phoneStale: phone)
+            let release = try ok && isRelease(s, commit: newest)
+            return Found(newest: newest, candidate: release, unreleased: ok && !release, phoneStale: phone)
         }
     }
 
@@ -519,8 +595,9 @@ enum UpdateWorker {
     }
 
     /// The staged app is a real folder, is se-sign.desk, is stamped with `commit`
-    /// (SESignCommit starts the commit), and has its executable.
-    static func checkBundle(_ app: URL, commit: String) throws {
+    /// (SESignCommit starts the commit), and has its executable. Returns the executable.
+    @discardableResult
+    static func checkBundle(_ app: URL, commit: String) throws -> URL {
         let rv = try? app.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard rv?.isDirectory == true, rv?.isSymbolicLink != true else { throw UpdateError("the build made no \(appName)") }
         let plist = app.appendingPathComponent("Contents/Info.plist")
@@ -541,6 +618,30 @@ enum UpdateWorker {
               FileManager.default.isExecutableFile(atPath: bin.path)
         else { throw UpdateError("the new app has no executable \(exe)") }
         log("bundle ok: \(id), \(exe), commit \(stamped)")
+        return bin
+    }
+
+    /// Before the swap: the staged app has a valid code signature, and it starts. A rollback runs
+    /// in the new app, so an app that cannot start could not roll back. `list` reads the state
+    /// and prints it. The state folder is an empty temporary one, never the owner's.
+    static func selfCheck(_ app: URL, commit: String, codesign: String = "/usr/bin/codesign") throws {
+        let bin = try checkBundle(app, commit: commit)
+        let c = run(codesign, ["--verify", "--strict", app.path], env: cleanEnv(agent: false))
+        guard c.status == 0 else {
+            log("codesign (\(c.status)): \(c.output)")
+            throw UpdateError("the new app has no valid code signature")
+        }
+        let state = FileManager.default.temporaryDirectory
+            .appendingPathComponent("se-sign-desk-selfcheck-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: state) }
+        var env = cleanEnv(agent: false)
+        env["SESIGN_DESK_HOME"] = state.path
+        let r = run(bin.path, ["list"], env: env, timeout: 60)
+        guard r.status == 0 else {
+            log("the new app's list command (\(r.status)): \(r.output)")
+            throw UpdateError("the new app does not start: see the log")
+        }
+        log("self-check ok")
     }
 
     /// Where a swap keeps the replaced app, next to the installed one.
@@ -549,10 +650,11 @@ enum UpdateWorker {
     }
 
     /// Puts `new` (staged on the same volume) in place of `installed`, and keeps the replaced
-    /// app at `previousURL`. On any error, the installed app stays. Returns where the replaced
-    /// app is.
+    /// app at `previousURL`. With `keepPrevious`, the app at `previousURL` stays, and the
+    /// replaced app stays where the swap put it. On any error, the installed app stays. Returns
+    /// where the replaced app is.
     @discardableResult
-    static func swap(new: URL, into installed: URL) throws -> URL {
+    static func swap(new: URL, into installed: URL, keepPrevious: Bool = false) throws -> URL {
         let fm = FileManager.default
         guard installed.pathExtension == "app" else { throw UpdateError("\(installed.path) is not an app") }
         let parent = installed.deletingLastPathComponent()
@@ -582,6 +684,7 @@ enum UpdateWorker {
             }
         }
         log("replaced \(installed.path)")
+        if keepPrevious { return old }
         // Keep the old app, so the owner can restore it if the new one does not work.
         let previous = previousURL(for: installed)
         do {
@@ -614,14 +717,22 @@ enum UpdateWorker {
     static var markerURL: URL { configDir.appendingPathComponent("staged.json") }
     /// The commit that source.json named before the last swap. A rollback restores it.
     static var previousCommitURL: URL { configDir.appendingPathComponent("previous-commit") }
-    /// "<count> <unix time>": the quick launches of the updated app, and the time of the last one.
+    /// "<count> <unix time> [clean]": the quick launches of the updated app, the time of the last
+    /// one, and "clean" when it ended with a clean exit.
     static var launchCountURL: URL { configDir.appendingPathComponent("launch-count") }
     /// The commit that a rollback removed. A check does not install it again.
     static var failedCommitURL: URL { configDir.appendingPathComponent("failed-commit") }
 
+    /// The commit whose allowed_signers an install still has to pin. A stop between the swap and
+    /// the pin leaves it, and the next start finishes the pin.
+    static var pendingPinURL: URL { configDir.appendingPathComponent("pin-pending") }
+
     /// The commit in failed-commit, when it is a full commit ID.
-    static func failedCommit() -> String? {
-        let text = (try? String(contentsOf: failedCommitURL, encoding: .utf8))?
+    static func failedCommit() -> String? { readCommit(failedCommitURL) }
+
+    /// The full commit ID in a file of configDir, or nil.
+    static func readCommit(_ url: URL) -> String? {
+        let text = (try? String(contentsOf: url, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let text, UpdateLogic.isCommit(text) else { return nil }
         return text
@@ -731,6 +842,43 @@ enum UpdateWorker {
         log("source.json: commit \(commit)")
     }
 
+    /// Swaps the staged `app` in, and writes `commit` to source.json. When source.json cannot
+    /// take it, it swaps back. `proven`: the running version reached a relay. An unproven version
+    /// does not replace the previous app that an earlier update kept: that one is the last known
+    /// good app, and a rollback must bring it back.
+    static func replace(_ installed: URL, with app: URL, base: UpdateLogic.Source, commit: String, proven: Bool) throws {
+        let fm = FileManager.default
+        try checkBundle(app, commit: commit)
+        // Without previous-commit, the previous app is only a leftover: a good poll deletes that
+        // file first, then the app.
+        let keep = !proven && fm.fileExists(atPath: previousURL(for: installed).path)
+            && readCommit(previousCommitURL) != nil
+        // The marker goes first: a stage that is swapped is never used again.
+        removeMarker()
+        do { try Data((commit + "\n").utf8).write(to: pendingPinURL, options: .atomic) } catch {
+            throw UpdateError("cannot write \(pendingPinURL.path): \(error.localizedDescription)")
+        }
+        do {
+            // The swap first. When source.json cannot take the new commit, swap back.
+            let old = try swap(new: app, into: installed, keepPrevious: keep)
+            do {
+                try writeSource(base, commit: commit)
+            } catch {
+                swapBack(installed, with: old)
+                throw error
+            }
+            guard keep else { return notePrevious(commit: base.commit) }
+            log("the replaced version never reached a relay: the version before it stays for a rollback")
+            try? fm.removeItem(at: launchCountURL)
+            do { try fm.removeItem(at: old) } catch {
+                log("cannot delete \(old.path): \(error.localizedDescription)")
+            }
+        } catch {
+            try? fm.removeItem(at: pendingPinURL)
+            throw error
+        }
+    }
+
     /// After the swap: keeps the commit of the replaced app for a rollback, and starts the
     /// launch count again.
     static func notePrevious(commit: String) {
@@ -748,10 +896,20 @@ enum UpdateWorker {
         for u in [launchCountURL, previousCommitURL] where fm.fileExists(atPath: u.path) { try? fm.removeItem(at: u) }
     }
 
+    /// At a clean exit (Quit, a logout, SIGTERM): the next launch is not a sign of a crash. Only
+    /// a launch that noteLaunch counted has a record. A second call changes nothing.
+    static func noteCleanExit() {
+        guard let text = try? String(contentsOf: launchCountURL, encoding: .utf8) else { return }
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard parts.count == 2 else { return }
+        try? Data("\(parts[0]) \(parts[1]) clean\n".utf8).write(to: launchCountURL, options: .atomic)
+    }
+
     /// At start, before the first poll. When an update kept the previous app, it counts this
-    /// launch. A launch less than `quickLaunch` after the one before adds 1. Any other launch
-    /// starts the count at 1. A good poll deletes the count. So each quick launch shows that the
-    /// launch before it ended before it reached a relay. When the count passes
+    /// launch. A launch less than `quickLaunch` after the one before adds 1, unless the one before
+    /// ended with a clean exit. Any other launch starts the count at 1. A good poll deletes the
+    /// count. So each counted launch shows that the launch before it crashed before it reached a
+    /// relay. When the count passes
     /// `crashLoopLaunches`, 3 launches crashed: it swaps the previous app back, keeps the failed
     /// commit in failed-commit, and restores the previous commit in source.json. True: it rolled
     /// back, and the desk must restart.
@@ -776,8 +934,7 @@ enum UpdateWorker {
             return false
         }
         log("the updated app crashed \(count - 1) times before it reached a relay: rolling back to \(previous.path)")
-        let prior = (try? String(contentsOf: previousCommitURL, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let prior = readCommit(previousCommitURL)
         guard swapBack(installed, with: previous) else { return false }
         clearRollback()
         if let data = try? Data(contentsOf: sourceURL), let s = UpdateLogic.parseSource(data) {
@@ -787,7 +944,7 @@ enum UpdateWorker {
             } catch {
                 log("cannot write \(failedCommitURL.path): \(error.localizedDescription)")
             }
-            if let prior, UpdateLogic.isCommit(prior) {
+            if let prior {
                 do { try writeSource(s, commit: prior) } catch { log(UpdateError.text(error)) }
             } else {
                 log("no valid previous commit: source.json stays")
@@ -798,23 +955,55 @@ enum UpdateWorker {
         return true
     }
 
-    /// After the swap: the pinned signers become the commit's allowed_signers, but only when the
-    /// new file also verifies the commit. Else the old file stays.
-    static func pinSigners(_ s: UpdateLogic.Source, commit: String) {
-        let t = git(s, ["ls-tree", commit, "--", "allowed_signers"])
-        guard t.status == 0, t.output.hasPrefix("100644 blob ") else {
-            log("the commit has no plain allowed_signers: the pinned file stays")
-            return
-        }
-        // stdout only, as it is: no stderr, and no trimming.
-        let b = spawn(gitPath, ["-C", s.repo] + isolatedConfig + ["cat-file", "blob", "\(commit):allowed_signers"],
-                      env: gitEnv(isolated: true), timeout: 120, stdoutOnly: true)
-        guard b.status == 0, b.raw.count < 1 << 20 else {
-            log("cannot read the allowed_signers of \(commit): the pinned file stays")
-            return
-        }
-        var content = b.raw
+    /// The allowed_signers of `commit`, as the pinned file holds it. nil: no such plain file.
+    static func signers(_ s: UpdateLogic.Source, commit: String) -> Data? {
+        guard var content = file(s, commit: commit, path: "allowed_signers") else { return nil }
         if content.last != UInt8(ascii: "\n") { content.append(UInt8(ascii: "\n")) }
+        return content
+    }
+
+    /// Set when the pinned signers are not the allowed_signers of the installed commit. For
+    /// example, a key that the commit removes signed the commit itself, so the old file stays.
+    static func signersNote(_ s: UpdateLogic.Source) -> String? {
+        guard let content = signers(s, commit: s.commit), content != (try? Data(contentsOf: signersURL)) else { return nil }
+        return "The trusted signing keys are not the ones in this version's allowed_signers. "
+            + "Sign the next release with a key that stays in that file"
+    }
+
+    /// At start: when an install stopped before it pinned the signers of its commit, pin them now.
+    /// Only for the commit of that install: a rollback must not bring an older signers file back.
+    static func finishPin(_ s: UpdateLogic.Source) {
+        if let c = readCommit(pendingPinURL), c == s.commit { pinSigners(s, commit: c) }
+        try? FileManager.default.removeItem(at: pendingPinURL)
+    }
+
+    /// Set when the LaunchAgent on this Mac is not the one of the installed commit. The desk runs
+    /// as that LaunchAgent, so it cannot load a new one itself. A Mac with no LaunchAgent has no note.
+    static func agentNote(_ s: UpdateLogic.Source) -> String? {
+        func dict(_ d: Data) -> NSDictionary? {
+            (try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any])
+                .map { NSDictionary(dictionary: $0) }
+        }
+        let installed = home.appendingPathComponent("Library/LaunchAgents/\(bundleID).plist")
+        guard let now = try? Data(contentsOf: installed),
+              let template = file(s, commit: s.commit, path: "app/desk/\(bundleID).plist") else { return nil }
+        // As app/desk/install.sh fills it in.
+        let filled = String(decoding: template, as: UTF8.self).replacingOccurrences(of: "HOME_DIR", with: home.path)
+        guard let want = dict(Data(filled.utf8)), dict(now) != want else { return nil }
+        return "This version has a new LaunchAgent. Run ./install.sh --mac to finish the update"
+    }
+
+    /// After the swap: the pinned signers become the commit's allowed_signers, but only when the
+    /// pinned file verifies the commit, and the new file verifies it too. Else the old file stays.
+    static func pinSigners(_ s: UpdateLogic.Source, commit: String) {
+        guard let content = signers(s, commit: commit) else {
+            log("cannot read a plain allowed_signers in \(commit): the pinned file stays")
+            return
+        }
+        guard verifySignature(s, commit: commit, signers: signersURL).ok else {
+            log("the pinned allowed_signers does not verify \(commit): the pinned file stays")
+            return
+        }
         let fm = FileManager.default
         let temp = configDir.appendingPathComponent("allowed_signers.new-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: temp) }
@@ -843,12 +1032,14 @@ enum UpdateWorker {
 final class Updater: ObservableObject {
     static let autoKey = "autoUpdate"
     static let checkInterval: TimeInterval = 6 * 3600
-    static let retryInterval: TimeInterval = 5 * 60
+    static let retryInterval = UpdateLogic.retryInterval
 
     enum Phase: Equatable {
         case idle
         case checking
         case upToDate
+        /// The newest commit is trusted, but its subject does not mark a release.
+        case notRelease(String)
         case available(String)
         /// Built, but an approval card was open. It tries again later.
         case waiting(String)
@@ -869,6 +1060,13 @@ final class Updater: ObservableObject {
     @Published private(set) var phoneNote: String?
     /// Set when the installed app's commit is not the one in source.json.
     @Published private(set) var mismatchNote: String?
+    /// Set when the pinned signers are not the ones of the installed commit.
+    @Published private(set) var signersNote: String?
+    /// Set when the installed commit needs a LaunchAgent that is not on this Mac.
+    @Published private(set) var agentNote: String?
+    /// The available commit that a rollback removed before. Only a check that the owner started
+    /// offers it again.
+    @Published private(set) var crashedBefore: String?
     /// The commit this process put in place. Set: the swap is done and a restart is pending.
     @Published private(set) var installedCommit: String?
     /// CFBundleShortVersionString, or empty.
@@ -880,9 +1078,13 @@ final class Updater: ObservableObject {
     private let stamped: String?
     private var nextAuto = Date().addingTimeInterval(60)
     private var loop: Task<Void, Never>?
+    /// Automatic checks in a row that failed.
+    private var autoFailures = 0
     private var sawGoodPoll = false
-    /// The start-up cleanup of old stage folders. An install waits for it.
+    /// The start-up work on old stage folders and on an install that stopped early. An install
+    /// waits for it.
     private var cleanup: Task<Void, Never>?
+    private var termSource: DispatchSourceSignal?
 
     init() {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
@@ -925,7 +1127,9 @@ final class Updater: ObservableObject {
     var summary: String {
         var s = UpdateLogic.label(version: current, commit: runningCommit) + "."
         if let why = unavailableReason { return s + " " + why }
-        if installedCommit == nil, let m = mismatchNote { s += " \(m)." }
+        if installedCommit == nil {
+            for note in [mismatchNote, agentNote, signersNote] { if let note { s += " \(note)." } }
+        }
         if let c = installedCommit {
             return s + " Commit \(UpdateLogic.short(c)) is installed. Restart pending: quit and open SE Sign Desk to finish."
         }
@@ -933,8 +1137,11 @@ final class Updater: ObservableObject {
         case .idle: if lastChecked == nil { s += " Not checked yet." }
         case .checking: s += " Checking for updates."
         case .upToDate: s += " Up to date."
-        case .available(let c): s += " Commit \(UpdateLogic.short(c)) is available."
-        case .waiting(let c): s += " Commit \(UpdateLogic.short(c)) installs when the approval card closes."
+        case .notRelease(let c): s += " The newest commit \(UpdateLogic.short(c)) is not a release."
+        case .available(let c):
+            s += " Commit \(UpdateLogic.short(c)) is available."
+            if c == crashedBefore { s += " Warning: it crashed at launch before, and the desk rolled it back." }
+        case .waiting(let c): s += " Commit \(UpdateLogic.short(c)) installs when the approval card closes and no key change runs."
         case .installing(let step): s += " Installing: \(step)."
         case .refused(let e): s += " \(e)."
         case .failed(let e): s += " Update failed: \(e)."
@@ -968,12 +1175,51 @@ final class Updater: ObservableObject {
         guard loop == nil else { return }
         let auto = UserDefaults.standard.bool(forKey: Self.autoKey) ? "on" : "off"
         log(unavailableReason ?? "commit \(runningCommit ?? "?"), automatic updates \(auto)")
+        watchForExit()
+        finishInstall()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
                 guard let self else { return }
                 await self.tick()
             }
+        }
+    }
+
+    /// Records a clean exit: Quit and a logout (AppKit posts the notification), and SIGTERM from
+    /// launchd, which AppKit does not see.
+    private func watchForExit() {
+        // NSApplication.willTerminateNotification. The app never removes this observer.
+        _ = NotificationCenter.default.addObserver(forName: Notification.Name("NSApplicationWillTerminateNotification"),
+                                                   object: nil, queue: nil) { _ in UpdateWorker.noteCleanExit() }
+        // An empty handler, not SIG_IGN: a child process would inherit SIG_IGN.
+        signal(SIGTERM) { _ in }
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        source.setEventHandler {
+            UpdateWorker.noteCleanExit()
+            // Then end as before: by the signal.
+            signal(SIGTERM, SIG_DFL)
+            kill(getpid(), SIGTERM)
+        }
+        source.resume()
+        termSource = source
+    }
+
+    /// At start: finishes the pin of an install that stopped early, and sets the notes on what the
+    /// update did not change.
+    private func finishInstall() {
+        guard canUpdate, installedCommit == nil, let src = source else { return }
+        let mark = stamped, before = cleanup
+        cleanup = Task { [weak self] in
+            await before?.value
+            let notes = await Task.detached { () -> (signers: String?, agent: String?) in
+                guard let s = try? UpdateWorker.base(src, stamped: mark) else { return (nil, nil) }
+                UpdateWorker.finishPin(s)
+                return (UpdateWorker.signersNote(s), UpdateWorker.agentNote(s))
+            }.value
+            for n in [notes.signers, notes.agent] { if let n { UpdateWorker.log(n) } }
+            self?.signersNote = notes.signers
+            self?.agentNote = notes.agent
         }
     }
 
@@ -989,16 +1235,23 @@ final class Updater: ObservableObject {
         }
         guard UserDefaults.standard.bool(forKey: Self.autoKey) else { return }
         nextAuto = Date().addingTimeInterval(Self.checkInterval)
-        guard let c = await check() else {
-            if case .failed = phase { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
+        guard let c = await check(automatic: true) else {
+            if case .failed = phase {
+                autoFailures += 1
+                nextAuto = Date().addingTimeInterval(UpdateLogic.retryDelay(failures: autoFailures))
+            } else {
+                autoFailures = 0
+            }
             return
         }
         if await install(c) == .deferred { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
     }
 
-    /// Fetches the branch, and checks its newest commit. Returns it when it can be installed.
+    /// Fetches the branch, and checks its newest commit. Returns it when it can be installed. An
+    /// automatic check skips a commit that a rollback removed. The owner's check offers it again,
+    /// with a warning.
     @discardableResult
-    func check() async -> String? {
+    func check(automatic: Bool = false) async -> String? {
         guard !busy else { return nil }
         reload()
         guard canUpdate, let src = source else { return nil }
@@ -1012,9 +1265,11 @@ final class Updater: ObservableObject {
                      UpdateWorker.failedCommit())
             }.value
             lastChecked = Date()
+            autoFailures = 0
             phoneNote = found.phoneStale ? "iPhone app: rebuild with ./install.sh --phone" : nil
-            // A rollback removed this commit: do not install it again.
-            if found.candidate, found.newest == failed {
+            crashedBefore = found.newest == failed ? failed : nil
+            // A rollback removed this commit: do not install it again by itself.
+            if automatic, found.candidate, found.newest == failed {
                 log("commit \(found.newest) crashed at launch and rolled back: skipped")
                 phase = .refused("Skipped \(UpdateLogic.short(found.newest)): it crashed at launch")
                 return nil
@@ -1023,6 +1278,11 @@ final class Updater: ObservableObject {
                 log("commit \(found.newest) is available")
                 phase = .available(found.newest)
                 return found.newest
+            }
+            if found.unreleased {
+                log("commit \(found.newest) is not a release: its subject does not start with \"\(UpdateLogic.releasePrefix)\"")
+                phase = .notRelease(found.newest)
+                return nil
             }
             log("up to date (\(runningCommit ?? src.commit))")
             phase = .upToDate
@@ -1064,6 +1324,9 @@ final class Updater: ObservableObject {
                 guard try UpdateWorker.verify(b, newest: commit) else {
                     throw UpdateError("commit \(short) is older than the installed commit")
                 }
+                guard try UpdateWorker.isRelease(b, commit: commit) else {
+                    throw UpdateError("commit \(short) is not a release", refused: true)
+                }
                 return b
             }.value
             let app: URL
@@ -1087,29 +1350,21 @@ final class Updater: ObservableObject {
                     return app
                 }.value
             }
+            phase = .installing("testing the new app")
+            try await Task.detached { try UpdateWorker.selfCheck(app, commit: commit) }.value
             phase = .installing("waiting for the approval card to close")
             guard await holdGate() else {
                 // Keep the build: the next attempt uses it, at the retry interval.
-                log("deferred: an approval card is open")
+                log("deferred: an approval card is open, or a key change runs")
                 phase = .waiting(commit)
                 nextAuto = Date().addingTimeInterval(Self.retryInterval)
                 return .deferred
             }
             phase = .installing("replacing the app")
             do {
+                let proven = sawGoodPoll
                 try await Task.detached {
-                    try UpdateWorker.checkBundle(app, commit: commit)
-                    // The marker goes first: a stage that is swapped is never used again.
-                    UpdateWorker.removeMarker()
-                    // The swap first. When source.json cannot take the new commit, swap back.
-                    let old = try UpdateWorker.swap(new: app, into: installed)
-                    do {
-                        try UpdateWorker.writeSource(base, commit: commit)
-                    } catch {
-                        UpdateWorker.swapBack(installed, with: old)
-                        throw error
-                    }
-                    UpdateWorker.notePrevious(commit: base.commit)
+                    try UpdateWorker.replace(installed, with: app, base: base, commit: commit, proven: proven)
                 }.value
             } catch {
                 PollGate.shared.release()
@@ -1119,7 +1374,9 @@ final class Updater: ObservableObject {
             mismatchNote = nil
             let used = stage
             await Task.detached {
-                UpdateWorker.pinSigners(base, commit: commit)
+                var now = base
+                now.commit = commit
+                UpdateWorker.finishPin(now)
                 // Empty now, unless the old app could not move to the previous-version path.
                 if (try? FileManager.default.contentsOfDirectory(atPath: used.path))?.isEmpty == true {
                     try? FileManager.default.removeItem(at: used)
@@ -1144,22 +1401,20 @@ final class Updater: ObservableObject {
     }
 
     /// After each poll. At the first poll that reaches a relay, this version works: delete the
-    /// previous version that an update kept. When an update installed this version, and it is
-    /// not the failed commit, the failed commit goes too.
+    /// previous version that an update kept. When an update installed this version, the failed
+    /// commit goes too: it is an older one, or it works now.
     func notePoll(reachable: [String: Bool]) {
         guard !sawGoodPoll, installedCommit == nil, reachable.values.contains(true) else { return }
         sawGoodPoll = true
         let installed = Bundle.main.bundleURL
         guard installed.pathExtension == "app" else { return }
         let previous = UpdateWorker.previousURL(for: installed)
-        let running = runningCommit
         Task.detached {
+            // Without previous-commit, the previous app is a leftover, for example of a rollback.
+            let updated = UpdateWorker.readCommit(UpdateWorker.previousCommitURL) != nil
             UpdateWorker.clearRollback()
             guard FileManager.default.fileExists(atPath: previous.path) else { return }
-            if let failed = UpdateWorker.failedCommit(), let running,
-               !UpdateLogic.stampMatches(running, commit: failed), running != failed {
-                UpdateWorker.clearFailedCommit()
-            }
+            if updated { UpdateWorker.clearFailedCommit() }
             do {
                 try FileManager.default.removeItem(at: previous)
                 UpdateWorker.log("this version works: deleted \(previous.path)")
@@ -1169,7 +1424,8 @@ final class Updater: ObservableObject {
         }
     }
 
-    /// Waits up to 30 s for the poll loop to be between two polls, then holds it there.
+    /// Waits up to 30 s for the poll loop to be between two polls with no key change, then holds
+    /// it there.
     private func holdGate() async -> Bool {
         for _ in 0..<60 {
             if PollGate.shared.tryHold() { return true }
