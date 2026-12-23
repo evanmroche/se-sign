@@ -31,9 +31,11 @@ public struct SSHPublicKey: Equatable {
             let e = try r.mpint()
             let n = try r.mpint()
             guard n.count >= 256 else { throw WireError("RSA key shorter than 2048 bits") }
+            // OpenSSH's own limit is 16384 bits. A larger key only makes the check slow.
+            guard n.count <= 2048, e.count <= 8 else { throw WireError("RSA key too large") }
             kind = .rsa(e: e, n: n)
         default:
-            throw WireError("unsupported key type \(type)")
+            throw WireError("unsupported key type \(ShownText.clean(type, max: 64))")
         }
         guard r.atEnd else { throw WireError("trailing bytes in public key") }
         self.type = type
@@ -48,6 +50,37 @@ public struct SSHPublicKey: Equatable {
         }
         try self.init(blob: blob)
         guard type == parts[0] else { throw WireError("key type does not match the line") }
+    }
+
+    /// The plain key of a server's host key blob, which can be a plain key or a host certificate
+    /// (PROTOCOL.certkeys). A server with a certificate proves that it holds the plain key inside,
+    /// and its pin is that key's fingerprint. This does not check who signed the certificate, its
+    /// names, or its dates: the pin decides which host it is.
+    public static func hostKey(blob: Data) throws -> (key: SSHPublicKey, isCertificate: Bool) {
+        var r = SSHReader(blob)
+        let plainType: String, fields: Int
+        switch try r.text() {
+        case "ssh-ed25519-cert-v01@openssh.com": (plainType, fields) = ("ssh-ed25519", 1)
+        case "ecdsa-sha2-nistp256-cert-v01@openssh.com": (plainType, fields) = ("ecdsa-sha2-nistp256", 2)
+        case "ecdsa-sha2-nistp384-cert-v01@openssh.com": (plainType, fields) = ("ecdsa-sha2-nistp384", 2)
+        case "ecdsa-sha2-nistp521-cert-v01@openssh.com": (plainType, fields) = ("ecdsa-sha2-nistp521", 2)
+        case "ssh-rsa-cert-v01@openssh.com": (plainType, fields) = ("ssh-rsa", 2)
+        default: return (try SSHPublicKey(blob: blob), false)
+        }
+        _ = try r.string() // nonce
+        var plain = SSHWriter()
+        plain.string(plainType)
+        for _ in 0..<fields { plain.string(try r.string()) }
+        _ = try r.uint64() // serial
+        guard try r.uint32() == 2 else { throw WireError("not a host certificate") } // SSH_CERT_TYPE_HOST
+        _ = try r.string() // key ID
+        _ = try r.string() // principals
+        _ = try r.uint64() // valid after
+        _ = try r.uint64() // valid before
+        // Critical options, extensions, reserved, signature key, signature.
+        for _ in 0..<5 { _ = try r.string() }
+        guard r.atEnd else { throw WireError("trailing bytes in host certificate") }
+        return (try SSHPublicKey(blob: plain.data), true)
     }
 
     /// "SHA256:<base64 without padding>", as `ssh-keygen -l` prints it.
