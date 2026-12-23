@@ -27,9 +27,29 @@ public enum Keys {
         (Bundle.main.object(forInfoDictionaryKey: "SESignKeychainGroup") as? String) ?? ""
     }
 
-    /// Makes a new key. It replaces any key with the same name.
-    public static func create(_ k: PhoneKey) throws {
-        delete(k)
+    /// For tests: replace the keychain calls that can fail.
+    static var copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
+    static var createRandomKey: (CFDictionary, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> SecKey? = SecKeyCreateRandomKey
+
+    /// Makes a new key. It replaces any key with the same name, or refuses to when `replacing`
+    /// is false.
+    ///
+    /// The old key goes only after the keychain was read and the same creation worked under a
+    /// trial tag. So no passcode, no enrolled face, or a keychain error leaves the old key as it is.
+    public static func create(_ k: PhoneKey, replacing: Bool = true) throws {
+        if try lookUp(k) != nil {
+            guard replacing else { throw KeyError("The key \(k.raw) already exists.") }
+            // Not a key name, so a trial key that a crash left behind is never listed.
+            let trial = Data((k.tagString() + ".trial").utf8)
+            delete(tag: trial)
+            try make(k, tag: trial)
+            delete(tag: trial)
+            guard delete(k) else { throw KeyError("The keychain did not delete the old key \(k.raw).") }
+        }
+        try make(k, tag: k.tag)
+    }
+
+    private static func make(_ k: PhoneKey, tag: Data) throws {
         var err: Unmanaged<CFError>?
         // Login and git keys: Face ID on every use, and a new enrolment kills them.
         // Transport key: no Face ID, readable after the first unlock, so the service extension
@@ -49,20 +69,23 @@ public enum Keys {
             kSecAttrAccessGroup as String: keychainGroup,
             kSecPrivateKeyAttrs as String: [
                 kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: k.tag,
+                kSecAttrApplicationTag as String: tag,
                 kSecAttrAccessControl as String: ac,
                 kSecAttrAccessGroup as String: keychainGroup,
             ] as [String: Any],
         ]
-        guard SecKeyCreateRandomKey(attrs as CFDictionary, &err) != nil else {
+        guard createRandomKey(attrs as CFDictionary, &err) != nil else {
             throw err!.takeRetainedValue() as Error
         }
     }
 
     /// Destroys the key. True when no key with this tag is left.
     @discardableResult
-    public static func delete(_ k: PhoneKey) -> Bool {
-        let q: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: k.tag,
+    public static func delete(_ k: PhoneKey) -> Bool { delete(tag: k.tag) }
+
+    @discardableResult
+    private static func delete(tag: Data) -> Bool {
+        let q: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: tag,
                                 kSecAttrAccessGroup as String: keychainGroup]
         let status = SecItemDelete(q as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
@@ -78,7 +101,7 @@ public enum Keys {
             kSecReturnAttributes as String: true,
         ]
         var items: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &items) == errSecSuccess,
+        guard copyMatching(q as CFDictionary, &items) == errSecSuccess,
               let rows = items as? [[String: Any]] else { return [] }
         return rows.compactMap { $0[kSecAttrApplicationTag as String] as? Data }
     }
@@ -101,7 +124,10 @@ public enum Keys {
         }
     }
 
-    static func load(_ k: PhoneKey) -> SecKey? {
+    static func load(_ k: PhoneKey) -> SecKey? { try? lookUp(k) }
+
+    /// The key, or nil when the keychain says that there is none. Throws on any other answer.
+    private static func lookUp(_ k: PhoneKey) throws -> SecKey? {
         let q: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -110,11 +136,17 @@ public enum Keys {
             kSecReturnRef as String: true,
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let item else { return nil }
+        let status = copyMatching(q as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let item else { throw KeyError("Cannot read the keychain (\(status)).") }
         return (item as! SecKey)
     }
 
-    public static func exists(_ k: PhoneKey) -> Bool { load(k) != nil }
+    /// False only when the keychain says that there is no such key. A keychain that cannot be
+    /// read does not make the key look missing.
+    public static func exists(_ k: PhoneKey) -> Bool {
+        do { return try lookUp(k) != nil } catch { return true }
+    }
 
     /// "akpu" -> "passcode set, this device only". The code is the first field of the access
     /// control's description, for example "<SecAccessControlRef: akpu;od(...)>".
