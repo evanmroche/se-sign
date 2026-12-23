@@ -66,6 +66,33 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     /// Only the desk app sets and uses it, as the fallback when `url` cannot be reached
     /// (design: "Offline fallback"). Nil in files from before, and always nil on the iPhone.
     public var localURL: URL?
+    /// When the relay first took a call signed with v2, without a v1 call after it. Nil in files
+    /// from before.
+    public var authV2Since: Date?
+    /// True when v2 has worked for more than `authV2Settle`. This device then never sends v1 to
+    /// this relay again. A new pairing starts without the mark. Nil in files from before.
+    public var authV2: Bool?
+
+    /// A relay update that rolls back does so soon. The mark waits for this time, so a relay that
+    /// went back to v1 does not lock the device out.
+    static let authV2Settle: TimeInterval = 3600
+
+    /// Records that the relay took a call of this version. True when that changed the record.
+    mutating func noteAuth(_ version: RelayClient.AuthVersion, now: Date = Date()) -> Bool {
+        guard authV2 != true else { return false }
+        guard version == .v2 else {
+            defer { authV2Since = nil }
+            return authV2Since != nil
+        }
+        // A start in the future comes from a clock that was wrong.
+        guard let since = authV2Since, since <= now else {
+            authV2Since = now
+            return true
+        }
+        guard now.timeIntervalSince(since) > Self.authV2Settle else { return false }
+        authV2 = true
+        return true
+    }
 
     public var id: String { rk }
 

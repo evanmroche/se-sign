@@ -1,0 +1,187 @@
+import CryptoKit
+import Foundation
+import XCTest
+@testable import SESignCore
+
+/// A small HTTP/1.1 server on loopback for the tests of RelayClient. It checks the request
+/// signature as a relay does: `.old` knows only v1, `.new` takes v2, then v1, and refuses v1
+/// from a device that has used v2.
+final class FakeRelay: @unchecked Sendable {
+    enum Mode { case old, new }
+
+    struct Call { var method, path: String; var version: Int?; var body: Data; var connection: Int }
+
+    enum Reply {
+        case json(Int, String)
+        /// With a signature for another path or none, and more headers.
+        case raw(Int, String, signature: String?, headers: [String: String])
+        /// Headers, then one byte in each interval.
+        case trickle(TimeInterval)
+        /// Headers without a length, then bytes without an end.
+        case endless
+        /// Nothing at all.
+        case silent
+        /// Closes the connection with no answer.
+        case hangUp
+    }
+
+    let key = Curve25519.Signing.PrivateKey()
+    let port: Int
+    private let fd: Int32
+    private let lock = NSLock()
+    private var _calls: [Call] = []
+    private var _mode: Mode
+    private var _handler: ((Call) -> Reply?)?
+    private var markedV2 = false
+    private var nonces = Set<String>()
+    private var device: P256.Signing.PublicKey?
+
+    init(_ mode: Mode, device: P256.Signing.PublicKey?) throws {
+        _ = signal(SIGPIPE, SIG_IGN)
+        _mode = mode
+        self.device = device
+        fd = socket(AF_INET, 1, 0) // SOCK_STREAM
+        var a = sockaddr_in()
+        a.sin_family = sa_family_t(AF_INET)
+        a.sin_addr.s_addr = UInt32(0x7f00_0001).bigEndian
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let fd = fd
+        let ok = withUnsafeMutablePointer(to: &a) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) == 0 && listen(fd, 16) == 0 && getsockname(fd, $0, &len) == 0 }
+        }
+        guard ok else { throw WireError("the fake relay cannot listen") }
+        port = Int(UInt16(bigEndian: a.sin_port))
+        Thread.detachNewThread { [weak self] in
+            var n = 0
+            while true {
+                let c = accept(fd, nil, nil)
+                guard c >= 0 else { return }
+                n += 1
+                let id = n
+                Thread.detachNewThread { [weak self] in
+                    while let self, self.serve(c, id) {}
+                    close(c)
+                }
+            }
+        }
+    }
+
+    func stop() { shutdown(fd, 2); close(fd) }
+
+    var url: URL { URL(string: "http://127.0.0.1:\(port)")! }
+    var relay: Relay { Relay(name: "vm", url: url, key: key.publicKey.rawRepresentation.base64URL) }
+    var calls: [Call] { lock.lock(); defer { lock.unlock() }; return _calls }
+    /// The signature version of each call, for example [2, 1].
+    var versions: [Int?] { calls.map(\.version) }
+    var mode: Mode {
+        get { lock.lock(); defer { lock.unlock() }; return _mode }
+        set { lock.lock(); _mode = newValue; lock.unlock() }
+    }
+    /// Answers in place of the relay's own answer when it returns one.
+    var handler: ((Call) -> Reply?)? {
+        get { lock.lock(); defer { lock.unlock() }; return _handler }
+        set { lock.lock(); _handler = newValue; lock.unlock() }
+    }
+    func clear() { lock.lock(); _calls = []; lock.unlock() }
+
+    func signature(_ path: String, _ body: String) -> String {
+        try! key.signature(for: Data("se-sign-relay-v1\n\(path)\n\(body)".utf8)).base64EncodedString()
+    }
+
+    /// Reads one call and answers it. False when the connection is done.
+    private func serve(_ c: Int32, _ connection: Int) -> Bool {
+        var buf = Data()
+        let end = Data("\r\n\r\n".utf8)
+        while buf.range(of: end) == nil { guard Self.more(c, &buf) else { return false } }
+        let r = buf.range(of: end)!
+        let lines = String(decoding: buf[..<r.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        var h: [String: String] = [:]
+        for l in lines.dropFirst() {
+            let p = l.split(separator: ":", maxSplits: 1)
+            if p.count == 2 { h[p[0].lowercased()] = p[1].trimmingCharacters(in: .whitespaces) }
+        }
+        var body = Data(buf[r.upperBound...])
+        while body.count < Int(h["content-length"] ?? "0")! { guard Self.more(c, &body) else { return false } }
+        let first = lines[0].split(separator: " ").map(String.init)
+        let (version, ok) = check(first[0], first[1], h, body)
+        let call = Call(method: first[0], path: first[1], version: version, body: body, connection: connection)
+        lock.lock()
+        _calls.append(call)
+        let handler = _handler
+        lock.unlock()
+        return write(handler?(call) ?? answer(call, ok), to: c, path: call.path)
+    }
+
+    private static func more(_ c: Int32, _ buf: inout Data) -> Bool {
+        var b = [UInt8](repeating: 0, count: 65536)
+        let n = read(c, &b, b.count)
+        guard n > 0 else { return false }
+        buf.append(contentsOf: b[..<n])
+        return true
+    }
+
+    /// The version that verified, and whether the relay takes it (decision D2).
+    private func check(_ method: String, _ path: String, _ h: [String: String], _ body: Data) -> (Int?, Bool) {
+        guard let time = h["se-sign-time"], let nonce = h["se-sign-nonce"], let sig = h["se-sign-auth"].flatMap({ Data(base64Encoded: $0) }),
+              let device, let s = try? P256.Signing.ECDSASignature(derRepresentation: sig) else { return (nil, false) }
+        let rest = "\(method)\n\(path)\n\(time)\n\(nonce)\n\(Data(SHA256.hash(data: body)).hex)"
+        let v2 = device.isValidSignature(s, for: Data("se-sign-phone-v2\n\(relay.rk)\n\(rest)".utf8))
+        let v1 = device.isValidSignature(s, for: Data("se-sign-phone-v1\n\(rest)".utf8))
+        lock.lock(); defer { lock.unlock() }
+        guard v1 || v2, _mode == .new || v1, !(v1 && markedV2 && _mode == .new), nonces.insert(nonce).inserted else { return (v2 ? 2 : (v1 ? 1 : nil), false) }
+        if v2 { markedV2 = true }
+        return (v2 ? 2 : 1, true)
+    }
+
+    private func answer(_ c: Call, _ ok: Bool) -> Reply {
+        guard ok else { return .json(401, #"{"error":"unauthorized"}"#) }
+        switch (c.method, c.path) {
+        case ("GET", "/v1/requests"): return .json(200, #"{"requests":[]}"#)
+        case ("POST", "/v1/token"), ("POST", "/v1/presence"): return .json(200, #"{"ok":true}"#)
+        case ("POST", "/v1/keys"):
+            let sent = (try? JSONDecoder().decode([String: [String: String]].self, from: c.body))?["keys"] ?? [:]
+            return .json(200, #"{"keys":["\#(sent.keys.sorted().joined(separator: #"",""#))"],"ok":true}"#)
+        case ("DELETE", "/v1/device") where mode == .new:
+            lock.lock(); device = nil; lock.unlock()
+            return .json(200, #"{"ok":true}"#)
+        default: return .json(404, #"{"error":"not found"}"#)
+        }
+    }
+
+    private func write(_ r: Reply, to c: Int32, path: String) -> Bool {
+        func put(_ d: Data) -> Bool {
+            var off = 0
+            while off < d.count {
+                let n = d.withUnsafeBytes { send(c, $0.baseAddress! + off, d.count - off, 0) }
+                guard n > 0 else { return false }
+                off += n
+            }
+            return true
+        }
+        func head(_ status: Int, _ h: [String: String]) -> Data {
+            Data(("HTTP/1.1 \(status) X\r\n" + h.map { "\($0): \($1)\r\n" }.joined() + "\r\n").utf8)
+        }
+        switch r {
+        case .json(let status, let body):
+            return put(head(status, ["Content-Length": "\(body.utf8.count)", "SE-Sign-Signature": signature(path, body)]) + Data(body.utf8))
+        case .raw(let status, let body, let sig, var h):
+            h["Content-Length"] = "\(body.utf8.count)"
+            h["SE-Sign-Signature"] = sig
+            return put(head(status, h) + Data(body.utf8))
+        case .trickle(let every):
+            guard put(head(200, ["Content-Length": "1000000"])) else { return false }
+            while put(Data("x".utf8)) { Thread.sleep(forTimeInterval: every) }
+            return false
+        case .endless:
+            guard put(head(200, ["Connection": "close"])) else { return false }
+            let block = Data(repeating: 0x20, count: 1 << 16)
+            while put(block) {}
+            return false
+        case .silent:
+            var b = Data()
+            while Self.more(c, &b) {}
+            return false
+        case .hangUp: return false
+        }
+    }
+}
