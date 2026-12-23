@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"sync"
@@ -32,6 +33,42 @@ const (
 // tokenLifetime is how long one JWT is used. Apple refuses tokens older than
 // an hour.
 const tokenLifetime = 50 * time.Minute
+
+const (
+	// maxAttempts is how often one push is tried.
+	maxAttempts = 3
+	// attemptTimeout ends an attempt on a connection that gives no answer.
+	attemptTimeout = 5 * time.Second
+	// expiredRenewGap and invalidRenewGap are the shortest times between two JWTs that a
+	// refusal forces. Apple limits how often a provider may change its token. An invalid
+	// token usually means a wrong key or team, which a new token does not fix.
+	expiredRenewGap = time.Minute
+	invalidRenewGap = 20 * time.Minute
+)
+
+// backoff is the wait before the second and the third attempt.
+var backoff = [maxAttempts - 1]time.Duration{500 * time.Millisecond, 2 * time.Second}
+
+// ErrUnregistered means that APNs no longer takes this device token for this app and
+// environment. More pushes to the token are useless. Test for it with errors.Is.
+var ErrUnregistered = errors.New("apns: the device token is not registered")
+
+// statusError is an answer from APNs that is not 200.
+type statusError struct {
+	status     int
+	reason     string
+	retryAfter time.Duration
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("apns: status %d: %s", e.status, e.reason)
+}
+
+// Is makes errors.Is(err, ErrUnregistered) true for the answers that mean a dead token.
+func (e *statusError) Is(target error) bool {
+	return target == ErrUnregistered && (e.status == http.StatusGone ||
+		e.status == http.StatusBadRequest && (e.reason == "BadDeviceToken" || e.reason == "DeviceTokenNotForTopic"))
+}
 
 // Notification is what one push carries. It holds the request ID only, never
 // the data to sign.
@@ -49,14 +86,18 @@ type Client struct {
 	Topic   string
 	ProdURL string
 	DevURL  string
-	HTTP    *http.Client
-	Now     func() time.Time
+	// HTTP is replaced by a copy with a new transport after a network error. Set it only
+	// before the first push.
+	HTTP *http.Client
+	Now  func() time.Time
 
 	key *ecdsa.PrivateKey
 
 	mu       sync.Mutex
 	token    string
 	tokenIat time.Time
+	// forcedAt is when a refusal last forced a new token.
+	forcedAt time.Time
 }
 
 // LoadKey reads a PKCS#8 .p8 file that holds a P-256 private key.
@@ -94,8 +135,14 @@ func New(key *ecdsa.PrivateKey, keyID, teamID, topic string) *Client {
 		ProdURL: ProductionURL,
 		DevURL:  DevelopmentURL,
 		HTTP: &http.Client{
-			Timeout:   15 * time.Second,
-			Transport: &http.Transport{ForceAttemptHTTP2: true},
+			Timeout: 15 * time.Second,
+			Transport: &http.Transport{
+				ForceAttemptHTTP2:   true,
+				TLSHandshakeTimeout: 10 * time.Second,
+				IdleConnTimeout:     90 * time.Second,
+				// A ping finds a connection that died while it was idle.
+				HTTP2: &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 5 * time.Second},
+			},
 		},
 		Now: time.Now,
 		key: key,
@@ -106,10 +153,44 @@ func New(key *ecdsa.PrivateKey, keyID, teamID, topic string) *Client {
 func (c *Client) Token() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.Now()
-	if c.token != "" && now.Sub(c.tokenIat) < tokenLifetime {
+	now := c.wallNow()
+	if c.token != "" && within(now, c.tokenIat, tokenLifetime) {
 		return c.token, nil
 	}
+	return c.newTokenLocked(now)
+}
+
+// renewToken replaces the token that APNs refused and reports whether there is another one
+// to try. It makes no new token when the last forced one is less than gap ago.
+func (c *Client) renewToken(refused string, gap time.Duration) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.token != refused {
+		return true, nil // another push renewed it
+	}
+	now := c.wallNow()
+	if !c.forcedAt.IsZero() && within(now, c.forcedAt, gap) {
+		return false, nil
+	}
+	if _, err := c.newTokenLocked(now); err != nil {
+		return false, err
+	}
+	c.forcedAt = now
+	return true, nil
+}
+
+// wallNow is the wall-clock time. Go's monotonic clock stops while the machine sleeps, so an
+// age measured with it can be hours too small.
+func (c *Client) wallNow() time.Time { return c.Now().Round(0) }
+
+// within reports whether now is less than d after start. A start in the future means that the
+// clock was set back, and does not count.
+func within(now, start time.Time, d time.Duration) bool {
+	age := now.Sub(start)
+	return age >= 0 && age < d
+}
+
+func (c *Client) newTokenLocked(now time.Time) (string, error) {
 	t, err := MakeJWT(c.key, c.KeyID, c.TeamID, now)
 	if err != nil {
 		return "", err
@@ -219,56 +300,164 @@ func (c *Client) Clear(ctx context.Context, env, deviceToken string, n Notificat
 	return c.post(ctx, env, deviceToken, Notification{ID: n.ID + "-clear", RK: n.RK}, body, "background", "5", exp)
 }
 
+// post sends one push. It tries again, in the time that ctx leaves, after a network error, a
+// temporary error at APNs, and a refused JWT.
 func (c *Client) post(ctx context.Context, env, deviceToken string, n Notification, body []byte, pushType, prio, expiration string) error {
 	base := c.DevURL
 	if env == "production" {
 		base = c.ProdURL
 	}
-	tok, err := c.Token()
-	if err != nil {
-		return err
-	}
-	// A kept-alive HTTP/2 connection can die without a word when the network changes (a VPN
-	// reconnects, the Mac wakes). A request on it then hangs until its deadline. So each attempt
-	// gets 5 seconds, and a network error drops idle connections and tries once more on a new one.
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if ctx.Err() != nil {
-			break
+	newRequest := func(tok string) (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodPost, base+"/3/device/"+deviceToken, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
 		}
-		actx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		retry, err := c.send(actx, base, deviceToken, tok, body, n, pushType, prio, expiration)
-		cancel()
-		if err == nil || !retry {
+		req.Header.Set("authorization", "bearer "+tok)
+		req.Header.Set("apns-topic", c.Topic)
+		req.Header.Set("apns-push-type", pushType)
+		req.Header.Set("apns-priority", prio)
+		req.Header.Set("apns-expiration", expiration)
+		req.Header.Set("apns-collapse-id", n.ID)
+		req.Header.Set("content-type", "application/json")
+		return req, nil
+	}
+	renewed, throttled := false, false
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("apns: not sent: %w", err)
+		}
+		tok, err := c.Token()
+		if err != nil {
 			return err
 		}
-		lastErr = err
-		c.HTTP.CloseIdleConnections()
+		req, err := newRequest(tok)
+		if err != nil {
+			return err
+		}
+		hc := c.client()
+		err = send(ctx, hc, req)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() == context.Canceled {
+			return err // the caller gave up, which says nothing about the connection
+		}
+
+		var wait time.Duration
+		if attempt < len(backoff) {
+			wait = backoff[attempt]
+		}
+		var se *statusError
+		switch {
+		case !errors.As(err, &se):
+			// A kept-alive HTTP/2 connection can die without a word when the network changes (a
+			// VPN reconnects, the Mac wakes). A request on it then hangs until its deadline. So
+			// the next attempt, and the next push, get a new connection.
+			c.dropConnections(hc)
+			if errors.Is(err, context.DeadlineExceeded) {
+				wait = 0 // the attempt waited long enough
+			}
+		case se.status == http.StatusForbidden && (se.reason == "ExpiredProviderToken" || se.reason == "InvalidProviderToken"):
+			if renewed {
+				return err
+			}
+			renewed = true
+			gap := expiredRenewGap
+			if se.reason == "InvalidProviderToken" {
+				gap = invalidRenewGap
+			}
+			if ok, terr := c.renewToken(tok, gap); terr != nil || !ok {
+				return errors.Join(err, terr)
+			}
+			wait = 0
+		case se.status == http.StatusTooManyRequests && se.reason == "TooManyRequests" && !throttled:
+			// Too many pushes to this device: one more try, after the longer wait.
+			throttled = true
+			wait = max(backoff[len(backoff)-1], se.retryAfter)
+		case se.status >= 500:
+			if se.reason == "Shutdown" {
+				c.dropConnections(hc)
+			}
+			wait = max(wait, se.retryAfter)
+		default:
+			return err
+		}
+		if attempt+1 >= maxAttempts || !sleep(ctx, wait) {
+			return err
+		}
 	}
-	return lastErr
 }
 
-// send makes one attempt. retry is true for a network error, false for an answer from APNs.
-func (c *Client) send(ctx context.Context, base, deviceToken, tok string, body []byte, n Notification, pushType, prio, expiration string) (retry bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/3/device/"+deviceToken, bytes.NewReader(body))
-	if err != nil {
-		return false, err
+// sleep waits d. It returns false, at once if it can, when ctx ends first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	if end, ok := ctx.Deadline(); ok && time.Until(end) <= d {
+		return false
 	}
-	req.Header.Set("authorization", "bearer "+tok)
-	req.Header.Set("apns-topic", c.Topic)
-	req.Header.Set("apns-push-type", pushType)
-	req.Header.Set("apns-priority", prio)
-	req.Header.Set("apns-expiration", expiration)
-	req.Header.Set("apns-collapse-id", n.ID)
-	req.Header.Set("content-type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func (c *Client) client() *http.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.HTTP
+}
+
+// dropConnections makes later attempts use new connections, if failed is still the current
+// client. CloseIdleConnections alone does not do it: a stream that just timed out still counts
+// as open for a moment, and its connection then stays in the pool.
+func (c *Client) dropConnections(failed *http.Client) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.HTTP != failed {
+		return // another push did it
+	}
+	tr, ok := failed.Transport.(*http.Transport)
+	if !ok {
+		failed.CloseIdleConnections()
+		return
+	}
+	fresh := *failed
+	fresh.Transport = tr.Clone()
+	c.HTTP = &fresh
+	// Other pushes can still use the old connections. Each attempt ends by then.
+	time.AfterFunc(2*attemptTimeout, tr.CloseIdleConnections)
+}
+
+// send makes one attempt. Every answer from APNs that is not 200 is a *statusError. Any other
+// error is a network error.
+func send(ctx context.Context, hc *http.Client, req *http.Request) error {
+	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	resp, err := hc.Do(req.WithContext(ctx))
 	if err != nil {
-		return true, err
+		// The text of a url.Error holds the URL, and so the device token. Keep it out of the log.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("apns: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return false, fmt.Errorf("apns: status %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+	if resp.StatusCode == http.StatusOK {
+		return nil
 	}
-	return false, nil
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	var answer struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(msg, &answer) != nil || answer.Reason == "" {
+		answer.Reason = strconv.Quote(string(bytes.TrimSpace(msg)))
+	}
+	se := &statusError{status: resp.StatusCode, reason: answer.Reason}
+	if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+		se.retryAfter = time.Duration(min(n, 3600)) * time.Second
+	}
+	return se
 }
