@@ -1,0 +1,23 @@
+# Update pull requests, once a week. A security update comes at once, when "Dependabot security
+# updates" is on in the repo's settings. The versions of the tools in ci.yml are not covered.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    # One pull request for both, so that the test phone stays on the relay's versions.
+    directories: [/relay, /e2e/phone]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ["*"]
