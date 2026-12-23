@@ -13,14 +13,15 @@ public struct SSHCertCheck: RequestCheck {
     public let icon = "clock.badge.checkmark"
     public let verb = "SSH access"
     /// The times on the card. The card selects the first by default. The desk adds "One time"
-    /// first: a certificate valid for one login (see `oneTime`).
+    /// first: a certificate for logins in the next 2 minutes (see `oneTime`).
     public var durations: [Int] {
         // The phone's CA keys ("ssh-ca", "ssh-ca-<label>") have no "One time".
         KeyNames.phoneKind(keyName) == .sshCA ? [15 * 60, 3600, 4 * 3600, 8 * 3600] : [Self.oneTime, 15 * 60, 3600, 4 * 3600, 8 * 3600]
     }
-    /// "One time": a certificate that lets one login start in the next 2 minutes (the YubiKey
-    /// touch, the relay round trip, and clock skew come out of that time). Its key ID ends in
-    /// " once", so the host's session cap gives that session its normal cap, not the
+    /// "One time": a certificate that lets logins start in the next 2 minutes (the YubiKey touch,
+    /// the relay round trip, and clock skew come out of that time). sshd has no single-use rule,
+    /// so the certificate itself allows more than one login. Its key ID ends in " once", which
+    /// tells the host's session cap to apply its own limit for one-time logins, not the
     /// certificate's end time.
     public static let oneTime = 120
 
@@ -30,8 +31,20 @@ public struct SSHCertCheck: RequestCheck {
         guard SSHCertificate.certType(for: subject.type) != nil else {
             return review.refuse("Cannot certify a \(subject.type) key")
         }
+        // The certificate gets the name from the pairing, and the relay takes only its own current
+        // name. Say so here, not after the owner approved.
+        guard r.relay == review.relayName else {
+            return review.refuse("The relay was renamed to \(ShownText.clean(r.relay, max: 64)). Pair it again")
+        }
         review.title = "SSH access for \(review.relayName)"
-        review.rows.append(.init("lock.open.fill", "Allows", "New SSH logins until the time ends"))
+        // Only what the certificate itself allows. How long a session stays open is up to the server.
+        var allows = "New SSH logins until the time ends"
+        if durations.contains(Self.oneTime) {
+            allows += ". One time: new SSH logins for \(Self.oneTime / 60) minutes. The server's session cap decides how long they stay open."
+        }
+        review.rows.append(.init("lock.open.fill", "Allows", allows))
+        review.rows.append(.init("key.horizontal", "Certified key", subject.fingerprint, .mono))
+        review.rows.append(.init("person.fill", "Principal", SSHCertificate.principal(relay: review.relayName)))
         review.status = .approvable
     }
 
@@ -49,6 +62,7 @@ public struct SSHCertCheck: RequestCheck {
     public func certificate(request r: SignRequest, data: Data, relayName: String, duration: Int?, caKey: Data,
                             sign: (Data) throws -> Data) throws -> Data {
         guard let seconds = duration, durations.contains(seconds) else { throw KeyError("Pick a time first.") }
+        guard r.hasValidID else { throw KeyError("The request ID is not valid.") }
         let now = UInt64(Date().timeIntervalSince1970)
         let until = now + UInt64(seconds)
         let fields = SSHCertificate.Fields(
