@@ -96,8 +96,7 @@ func sysctl(mib []int32, buf []byte) (int, error) {
 	return int(n), nil
 }
 
-// procArgs reads kern.procargs2: int32 argc, the exec path, NUL padding, then
-// argc NUL-terminated arguments, then the environment (not read).
+// procArgs reads kern.procargs2 of pid.
 func procArgs(pid int) (exe, cmdline string) {
 	buf := make([]byte, maxArgs)
 	n, err := sysctl([]int32{ctlKern, kernProcArgs2, int32(pid)}, buf)
@@ -105,54 +104,6 @@ func procArgs(pid int) (exe, cmdline string) {
 		return "", ""
 	}
 	return parseProcArgs(buf[:n])
-}
-
-func parseProcArgs(b []byte) (exe, cmdline string) {
-	if len(b) < 4 {
-		return "", ""
-	}
-	argc := int(binary.LittleEndian.Uint32(b[0:4]))
-	b = b[4:]
-	i := bytes.IndexByte(b, 0)
-	if i < 0 {
-		return string(b), ""
-	}
-	exe = string(b[:i])
-	b = b[i:]
-	// Skip the padding after the exec path.
-	for len(b) > 0 && b[0] == 0 {
-		b = b[1:]
-	}
-	args := make([]string, 0, argc)
-	size := 0
-	for len(args) < argc && len(b) > 0 {
-		j := bytes.IndexByte(b, 0)
-		if j < 0 {
-			j = len(b)
-		}
-		args = append(args, string(b[:j]))
-		size += j + 1
-		if j == len(b) || size > maxCmdline {
-			break
-		}
-		b = b[j+1:]
-	}
-	cmdline = joinArgs(args)
-	if len(cmdline) > maxCmdline {
-		cmdline = cmdline[:maxCmdline]
-	}
-	return exe, cmdline
-}
-
-func joinArgs(a []string) string {
-	var bb bytes.Buffer
-	for i, s := range a {
-		if i > 0 {
-			bb.WriteByte(' ')
-		}
-		bb.WriteString(s)
-	}
-	return bb.String()
 }
 
 // procCwd asks proc_info for PROC_PIDVNODEPATHINFO and returns the current

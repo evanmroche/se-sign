@@ -3,7 +3,6 @@
 package caller
 
 import (
-	"encoding/binary"
 	"net"
 	"os"
 	"os/exec"
@@ -114,29 +113,6 @@ func TestOtherUserProcess(t *testing.T) {
 	}
 }
 
-func TestParseProcArgs(t *testing.T) {
-	b := make([]byte, 4)
-	binary.LittleEndian.PutUint32(b, 3)
-	b = append(b, "/usr/bin/git\x00\x00\x00\x00git\x00commit\x00-S\x00HOME=/x\x00"...)
-	exe, cmd := parseProcArgs(b)
-	if exe != "/usr/bin/git" || cmd != "git commit -S" {
-		t.Fatalf("got %q %q", exe, cmd)
-	}
-	// Truncated input must not panic.
-	for i := 0; i < len(b); i++ {
-		parseProcArgs(b[:i])
-	}
-	// A long command line is capped.
-	long := make([]byte, 4)
-	binary.LittleEndian.PutUint32(long, 2)
-	long = append(long, "/bin/x\x00x\x00"...)
-	long = append(long, strings.Repeat("a", 3*maxCmdline)...)
-	long = append(long, 0)
-	if _, cmd := parseProcArgs(long); len(cmd) > maxCmdline {
-		t.Fatalf("cmdline not capped: %d", len(cmd))
-	}
-}
-
 // TestGetChild checks a caller that is another process, with its own cwd.
 func TestGetChild(t *testing.T) {
 	// Apple's nc speaks -U. A Homebrew netcat earlier in PATH may not.
@@ -184,5 +160,21 @@ func TestGetChild(t *testing.T) {
 	}
 	if len(info.Chain) < 2 || info.Chain[0] != "nc" {
 		t.Errorf("chain %v", info.Chain)
+	}
+}
+
+// TestGetChildEmptyArgv0 checks the padding rule of parseProcArgs against the real kernel: an
+// empty argv[0] must not make the parser read the environment.
+func TestGetChildEmptyArgv0(t *testing.T) {
+	cmd := exec.Command("/bin/sleep")
+	cmd.Args = []string{"", "30"}
+	cmd.Env = []string{"SE_SIGN_TEST_ENV=1"}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	exe, cmdline := procArgs(cmd.Process.Pid)
+	if exe != "/bin/sleep" || cmdline != " 30" {
+		t.Fatalf("exe %q cmdline %q", exe, cmdline)
 	}
 }
