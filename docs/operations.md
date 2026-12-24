@@ -229,8 +229,8 @@ install with a cable.
 - A TestFlight build works for 90 days. The desk builds the same release again with a new number 14 days
   before the end. You then send it as above.
 - After an upload, iOS picks the time of the install, also while a request is open.
-- The desk can ask Apple about a build for 20 minutes after the upload. After that, the row says `was sent
-  to Apple`. Open TestFlight to see the build.
+- The desk can ask Apple about a build for 20 minutes after the upload. After that, the row says
+  `was sent to Apple`. Open TestFlight to see the build.
 - **A lost or old upload key:** run `agent-sign-desk phone key --remove`, and revoke the key in App Store
   Connect. Then add a new one.
 - The setting is in `~/.config/agent-sign/desk/phone-delivery.json`. When the desk cannot read the file, no
@@ -255,8 +255,8 @@ install with a cable.
   `install.sh`, use `install.sh --rollback`.
 - A relay stops with `unknown field` when its config has a field that is newer than the relay. So add a
   new field only after the new relay runs well, and take it out before you go back.
-- When an update fails for that reason, the updater's own rollback fails too, and `agent-sign-update
-  status` says `The roll back had a problem too.` Remove the field. Then run
+- When an update fails for that reason, the updater's own rollback fails too. `agent-sign-update status`
+  then says `The roll back had a problem too.` Remove the field. Then run
   `sudo systemctl reset-failed agent-sign && sudo systemctl restart agent-sign`.
 
 ## Backup and restore

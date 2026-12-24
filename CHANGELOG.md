@@ -31,8 +31,8 @@ does not work with parts from the commit `eb6cf25` or earlier. The steps are in
 - **Expiry:** the relay refuses an answer after the request's end time, also after the machine slept.
 - **Agent socket:** after a refused host binding, a connection gets no signature. The relay has
   limits on the size of host keys and bindings.
-- **SSH card:** it warns about a login that does not name the host, a user name with extra text, and a
-  host name that is already trusted with another key. The **User** always shows.
+- **SSH card:** it warns about a login that does not name the host, and about a user name with extra
+  text. It also warns about a host name that is already trusted with another key.
 - **Git card:** stricter rules for commits and tags. The card warns about extra headers, long
   subjects, and hidden characters, and shows the full object ID of a tag.
 - **Session cap:** it keeps only the first connection of a **One time** certificate. It finds logins on

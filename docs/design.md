@@ -600,8 +600,8 @@ is JSON that spaces fill to 128 bytes, so each blob has 156 bytes:
 `op` is `new`, or `end` for a clear push. `exp` is when the request expires. The Go and Swift tests
 share the vectors in `relay/internal/pushwire/testdata/blob.json`.
 
-**The open form** is for a phone with no notification key on the relay, for example before the owner
-opens a new install of the app. The alert says `New request from <relay>`. The push has `rid`, `rk`,
+**The open form** is for a phone that has given the relay no notification key. This is so before the
+owner opens a new install of the app. The alert says `New request from <relay>`. The push has `rid`, `rk`,
 and `exp` in place of `b`, and the collapse ID is the request ID. Apple then sees these values.
 
 ### On the phone
@@ -636,8 +636,8 @@ the relay took the new one, for pushes that are on their way.
 
 ### Clearing banners
 
-- When a request ends for any reason, the relay sends each device that got an alert for it a
-  background push (`apns-push-type: background`, priority 5, kept for 10 minutes). Its body is
+- When a request ends for any reason, each device that got an alert for it gets a background push:
+  `apns-push-type: background`, priority 5, kept for 10 minutes. Its body is
   `{"aps":{"content-available":1},"b":"<blob with op end>"}`. The open form has
   `"clear":"<rid>","rk":"<rk>"` in place of `b`, and the collapse ID `<rid>-clear`.
 - The alert push stops when the request ends. The clear push goes out after the alert push is over. A
@@ -724,8 +724,8 @@ update.
 The desk keeps every part on the newest release that it has verified: the Linux relays together, then
 the relay on its own Mac, then itself, then the iPhone app.
 
-- A part is up to date when it runs the release, a newer commit, or a commit since which nothing
-  changed that the part is built from.
+- A part is up to date when it runs the release or a newer commit. It is also up to date when nothing
+  that it is built from changed since its commit.
 - A part that fails or is away does not stop the others. When no relay gives a signed answer, the desk
   and the iPhone wait.
 - A Linux relay is done when it reports the release and answers for 60 seconds. It has 45 minutes.
