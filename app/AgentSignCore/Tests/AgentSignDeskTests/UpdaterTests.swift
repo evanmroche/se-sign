@@ -522,7 +522,7 @@ final class UpdateWorkerTests: XCTestCase {
     /// that a second one does nothing.
     @MainActor
     func testASecondClickDoesNotStartASecondInstall() async throws {
-        let ids = try sh(repoScript + "c k1 'not a release'")
+        let ids = try sh(repoScript + "c k1 'not a release'; git update-ref refs/remotes/origin/main HEAD")
         try pin("k1")
         try UpdateWorker.writeSource(source(ids[0]), commit: ids[0])
         try makeApp(installed, commit: ids[0])
@@ -602,6 +602,7 @@ final class UpdateWorkerTests: XCTestCase {
         s1 app/build.sh app '[ "$1" = deploy ] || { mkdir -p "$2/AgentSign.app"; cp '"$w"'/info "$2/AgentSign.app/Info.plist"; }'
         echo '\(info)' > ../info
         c k1 'Agent Sign release: 1.5.0'
+        git update-ref refs/remotes/origin/main HEAD
         """)
     }
 
@@ -710,6 +711,75 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(FleetFiles.take(dir), [.all, .retry("vm")])
         XCTAssertEqual(FleetFiles.take(dir), [])
         XCTAssertThrowsError(try FleetFiles.add(.all, dir.appendingPathComponent("none")))
+    }
+
+    /// The owner removes a key in a signed commit that is not a release. The release before it, which
+    /// that key signed, is not installed any more. A release of the other key is.
+    func testARevokedKeyStopsAnOlderRelease() throws {
+        for (key, trusted) in [("k2", false), ("k1", true)] {
+            try sh("rm -rf r k1* k2*")
+            let ids = try sh(repoScript + """
+            { s k1; s k2; } > allowed_signers; c k1 both
+            c \(key) 'Agent Sign release: 1.5.0'
+            git update-ref refs/remotes/origin/main HEAD
+            """)
+            try pin("k1", "k2")
+            let s = source(ids[1])
+            XCTAssertNoThrow(try UpdateWorker.trusted(s, stamped: nil, commit: ids[2]))
+            // A stranger cannot do the same.
+            try sh("cd r; echo x > allowed_signers; git add -A; git commit -q --no-gpg-sign -m x; git update-ref refs/remotes/origin/main HEAD")
+            XCTAssertNoThrow(try UpdateWorker.trusted(s, stamped: nil, commit: ids[2]))
+            try sh("cd r; echo \"o namespaces=\\\"git\\\" $(cut -d' ' -f1,2 ../k1.pub)\" > allowed_signers; git add -A; "
+                + "git -c user.signingkey=\"$(cd .. && pwd)/k1\" commit -q -S -m revoke; git update-ref refs/remotes/origin/main HEAD")
+            if trusted {
+                XCTAssertNoThrow(try UpdateWorker.trusted(s, stamped: nil, commit: ids[2]))
+            } else {
+                XCTAssertThrowsError(try UpdateWorker.trusted(s, stamped: nil, commit: ids[2])) {
+                    XCTAssertEqual(($0 as? UpdateError)?.refused, true)
+                    XCTAssertTrue("\($0)".contains("revoked the key that signed release"), "\($0)")
+                }
+            }
+            // The branch went back.
+            try sh("cd r; git update-ref refs/remotes/origin/main \(ids[1])")
+            XCTAssertThrowsError(try UpdateWorker.trusted(s, stamped: nil, commit: ids[2])) { XCTAssertTrue("\($0)".contains("no longer on main"), "\($0)") }
+            try sh("cd r; git update-ref -d refs/remotes/origin/main")
+            XCTAssertThrowsError(try UpdateWorker.trusted(s, stamped: nil, commit: ids[2]))
+        }
+    }
+
+    /// The window offers a release only when it changes the desk. `checked` follows the checks.
+    @MainActor
+    func testCheckOffersOnlyWhatChangesTheDesk() async throws {
+        let base = try sh(repoScript + "git clone -q . ../clone")[0]
+        try pin("k1")
+        var s = source(base)
+        s.repo = dir.appendingPathComponent("clone").path
+        try UpdateWorker.writeSource(s, commit: base)
+        try makeApp(installed, commit: base)
+        func push(_ file: String, _ key: String = "k1") throws -> String {
+            try sh("cd r; mkdir -p $(dirname \(file)); echo x >> \(file); git add -A; "
+                + "git -c user.signingkey=\"$(cd .. && pwd)/\(key)\" commit -q -S -m 'Agent Sign release: 2'; git rev-parse HEAD")[0]
+        }
+        let u = Updater(installed: installed)
+        XCTAssertFalse(u.checked)
+        let docs = try push("README.md")
+        await u.check()
+        XCTAssertEqual(u.phase, .upToDate)
+        XCTAssertNil(u.available)
+        XCTAssertEqual(u.target?.commit, docs, "the other parts can need it")
+        XCTAssertTrue(u.checked)
+        let desk = try push("app/desk/bundle.sh")
+        await u.check()
+        XCTAssertEqual(u.available, desk)
+        // No answer changes nothing. A refusal does.
+        try sh("mv r away")
+        await u.check()
+        XCTAssertTrue(u.checked)
+        try sh("mv away r")
+        _ = try push("README.md", "k2")
+        await u.check()
+        XCTAssertFalse(u.checked)
+        XCTAssertEqual(u.target?.commit, desk)
     }
 
     /// The real worker, with no relay that answers.

@@ -377,7 +377,10 @@ enum UpdateWorker {
     /// Trusted: signed by a key in the pinned file, or in the allowed_signers of a trusted commit
     /// before it. A commit that nobody trusted signed can be from anyone with push rights. It must
     /// not count, or it could stop all later updates.
-    static func revocation(_ s: UpdateLogic.Source, of newest: String) throws -> String? {
+    ///
+    /// `tip`: the newest commit of the branch, when `newest` is an older one. The commits after
+    /// `newest` count too.
+    static func revocation(_ s: UpdateLogic.Source, of newest: String, tip: String? = nil) throws -> String? {
         func commits(_ args: [String]) throws -> [String] {
             let r = gitRaw(s, ["rev-list", "--topo-order", "--reverse"] + args)
             guard r.status == 0 else { throw UpdateError("git rev-list failed (\(r.status))") }
@@ -388,7 +391,7 @@ enum UpdateWorker {
             guard !v.failed else { throw UpdateError("git verify-commit failed: \(v.output)") }
             return v.ok
         }
-        let range = "\(s.commit)..\(newest)"
+        let range = "\(s.commit)..\(tip ?? newest)"
         let changes = try commits(["--full-history", range, "--", "allowed_signers"])
         guard !changes.isEmpty else { return nil }
         let dir = FileManager.default.temporaryDirectory
@@ -514,13 +517,23 @@ enum UpdateWorker {
         }
     }
 
-    /// Checks `commit` again: a trusted release that is not older than the installed commit. Returns
+    /// Checks `commit` again: a trusted release that is not older than the installed commit, that is
+    /// still on the branch, and whose key no later commit revoked. Returns
     /// the source with the installed app's commit as its base. Each build starts with this.
     static func trusted(_ s: UpdateLogic.Source, stamped: String?, commit: String) throws -> UpdateLogic.Source {
         let short = UpdateLogic.short(commit)
         let b = try base(s, stamped: stamped)
         guard try verify(b, newest: commit) else { throw UpdateError("commit \(short) is older than the installed commit") }
         guard try isRelease(b, commit: commit) else { throw UpdateError("commit \(short) is not a release", refused: true) }
+        // The branch can be ahead, with a commit that is not a release and revokes a key.
+        let tip = git(s, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(s.branch)^{commit}"])
+        guard tip.status == 0, UpdateLogic.isCommit(tip.output) else { throw UpdateError("cannot read origin/\(s.branch): \(tip.output)") }
+        let on = git(s, ["merge-base", "--is-ancestor", commit, tip.output])
+        guard on.status == 0 || on.status == 1 else { throw UpdateError("git merge-base failed: \(on.output)") }
+        guard on.status == 0 else { throw UpdateError("Release \(short) is no longer on \(s.branch)", refused: true) }
+        if let c = try revocation(b, of: commit, tip: tip.output) {
+            throw UpdateError("Commit \(UpdateLogic.short(c)) revoked the key that signed release \(short)", refused: true)
+        }
         return b
     }
 
@@ -1086,6 +1099,9 @@ final class Updater: ObservableObject {
     @Published private(set) var target: FleetPlan.Target?
     /// "Install and restart": the update of every part, the relays first. nil: only this app.
     var updateAll: (() -> Void)?
+    /// A check of this process ended, and the last one that ended did not refuse the branch. An older
+    /// target can be from a key that the owner has revoked since then.
+    @Published private(set) var checked = false
     /// Why the last check gave no answer, or refused the newest commit.
     @Published private(set) var checkProblem: String?
     /// Set when the installed app's commit is not the one in source.json.
@@ -1281,13 +1297,15 @@ final class Updater: ObservableObject {
         phase = .checking
         log("checking \(src.repo) origin/\(src.branch)")
         do {
-            let (found, failed) = try await Task.detached {
-                try (UpdateWorker.check(UpdateWorker.base(src, stamped: mark), pending: pending),
-                     UpdateWorker.failedCommit())
+            let (found, failed, standing) = try await Task.detached {
+                let base = try UpdateWorker.base(src, stamped: mark)
+                let found = try UpdateWorker.check(base, pending: pending)
+                return (found, UpdateWorker.failedCommit(), UpdateWorker.standing(src, .desk, commit: base.commit, target: found.newest))
             }.value
             lastChecked = Date()
             autoFailures = 0
             checkProblem = nil
+            checked = true
             if let t = found.target, t != target { target = t }
             crashedBefore = found.newest == failed ? failed : nil
             // A rollback removed this commit: do not install it again by itself.
@@ -1296,7 +1314,8 @@ final class Updater: ObservableObject {
                 phase = .refused("Skipped \(UpdateLogic.short(found.newest)): it crashed at launch")
                 return nil
             }
-            if found.candidate {
+            // The release changes only other parts: there is nothing to install here.
+            if found.candidate, standing != .current {
                 log("commit \(found.newest) is available")
                 phase = .available(found.newest)
                 return found.newest
@@ -1313,6 +1332,7 @@ final class Updater: ObservableObject {
             log("check failed: \(UpdateError.text(error))")
             let refused = (error as? UpdateError)?.refused == true
             phase = refused ? .refused(UpdateError.text(error)) : .failed(UpdateError.text(error))
+            if refused { checked = false }
             checkProblem = refused ? UpdateError.text(error) : "The last check for a release failed. The log has the reason"
         }
         return nil
