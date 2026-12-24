@@ -159,6 +159,7 @@ func TestE2E(t *testing.T) {
 		run  func(*testing.T, *Phone)
 	}{
 		{"Contract", testContract},
+		{"Update", testUpdate},
 		{"Login", testLogin},
 		{"DeniedLogin", testDeniedLogin},
 		{"UnlockAndHostCap", testUnlockAndHostCap},
@@ -212,10 +213,6 @@ func testContract(t *testing.T, p *Phone) {
 	if len(rs) != 0 {
 		t.Fatalf("%d pending requests on a new relay", len(rs))
 	}
-	// The phone falls back to v1. This relay must take v2.
-	if p.Auth != 2 {
-		t.Fatalf("the relay accepts request auth v%d, want v2", p.Auth)
-	}
 	status := func(want int, method, path, body string, h http.Header) {
 		t.Helper()
 		var got int
@@ -242,19 +239,85 @@ func testContract(t *testing.T, p *Phone) {
 	}
 
 	// A call works once, for its own path only, and only with a signature.
-	h, err := p.Header(p.Auth, "GET", "/v1/requests", nil)
+	h, err := p.Header("GET", "/v1/requests", nil)
 	check(t, err)
 	status(401, "GET", "/v1/requests/AAAAAAAAAAAAAAAAAAAAAA", "", h)
 	status(200, "GET", "/v1/requests", "", h)
 	status(401, "GET", "/v1/requests", "", h)
 	status(401, "GET", "/v1/requests", "", http.Header{"X-None": nil})
-	// After one v2 call, the relay refuses v1 from this device.
-	h, err = p.Header(1, "GET", "/v1/requests", nil)
+	// The signature covers the version.
+	h, err = p.Header("GET", "/v1/requests", nil)
 	check(t, err)
+	h.Set("Agent-Sign-Version", "9.9.9+dev")
 	status(401, "GET", "/v1/requests", "", h)
 
 	contains(t, must(t, "", "exec", vm, "agent-sign", "devices"), "e2e")
 	contains(t, must(t, "", asAgent("ssh-add", "-L")...), p.Line("login"))
+}
+
+// testUpdate reads the versions, and starts the updater of the relay machine. The updater there is
+// e2e/fake-updater, so only the relay's side of the contract is real.
+func testUpdate(t *testing.T, p *Phone) {
+	const state = "/run/agent-sign-update/status.json"
+	release, commit := os.Getenv("AGENT_SIGN_E2E_RELEASE"), os.Getenv("AGENT_SIGN_E2E_COMMIT")
+	st, err := p.Status()
+	check(t, err)
+	if st.Version != release || st.Commit != commit || st.OS != "linux" || st.Protocol != Protocol || st.Started == 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if len(st.Devices) != 1 || st.Devices[0].Device != "e2e" || st.Devices[0].Version != Version || time.Since(time.Unix(st.Devices[0].Seen, 0)) > time.Minute {
+		t.Fatalf("devices %+v", st.Devices)
+	}
+	if st.Update.Mode != "on" || st.Update.State != "idle" || st.Update.Checked != 0 {
+		t.Fatalf("updater %+v", st.Update)
+	}
+	contains(t, must(t, "", "exec", vm, "agent-sign", "version"), "agent-sign "+release+"+"+commit)
+	contains(t, must(t, "", "exec", vm, "agent-sign", "devices"), Version)
+
+	// With updates off, or with no updater, the relay says how to turn them on.
+	good := must(t, "", "exec", vm, "cat", state)
+	for _, script := range []string{`echo '{"mode":"off","state":"idle"}' > ` + state, "rm " + state} {
+		must(t, "", "exec", vm, "sh", "-c", script)
+		if _, err := p.Update(); err == nil || !strings.Contains(err.Error(), "HTTP 409") || !strings.Contains(err.Error(), "agent-sign-update enable") {
+			t.Fatalf("updates off: %v, want HTTP 409", err)
+		}
+	}
+	put(t, vm, state, good)
+
+	if _, err := p.Update(); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(what string, done func(Status) bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			st, err := p.Status()
+			check(t, err)
+			if done(st) {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s: %+v", what, st.Update)
+			}
+		}
+	}
+	wait("the updater did not start", func(s Status) bool { return s.Update.State == "checking" })
+	wait("the check did not end", func(s Status) bool { return s.Update.State == "idle" && s.Update.Checked != 0 })
+
+	// A second call in 10 minutes gets the present state, and starts nothing.
+	st, err = p.Update()
+	check(t, err)
+	if st.Update.State != "idle" {
+		t.Fatalf("updater %+v", st.Update)
+	}
+	time.Sleep(time.Second)
+	if n := must(t, "", "exec", vm, "cat", "/run/agent-sign-update/starts"); n != "start\n" {
+		t.Fatalf("starts: %q", n)
+	}
+	contains(t, must(t, "", "logs", vm), `update: device="e2e" asked for a check`)
+	out := must(t, "", "exec", vm, "agent-sign", "status")
+	if want := "pending 0\nversion " + release + "+" + commit + "\nupdates on, idle\n"; out != want {
+		t.Fatalf("agent-sign status: %q, want %q", out, want)
+	}
 }
 
 // testLogin does a per-login `ssh server` through the relay: hostbound, with a session bind.

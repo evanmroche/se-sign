@@ -1,0 +1,22 @@
+#!/bin/sh
+# Stands in for the updater and its units on the relay machine, where no systemd runs. As root, it
+# reports its state as the updater does. Each time the relay writes the request file, it removes the
+# file, plays one check that finds no new release, and adds a line to "starts".
+set -eu
+umask 022
+dir=/run/agent-sign-update
+request=/run/agent-sign/update-request
+report() {
+  printf '{"mode":"on","state":"%s","target":"","error":"","checked":%s}\n' "$1" "$2" > "$dir/status.new"
+  mv -f "$dir/status.new" "$dir/status.json"
+}
+mkdir -p "$dir"
+report idle 0
+while sleep 0.2; do
+  [ -e "$request" ] || continue
+  rm -f "$request"
+  echo start >> "$dir/starts"
+  report checking 0
+  sleep 2
+  report idle "$(date +%s)"
+done

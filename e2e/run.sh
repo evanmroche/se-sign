@@ -2,8 +2,8 @@
 # Builds and starts the Agent Sign Linux test on a Docker network of its own:
 # - <prefix>-server (host name "server", Debian 13, OpenSSH 10) at <subnet>.10, with the session
 #   cap from contrib/host.
-# - <prefix>-build-vm (Ubuntu 24.04, OpenSSH 9.6) at <subnet>.20, running the relay "build-vm"
-#   and the unlock helper from contrib/vm, with the agent user "agent".
+# - <prefix>-build-vm (Ubuntu 24.04, OpenSSH 9.6) at <subnet>.20, running the relay "build-vm",
+#   a stand-in for its updater, and the unlock helper from contrib/vm, with the agent user "agent".
 #   e2e/run.sh test    start a new set, run the Go phone (e2e/phone) against it, remove the set.
 #                      Names, network, and port are free ones, so it can run next to other sets.
 #   e2e/run.sh up      build and start a set for the Swift phone on the Mac (LinuxE2ETests in
@@ -61,9 +61,12 @@ VM_IP=$SUBNET.20
 arch=$(docker info --format '{{.Architecture}}'); case "$arch" in aarch64|arm64) GOARCH=arm64 ;; *) GOARCH=amd64 ;; esac
 mkdir "$build/vm" "$build/server"
 # A Go older than the go line in go.mod fetches that version, unless GOTOOLCHAIN=local is set.
-(cd ../relay && for c in agent-sign agent-sign-git; do GOOS=linux GOARCH=$GOARCH CGO_ENABLED=0 go build -o "$build/vm/$c" ./cmd/$c; done)
+# The build scripts set the release and the commit in the same way.
+export AGENT_SIGN_E2E_RELEASE=1.0.0-e2e AGENT_SIGN_E2E_COMMIT=0123456789abcdef0123456789abcdef01234567
+flags="-X main.version=$AGENT_SIGN_E2E_RELEASE -X main.commit=$AGENT_SIGN_E2E_COMMIT"
+(cd ../relay && for c in agent-sign agent-sign-git; do GOOS=linux GOARCH=$GOARCH CGO_ENABLED=0 go build -ldflags "$flags" -o "$build/vm/$c" ./cmd/$c; done)
 # The relay machine: the relay, the unlock helper, and the host stanza pointed at the server.
-install -m 0755 start-vm ../contrib/vm/agent-sign-unlock ../contrib/vm/agent-sign-lock "$build/vm/"
+install -m 0755 start-vm fake-updater ../contrib/vm/agent-sign-unlock ../contrib/vm/agent-sign-lock "$build/vm/"
 install -m 0644 Dockerfile.vm config.json "$build/vm/"
 install -m 0644 ../contrib/vm/unlock.conf.example "$build/vm/unlock.conf"
 sed -e "s/^\([[:space:]]*\)HostName .*/\1HostName $SERVER_IP/" -e "s/^\([[:space:]]*\)User .*/\1User $SSH_USER/" ../contrib/vm/50-agent-sign.conf > "$build/vm/50-agent-sign.conf"

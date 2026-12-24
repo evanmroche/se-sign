@@ -59,9 +59,13 @@ type Phone struct {
 	Relay     Relay
 	Transport *ecdsa.PrivateKey
 	Keys      map[string]*ecdsa.PrivateKey
-	// Auth is the request auth version that the relay last accepted: 0 (none yet), 1, or 2.
-	Auth int
 }
+
+// Version is what the phone says it runs, in each call.
+const Version = "1.0.0-e2e+dev"
+
+// Protocol is the version of the contract that this phone knows.
+const Protocol = 1
 
 // New makes a phone with a login key, a git key, and a certificate key.
 func New() (*Phone, error) {
@@ -107,23 +111,18 @@ func (p *Phone) Lines() map[string]string {
 }
 
 // AuthText returns the bytes that the transport key signs for one call.
-func AuthText(version int, rk, method, path, ts, nonce string, body []byte) []byte {
+func AuthText(rk, method, path, ts, nonce, version string, body []byte) []byte {
 	sum := sha256.Sum256(body)
-	fields := []string{"agent-sign-phone-v1"}
-	if version == 2 {
-		fields = []string{"agent-sign-phone-v2", rk}
-	}
-	fields = append(fields, method, path, ts, nonce, hex.EncodeToString(sum[:]))
-	return []byte(strings.Join(fields, "\n"))
+	return []byte(strings.Join([]string{"agent-sign-phone-v1", rk, method, path, ts, nonce, version, hex.EncodeToString(sum[:])}, "\n"))
 }
 
-// Header signs one call with auth version 1 or 2.
-func (p *Phone) Header(version int, method, path string, body []byte) (http.Header, error) {
+// Header signs one call.
+func (p *Phone) Header(method, path string, body []byte) (http.Header, error) {
 	n := make([]byte, 16)
 	rand.Read(n)
 	nonce := base64.RawURLEncoding.EncodeToString(n)
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sum := sha256.Sum256(AuthText(version, p.Relay.RK(), method, path, ts, nonce, body))
+	sum := sha256.Sum256(AuthText(p.Relay.RK(), method, path, ts, nonce, Version, body))
 	der, err := ecdsa.SignASN1(rand.Reader, p.Transport, sum[:])
 	if err != nil {
 		return nil, err
@@ -131,6 +130,7 @@ func (p *Phone) Header(version int, method, path string, body []byte) (http.Head
 	h := http.Header{}
 	h.Set("Agent-Sign-Time", ts)
 	h.Set("Agent-Sign-Nonce", nonce)
+	h.Set("Agent-Sign-Version", Version)
 	h.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 	return h, nil
 }
@@ -162,29 +162,13 @@ func (p *Phone) Send(method, path string, body []byte, h http.Header) (int, []by
 	return resp.StatusCode, b, nil
 }
 
-// Do makes one signed call. It sends auth v2 first. On a signed 401 it tries v1 once, unless
-// the relay has accepted v2 before.
+// Do makes one signed call.
 func (p *Phone) Do(method, path string, body []byte) (int, []byte, error) {
-	versions := []int{2, 1}
-	if p.Auth != 0 {
-		versions = []int{p.Auth}
+	h, err := p.Header(method, path, body)
+	if err != nil {
+		return 0, nil, err
 	}
-	var status int
-	var b []byte
-	for _, v := range versions {
-		h, err := p.Header(v, method, path, body)
-		if err != nil {
-			return 0, nil, err
-		}
-		if status, b, err = p.Send(method, path, body, h); err != nil {
-			return 0, nil, err
-		}
-		if status != http.StatusUnauthorized {
-			p.Auth = v
-			break
-		}
-	}
-	return status, b, nil
+	return p.Send(method, path, body, h)
 }
 
 // call makes one signed call that must succeed, and decodes the answer into out.
@@ -237,6 +221,7 @@ func (p *Phone) Pair(code, device string) error {
 	var r struct {
 		Relay, RK string
 		Body      string `json:"body_sha256"`
+		Protocol  int
 	}
 	if err := decode("POST /v1/pair", status, b, &r); err != nil {
 		return err
@@ -244,11 +229,44 @@ func (p *Phone) Pair(code, device string) error {
 	if r.Relay != p.Relay.Name || r.RK != p.Relay.RK() {
 		return fmt.Errorf("paired with %s %s, want %s %s", r.Relay, r.RK, p.Relay.Name, p.Relay.RK())
 	}
-	// An older relay does not send body_sha256.
-	if sum := sha256.Sum256(body); r.Body != "" && r.Body != hex.EncodeToString(sum[:]) {
+	if r.Protocol != Protocol {
+		return fmt.Errorf("the relay speaks protocol %d, want %d", r.Protocol, Protocol)
+	}
+	if sum := sha256.Sum256(body); r.Body != hex.EncodeToString(sum[:]) {
 		return errors.New("the relay took another pairing than this phone sent")
 	}
 	return nil
+}
+
+// Status is the answer of GET /v1/status and POST /v1/update.
+type Status struct {
+	Version  string
+	Commit   string
+	OS       string
+	Started  int64
+	Protocol int
+	Update   struct {
+		Mode, State, Target, Error string
+		Checked                    int64
+	}
+	Devices []struct {
+		Device, Version string
+		Seen            int64
+	}
+}
+
+// Status asks the relay for its version, its updater, and its devices.
+func (p *Phone) Status() (Status, error) {
+	var r Status
+	err := p.call("GET", "/v1/status", nil, &r)
+	return r, err
+}
+
+// Update asks the relay to check for an update now.
+func (p *Phone) Update() (Status, error) {
+	var r Status
+	err := p.call("POST", "/v1/update", nil, &r)
+	return r, err
 }
 
 // Request is the part of the Request object that the phone checks.
