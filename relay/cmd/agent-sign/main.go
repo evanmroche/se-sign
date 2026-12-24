@@ -40,8 +40,17 @@ import (
 	"github.com/evanmroche/agent-sign/relay/internal/server"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
-var version = "dev"
+// version is the release and commit is its full commit ID. The build sets them with
+// -ldflags "-X main.version=<release> -X main.commit=<40 hex>".
+var version, commit = "dev", ""
+
+// fullVersion is what "agent-sign version" prints. A build with no commit has only the release.
+func fullVersion() string {
+	if commit == "" {
+		return version
+	}
+	return version + "+" + commit
+}
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: agent-sign serve|pair|unpair|devices|status|health|cert|version [flags]")
@@ -90,7 +99,7 @@ func main() {
 	case "cert":
 		os.Exit(certcmd.Run(args, os.Stderr))
 	case "version":
-		fmt.Println("agent-sign", version)
+		fmt.Println("agent-sign", fullVersion())
 	default:
 		usage()
 	}
@@ -188,7 +197,7 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 	go func() { errc <- s.ServeAgent(agentL) }()
 	go func() { errc <- s.ServeControl(ctlL) }()
 	go func() { errc <- hs.Serve(s.LimitListener(httpL)) }()
-	logger.Printf("agent-sign %s: relay %s rk=%s, agent %s, http %s", version, cfg.Name, s.RK(), agentL.Addr(), httpL.Addr())
+	logger.Printf("agent-sign %s: relay %s rk=%s, agent %s, http %s", fullVersion(), cfg.Name, s.RK(), agentL.Addr(), httpL.Addr())
 
 	select {
 	case <-ctx.Done():

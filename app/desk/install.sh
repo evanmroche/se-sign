@@ -11,7 +11,7 @@
 #                                  build, then write only <dir>/Agent Sign Desk.app (signed ad hoc).
 #                                  No LaunchAgent, no link, no state. The desk's updater uses it.
 #                                  --commit sets the app's commit (AgentSignCommit). Without it,
-#                                  bundle.sh reads the short commit from git.
+#                                  bundle.sh reads the commit from git.
 # The root ./install.sh --mac calls this script. Use that one.
 # The desk keeps its pairing state in ~/.config/agent-sign/desk. On its first run it moves the
 # state of an older install from ~/Library/Application Support/Agent Sign Desk there.
@@ -33,9 +33,7 @@ while [ $# -gt 0 ]; do
       shift ;;
     --commit)
       [ $# -ge 2 ] || { echo "--commit needs a commit" >&2; exit 2; }
-      case "$2" in
-        ''|*[!0-9a-f]*) echo "--commit takes a hex commit, not: $2" >&2; exit 2 ;;
-      esac
+      printf '%s' "$2" | grep -Eqx '[0-9a-f]{40}' || { echo "--commit takes a full commit, not: $2" >&2; exit 2; }
       commit=$2
       shift ;;
     *) usage ;;
@@ -74,8 +72,7 @@ if [ "$REMOVE" = 1 ]; then
 fi
 [ "$(id -u)" != 0 ] || { echo "do not run as root" >&2; exit 1; }
 # Build the binary, bundle it into the folder $1, and seal the bundle with an ad hoc signature,
-# so its Info.plist and resources belong to the binary. The bundle gets version 0.0.0 and the
-# short git commit (or --commit) in AgentSignCommit.
+# so its Info.plist and resources belong to the binary.
 build_app() {
   step "swift build -c release --package-path '$here/../AgentSignCore' --product agent-sign-desk"
   step "mkdir -p '$1'"
