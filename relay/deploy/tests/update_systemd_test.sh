@@ -10,7 +10,7 @@ read -ra docker <<< "$AGENT_SIGN_TEST_DOCKER"
 image=${AGENT_SIGN_TEST_IMAGE:-debian:trixie}
 deploy=$(cd "$(dirname "$0")/.." && pwd)
 top=$(cd "$deploy/../.." && pwd)
-name=agent-sign-f-updater-test-$$
+name=agent-sign-updater-test-$$
 unset SSH_AUTH_SOCK
 umask 022
 tmp=$(mktemp -d)
@@ -107,6 +107,10 @@ in_c 'ls /usr/local/sbin/agent-sign-update /etc/systemd/system/agent-sign-update
 echo "ok: install.sh from a real bundle ($("${docker[@]}" exec "$name" systemctl --version | head -n 1))"
 
 in_c "agent-sign-update enable $A --repo git://127.0.0.1/repo.git" >/dev/null || fail "enable"
+
+# The desk shows this command, with no source.
+in_c "agent-sign-update enable $A" >/dev/null || fail "enable again, with no --repo"
+status_has "Source: main of git://127.0.0.1/repo.git"
 
 commit "Not a release" >/dev/null
 in_c 'agent-sign-update now' >/dev/null || fail "a commit that is not a release made the service fail"
