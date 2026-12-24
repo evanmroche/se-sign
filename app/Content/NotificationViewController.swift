@@ -19,8 +19,9 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     func didReceive(_ notification: UNNotification) {
         let info = notification.request.content.userInfo
         let id = notification.request.identifier
-        guard let rid = info["rid"] as? String, let rk = info["rk"] as? String, let relay = Store.relay(rk: rk) else {
-            mount(AnyView(Text("This request is not from a paired relay.").padding(16).foregroundStyle(.secondary)))
+        let opened = PushWire.open(info)
+        guard case .request(let relay, let rid, _) = opened else {
+            mount(AnyView(Text(opened == .unreadable ? "Unlock this iPhone. Then open Agent Sign." : "This request is not from a paired relay.").padding(16).foregroundStyle(.secondary)))
             return
         }
         let cached = (info["signed"] as? Data).flatMap { try? JSONDecoder().decode(SignedResponse.self, from: $0) }

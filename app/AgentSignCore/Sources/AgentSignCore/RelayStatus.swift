@@ -115,6 +115,34 @@ public struct RelayStatus: Decodable, Sendable {
         }
     }
 
+    /// How the relay reaches the device that asks.
+    public struct Push: Decodable, Sendable, Equatable {
+        /// "direct", "gateway", or "off". A newer relay may send others.
+        public var mode: String
+        /// In the mode "direct": the bundle ID of the app that the relay can reach.
+        public var topic: String?
+        /// "ok", "no_address", "failing", or "off".
+        public var state: String
+
+        enum CodingKeys: String, CodingKey { case mode, topic, state }
+
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            mode = c.text(.mode) ?? ""
+            topic = c.text(.topic)
+            state = c.text(.state) ?? ""
+        }
+
+        /// True when the relay itself sends banners to the app with this bundle ID.
+        func direct(to app: String) -> Bool { mode == "direct" && topic == app }
+
+        /// What to tell the owner after a pairing, or nil when banners work.
+        public static func notice(_ p: Push?, relay: String, app: String) -> String? {
+            guard let p else { return "Update \(relay). Until then, Apple sees its name and the ID of each request." }
+            return p.direct(to: app) ? nil : "\(relay) cannot send banners to this copy of the app."
+        }
+    }
+
     public var version: String
     public var commit: String
     public var os: String
@@ -125,15 +153,17 @@ public struct RelayStatus: Decodable, Sendable {
     public var devices: [Device]
     /// The open requests of every device on the relay. Nil: the relay did not say.
     public var pending: Int?
+    /// Nil: an older relay, which sends pushes in the old form.
+    public var push: Push?
 
     /// True when the relay speaks a newer protocol than this app: update this app.
     public var needsNewerApp: Bool { protocolNumber > RelayClient.protocolNumber }
 
-    enum CodingKeys: String, CodingKey { case version, commit, os, started, protocolNumber = "protocol", update, devices, pending }
+    enum CodingKeys: String, CodingKey { case version, commit, os, started, protocolNumber = "protocol", update, devices, pending, push }
 
     public init(version: String, commit: String, os: String = "", started: Int? = nil,
                 protocolNumber: Int = RelayClient.protocolNumber, update: Update = Update(), devices: [Device] = [],
-                pending: Int? = nil) {
+                pending: Int? = nil, push: Push? = nil) {
         self.version = version
         self.commit = commit
         self.os = os
@@ -142,6 +172,7 @@ public struct RelayStatus: Decodable, Sendable {
         self.update = update
         self.devices = devices
         self.pending = pending
+        self.push = push
     }
 
     public init(from d: Decoder) throws {
@@ -151,7 +182,7 @@ public struct RelayStatus: Decodable, Sendable {
                   started: c.time(.started), protocolNumber: (try? c.decode(Int.self, forKey: .protocolNumber)) ?? 1,
                   update: (try? c.decode(Update.self, forKey: .update)) ?? Update(),
                   devices: (try? c.decode([Device].self, forKey: .devices)) ?? [],
-                  pending: try? c.decode(Int.self, forKey: .pending))
+                  pending: try? c.decode(Int.self, forKey: .pending), push: try? c.decode(Push.self, forKey: .push))
     }
 }
 

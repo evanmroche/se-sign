@@ -118,12 +118,14 @@ public struct RelayClient {
         /// The SHA-256 of the body that the relay took, as hex.
         var bodySHA256: String
         var protocolNumber: Int?
+        /// How the relay sends banners. Nil: an older relay, which does not say.
+        public var push: RelayStatus.Push?
         /// What to tell the owner when the relay speaks a newer protocol than this app. The pairing
         /// is good: a relay also accepts the apps of the release before it.
         public var updateNotice: String? {
             (protocolNumber ?? 1) > RelayClient.protocolNumber ? RelayClient.newerText(relay) : nil
         }
-        enum CodingKeys: String, CodingKey { case relay, rk, bodySHA256 = "body_sha256", protocolNumber = "protocol" }
+        enum CodingKeys: String, CodingKey { case relay, rk, bodySHA256 = "body_sha256", protocolNumber = "protocol", push }
     }
 
     struct PairBody: Codable {
@@ -194,8 +196,17 @@ public struct RelayClient {
         }
     }
 
-    public func sendToken(_ token: String, env: String) async throws {
-        _ = try await confirmed("POST", "/v1/token", body: try JSONEncoder().encode(["apns_token": token, "apns_env": env]))
+    struct TokenBody: Encodable {
+        var apnsToken, apnsEnv: String
+        var notifyKey: Data?
+        var app: AppBuild?
+        enum CodingKeys: String, CodingKey { case apnsToken = "apns_token", apnsEnv = "apns_env", notifyKey = "notify_key", app }
+    }
+
+    /// `token`: empty for no banners. `notifyKey` seals what the relay puts in its pushes.
+    public func sendToken(_ token: String, env: String, notifyKey: Data? = nil, app: AppBuild? = nil) async throws {
+        let body = TokenBody(apnsToken: token, apnsEnv: env, notifyKey: notifyKey, app: app)
+        _ = try await confirmed("POST", "/v1/token", body: try JSONEncoder().encode(body))
     }
 
     /// Tells the relay whether the owner is at this device, and which keys can sign now
@@ -301,6 +312,9 @@ public struct RelayClient {
             } catch let e as Unreachable {
                 if route == .main && order.count > 1 { RouteMemory.shared.mainFailed(relay.rk) }
                 lastError = RelayError("Cannot reach \(relay.name)\(order.count > 1 ? " (\(route == .main ? relay.url.host ?? "main" : "local"))" : ""): \(e.error.localizedDescription)")
+                #if os(iOS)
+                lastError?.description += Self.localNetworkHint(e.error)
+                #endif
             } catch var e as RelayError {
                 e.failedOver = i > 0
                 throw e
@@ -309,6 +323,12 @@ public struct RelayClient {
         var e = lastError ?? RelayError("Cannot reach \(relay.name)")
         e.unreachable = true
         throw e
+    }
+
+    /// iOS says "offline" when the owner has not let the app use the local network.
+    static func localNetworkHint(_ error: Error) -> String {
+        guard (error as? URLError)?.code == .notConnectedToInternet else { return "" }
+        return " If the relay is on your local network, look at Settings, Agent Sign, Local Network."
     }
 
     /// One call on one URL. A connection that breaks gets one more try.

@@ -7,7 +7,9 @@ public enum Store {
     public static var appGroup: String {
         (Bundle.main.object(forInfoDictionaryKey: "AgentSignAppGroup") as? String) ?? ""
     }
-    private static var defaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
+    /// For tests: other defaults.
+    static var testDefaults: UserDefaults?
+    private static var defaults: UserDefaults? { testDefaults ?? UserDefaults(suiteName: appGroup) }
 
     private static func get<T: Decodable>(_ key: String, _ type: T.Type) -> T? {
         guard let d = defaults?.data(forKey: key) else { return nil }
@@ -24,6 +26,10 @@ public enum Store {
         get { get("relays", [Relay].self) ?? [] }
         set { set("relays", newValue) }
     }
+
+    /// The relays, or nil when they cannot be read, as before the first unlock after a start. Nil
+    /// also when no relay was ever paired.
+    static func readRelays() -> [Relay]? { get("relays", [Relay].self) }
 
     public static func relay(rk: String) -> Relay? { relays.first { $0.rk == rk } }
 
@@ -53,21 +59,30 @@ public enum Store {
 
     // MARK: Push token
 
+    /// The token that iOS gave this build. Nil when it is from a build for the other push
+    /// environment, or from before the environment was kept: iOS gives it again at each start.
     public static var apnsToken: String? {
-        get { defaults?.string(forKey: "apnsToken") }
-        set { defaults?.set(newValue, forKey: "apnsToken") }
+        get { defaults?.string(forKey: "apnsTokenEnv") == apnsEnv ? defaults?.string(forKey: "apnsToken") : nil }
+        set {
+            defaults?.set(newValue, forKey: "apnsToken")
+            defaults?.set(apnsEnv, forKey: "apnsTokenEnv")
+        }
     }
 
-    /// The token each relay last received, by rk, so the app sends a new one only when it changes.
-    public static var tokenSent: [String: String] {
-        get { get("tokenSent", [String: String].self) ?? [:] }
-        set { set("tokenSent", newValue) }
+    /// What each relay last received, so the app sends it again only when something changes.
+    static func pushSent(_ rk: String) -> PushSent? { get("pushSent.\(rk)", PushSent.self) }
+    static func setPushSent(_ s: PushSent?, _ rk: String) {
+        if let s { set("pushSent.\(rk)", s) } else { defaults?.removeObject(forKey: "pushSent.\(rk)") }
     }
 
     /// "development" for Xcode builds, "production" for TestFlight. The build sets AgentSignAPNSEnv.
     public static var apnsEnv: String {
         (Bundle.main.object(forInfoDictionaryKey: "AgentSignAPNSEnv") as? String) ?? "development"
     }
+
+    /// The channel that Apple named for a build. Only the last build is kept.
+    static func channel(build: String) -> String? { get("appChannel", [String: String].self)?[build] }
+    static func setChannel(_ c: String, build: String) { set("appChannel", [build: c]) }
 
     // MARK: Activity log
 

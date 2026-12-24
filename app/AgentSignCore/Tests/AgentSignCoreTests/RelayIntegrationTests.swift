@@ -146,6 +146,8 @@ final class RelayIntegrationTests: XCTestCase {
         XCTAssertEqual(status.protocolNumber, RelayClient.protocolNumber)
         XCTAssertEqual(status.devices.map(\.device), ["test"])
         XCTAssertEqual(status.devices.first?.version, RelayClient.appVersion)
+        // This relay sends no banners. It still takes the build of the app.
+        try await client.sendToken("", env: "development", app: AppBuild(channel: "xcode", build: "1234.0", ends: 1_800_000_000))
         // A refused call names the protocol, so an older app can ask for its update.
         let (refused, _) = try await URLSession.shared.data(from: relay.url.appendingPathComponent("v1/status"))
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: refused) as? [String: Any])

@@ -1,0 +1,105 @@
+{
+  "good": [
+    {
+      "name": "a new request",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AQEBAQEBAQEBAQEBDOGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIvK",
+      "want": {
+        "v": 1,
+        "op": "new",
+        "rid": "abcdefghijklmnopqrstuv",
+        "rk": "0011223344556677",
+        "exp": 1797465660
+      }
+    },
+    {
+      "name": "a request that ended",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AgICAgICAgICAgIC4ApvmYPoHXmk9YDCERy0dz7FjR79MFrLYD+zYBMOL6W4kbIJc1udt6kb8MKejTi6Xvt+9mST+lQ843uALypdYOj2ZlsJHWizxp9ovzwcMNfKj7iDlPCI0QfAgY+DqQiJYb8s8QgYVSGCi3Gv3Flzwi1a4aIyCn/MuZjAASfeIoEdLrm2HAsQ6wyLOLmc6Qw5",
+      "want": {
+        "v": 1,
+        "op": "end",
+        "rid": "abcdefghijklmnopqrstuv",
+        "rk": "0011223344556677",
+        "exp": 1797465660
+      }
+    }
+  ],
+  "bad": [
+    {
+      "name": "wrong key",
+      "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "blob": "AQEBAQEBAQEBAQEBDOGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIvK"
+    },
+    {
+      "name": "changed nonce",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AAEBAQEBAQEBAQEBDOGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIvK"
+    },
+    {
+      "name": "changed text",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AQEBAQEBAQEBAQEBDeGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIvK"
+    },
+    {
+      "name": "changed tag",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AQEBAQEBAQEBAQEBDOGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIvL"
+    },
+    {
+      "name": "1 byte more",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AQEBAQEBAQEBAQEBDOGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIvKAA=="
+    },
+    {
+      "name": "1 byte less",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AQEBAQEBAQEBAQEBDOGTF1K0RES7JEUiOgk3r+lCran45zTm0bplj/lsmFbEvwgkivs0XChThaxG0PhSp8c6ZmzFoynNRxUM9RG46z5adY6zEv5PyR8lLljJH4fLmLekUfprE909+5nZAnC9seofsI6CsYjb2NTgbSwVMxZwq9n0ck9SwlzA8lA1E3QSCKBPHP4BG5P34i85FIs="
+    },
+    {
+      "name": "empty",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": ""
+    },
+    {
+      "name": "other additional data",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "AwMDAwMDAwMDAwMDlWlK9DGjfjSxLSRE78QxcDh61IKznB6LoNwkfmBHzzXzala1yeoZijjaNn0fPks43/QFx4mYZJoOzH0jtdzPbnP/sZ5i6ROgfOkhN7h6flWZ7Ya0bLl1iz4OGFED7h/Gn8eZgouH56MtYyQLtMLlq1PXxBX0gaDJkF0SP9kHXfd7wSsFA7UUixd8tOUq9Krz"
+    },
+    {
+      "name": "not padded",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "BAQEBAQEBAQEBAQEH6W4qhNkvb+ldXlRB5PEd7Z1LxYb7UXXNU5ew2lxDezVHEwKP18XRNOQWW8JqyvDEsSn9b+Q6PeEljzzIsjnOYBMzjZqUAI6Xbl341kt9Yg/9S2eaORHUhPMEeKSp95eqY8IgHYRJETd3A=="
+    },
+    {
+      "name": "padded to 127 bytes",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "BQUFBQUFBQUFBQUFNxSuU5oMtshQ/inaK31jondbtq2NvrexEECwQLpadjpHKj9qJrtOYww5QkE4ufgKkNzKD0X8QJbqGb7nfeiqnyQtEQzGA+bL423lnBssAEkWcRiYRw22Tld1LUkBJByQFHkaRQMYxKcnVqpmi4QGyEJw/yyvM3AL67ccktAN8Euw0kUJjvrIr/yQQcPRNPQ="
+    },
+    {
+      "name": "padded to 129 bytes",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "BQUFBQUFBQUFBQUFNxSuU5oMtshQ/inaK31jondbtq2NvrexEECwQLpadjpHKj9qJrtOYww5QkE4ufgKkNzKD0X8QJbqGb7nfeiqnyQtEQzGA+bL423lnBssAEkWcRiYRw22Tld1LUkBJByQFHkaRQMYxKcnVqpmi4QGyEJw/yyvM3AL67ccktAN8Odc8d0Gst1Vuck/8s2Ouf9Gmg=="
+    },
+    {
+      "name": "padded with zero bytes",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "BgYGBgYGBgYGBgYGR3qbq0OEgbO0FKeEZQ28SimoSiMsDab7lJ70mWfPBSHMnc7CKsfhSWHcQwodi8dmojGTmWYB2Nl+5z+wpUPwdUz/n4fa1s/Dou8zmDO+E4FRH2+tFGpEsjlHBTla+fCI6RvlK50qQd4uYtICHNWUVIeNTbAY9CF4KB7WcQao3TJMlMyFOUApiQNcimnLYvSX"
+    },
+    {
+      "name": "version 2",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "BwcHBwcHBwcHBwcHdEjQflU9+9ap7TG6oj+R7INwrwHhk6Mj3No8mWC7VHxPLZsV7S2a/XKP0462Yq8El2rBIvebIzut2dDQX4uwxHGQxQS//x3jYPlSOJehKuvzAWUUgJt9At9HR35IByer7q+vjf5rNK9vXOgGsODWcYsRrhYNYyJPx5iM4q4SqF+MFj5VVgLAR2Fkc0xQihVG"
+    },
+    {
+      "name": "unknown op",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "CAgICAgICAgICAgIUWGu9Ne1GtS/J3miovIcXME5Id38pltVZ3drQpnPLZgs7FecArxAWOetnq6LcMEP3RzXqZSKHTwqdFiSNs4dKPU/gjJJ3hap07owY0e/IUbUNvVM4nzFltwRRdoYZldE8Ji+rMvmIDCBRD3wSd3TfAl+m9z8SVOQECvs3rGR8vszBEUZlpvFMYJzpHz50Ysa"
+    },
+    {
+      "name": "not JSON",
+      "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "blob": "CQkJCQkJCQkJCQkJkzgoG6e/Y4TxKRDZi7ab7xky/w56JmCVM9dCS7MXq2eoVU6W89zczpOUq91AItzThVU/V8ZOlm4H4pcH5kBvdusDxOJY5zZhOn2LjWnkBkOxntwby033yjDZyHp8KcnPSqFy8YNSRTdXaseKf8GGHUsdT/ij8RWTPKhw2Fi4G0klmlNEiy1CxDAJvcKERG5m"
+    }
+  ]
+}
