@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -213,9 +212,9 @@ func testContract(t *testing.T, p *Phone) {
 	if len(rs) != 0 {
 		t.Fatalf("%d pending requests on a new relay", len(rs))
 	}
-	t.Logf("the relay accepts request auth v%d", p.Auth)
-	if want := os.Getenv("SESIGN_E2E_AUTH"); want != "" && want != strconv.Itoa(p.Auth) {
-		t.Fatalf("the relay accepts request auth v%d, want v%s", p.Auth, want)
+	// The phone falls back to v1. This relay must take v2.
+	if p.Auth != 2 {
+		t.Fatalf("the relay accepts request auth v%d, want v2", p.Auth)
 	}
 	status := func(want int, method, path, body string, h http.Header) {
 		t.Helper()
@@ -249,12 +248,10 @@ func testContract(t *testing.T, p *Phone) {
 	status(200, "GET", "/v1/requests", "", h)
 	status(401, "GET", "/v1/requests", "", h)
 	status(401, "GET", "/v1/requests", "", http.Header{"X-None": nil})
-	if p.Auth == 2 {
-		// After one v2 call, the relay refuses v1 from this device.
-		h, err := p.Header(1, "GET", "/v1/requests", nil)
-		check(t, err)
-		status(401, "GET", "/v1/requests", "", h)
-	}
+	// After one v2 call, the relay refuses v1 from this device.
+	h, err = p.Header(1, "GET", "/v1/requests", nil)
+	check(t, err)
+	status(401, "GET", "/v1/requests", "", h)
 
 	contains(t, must(t, "", "exec", vm, "se-sign", "devices"), "e2e")
 	contains(t, must(t, "", asAgent("ssh-add", "-L")...), p.Line("login"))
@@ -358,27 +355,17 @@ func testOneTimeUnlock(t *testing.T, p *Phone) {
 	time.Sleep(time.Second)
 	contains(t, runCap(t), "keep: "+vmIP+":")
 	// MAX_AGE keeps its hours, so only ONCE_MAX can end the session here.
-	setting := "ONCE_MAX=5"
-	if !capKnowsOnce() {
-		setting = "MAX_AGE=5" // an older cap gives a one-time certificate MAX_AGE
-	}
 	conf := "/etc/se-sign/session-cap-once.conf"
 	must(t, "", "exec", server, "sh", "-c",
-		"{ cat /etc/se-sign/session-cap.conf; echo "+setting+"; } > "+conf)
+		"{ cat /etc/se-sign/session-cap.conf; echo ONCE_MAX=5; } > "+conf)
 	time.Sleep(6 * time.Second)
 	contains(t, runCap(t, "-c", conf), "certificate window ended")
 	mustEnd(t, busy)
 }
 
-// capKnowsOnce reports whether the server's cap has its own rules for one-time certificates.
-func capKnowsOnce() bool { return os.Getenv("SESIGN_E2E_ONCE_MAX") == "1" }
-
 // testOneTimeCertUsedAgain opens two connections with one one-time certificate. The server's cap
 // keeps the first and ends the second.
 func testOneTimeCertUsedAgain(t *testing.T, p *Phone) {
-	if !capKnowsOnce() {
-		t.Skip("SKIP: this session cap is older than ONCE_MAX")
-	}
 	const key = "/run/user/1000/once"
 	must(t, "", asAgent("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)...)
 	done := start(t, "", asAgent("se-sign", "cert", "-key", "ssh-ca", "-in", key+".pub", "-out", key+"-cert.pub", "-sock", agentSock)...)
@@ -500,9 +487,6 @@ func testOwnKeysAreIgnored(t *testing.T, _ *Phone) {
 func testRemoveDevice(t *testing.T, p *Phone) {
 	status, b, err := p.Do("DELETE", "/v1/device", nil)
 	check(t, err)
-	if status == 404 && p.Auth == 1 {
-		t.Skip("SKIP: this relay is older than DELETE /v1/device")
-	}
 	if status != 200 {
 		t.Fatalf("HTTP %d %s", status, b)
 	}
