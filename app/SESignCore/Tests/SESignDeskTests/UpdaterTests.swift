@@ -497,6 +497,34 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(try pinned().split(separator: "\n").count, 2)
     }
 
+    // MARK: The updater
+
+    /// The buttons work before the start-up cleanup ends. The first click must count at once, so
+    /// that a second one does nothing.
+    @MainActor
+    func testASecondClickDoesNotStartASecondInstall() async throws {
+        let ids = try sh(repoScript + "c k1 'not a release'")
+        try pin("k1")
+        try UpdateWorker.writeSource(source(ids[0]), commit: ids[0])
+        try makeApp(installed, commit: ids[0])
+        let u = Updater(installed: installed)
+        XCTAssertNil(u.unavailableReason)
+        u.start()
+        var clicked = false
+        let first = Task { () -> Updater.Outcome in
+            clicked = true
+            return await u.install(ids[1])
+        }
+        while !clicked { await Task.yield() }
+        XCTAssertTrue(u.busy, "the first install waits for the cleanup")
+        let second = await u.install(ids[1])
+        XCTAssertEqual(second, .failed)
+        XCTAssertTrue(u.busy, "the second click waited for the first install")
+        let result = await first.value
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(u.phase, .refused("commit \(UpdateLogic.short(ids[1])) is not a release"))
+    }
+
     // MARK: The LaunchAgent
 
     func testAgentNote() throws {

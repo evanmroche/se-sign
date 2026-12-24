@@ -1082,8 +1082,11 @@ final class Updater: ObservableObject {
     /// waits for it.
     private var cleanup: Task<Void, Never>?
     private var termSource: DispatchSourceSignal?
+    /// The app that an update replaces. A test gives another one.
+    private let installed: URL
 
-    init() {
+    init(installed: URL = Bundle.main.bundleURL) {
+        self.installed = installed
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         current = v.trimmingCharacters(in: .whitespacesAndNewlines)
         let stamped = (Bundle.main.infoDictionary?["SESignCommit"] as? String ?? "")
@@ -1096,7 +1099,6 @@ final class Updater: ObservableObject {
             runningCommit = UpdateWorker.loadSource().source?.commit
         }
         reload()
-        let installed = Bundle.main.bundleURL
         if installed.pathExtension == "app" {
             cleanup = Task.detached { UpdateWorker.cleanStages(next: installed) }
         }
@@ -1152,7 +1154,7 @@ final class Updater: ObservableObject {
     /// Reads source.json and the pinned signers again.
     private func reload() {
         let (s, why) = UpdateWorker.loadSource()
-        let reason = Bundle.main.bundleURL.pathExtension != "app" ? "Updates need the installed app." : why
+        let reason = installed.pathExtension != "app" ? "Updates need the installed app." : why
         // Publish only a change: tick() reloads every 30 s.
         if source != s { source = s }
         if unavailableReason != reason { unavailableReason = reason }
@@ -1303,8 +1305,10 @@ final class Updater: ObservableObject {
         }
         reload()
         guard canUpdate, let src = source else { return .failed }
-        let installed = Bundle.main.bundleURL
+        let installed = self.installed
         let mark = self.stamped
+        // Busy before the first await, so a second click does not start a second install.
+        phase = .installing("preparing")
         await cleanup?.value
         var stage = UpdateWorker.newStage(next: installed)
         let work = FileManager.default.temporaryDirectory
@@ -1403,7 +1407,6 @@ final class Updater: ObservableObject {
     func notePoll(reachable: [String: Bool]) {
         guard !sawGoodPoll, installedCommit == nil, reachable.values.contains(true) else { return }
         sawGoodPoll = true
-        let installed = Bundle.main.bundleURL
         guard installed.pathExtension == "app" else { return }
         let previous = UpdateWorker.previousURL(for: installed)
         Task.detached {
@@ -1444,7 +1447,7 @@ final class Updater: ObservableObject {
     func restartAfterRollback() {
         installedCommit = source?.commit ?? "previous"
         phase = .installing("restarting")
-        restart(Bundle.main.bundleURL)
+        restart(installed)
     }
 
     /// When launchd runs this copy: it restarts the LaunchAgent with the new app. When the job is
