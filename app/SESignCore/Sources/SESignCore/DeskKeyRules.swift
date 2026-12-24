@@ -1,5 +1,15 @@
 import Foundation
 
+/// What guards each signature with a Mac Secure Enclave key. It is fixed when the key is made.
+public enum MacKeyProtection: String, Codable {
+    /// Touch ID, and only the fingers enrolled when the key was made.
+    case touchID = "touch-id"
+    /// The Mac's login password (or Touch ID, or an Apple Watch).
+    case password
+
+    public var text: String { self == .touchID ? "Touch ID" : "login password" }
+}
+
 /// The desk's rules for adding and deleting single keys (design: "Adding and deleting keys").
 /// Pure Foundation, so the rules are tested on every platform. The macOS code that acts on them
 /// is in Desk.swift (`DeskKeyManager`) and YubiKeyManager.swift.
@@ -20,6 +30,25 @@ public enum DeskKeyRules {
         }
         guard !existing.contains(name) else { throw Refusal("A key named \(name) already exists. Use another label.") }
         return name
+    }
+
+    /// The protection for a new Mac key. `errorCode`: the LAError code from the Touch ID check.
+    /// A key that the login password can use is weaker for its whole life, so the desk never
+    /// picks that by itself: Touch ID can be out of use for a moment only (locked after failed
+    /// tries, a closed lid), and macOS does not always say that a Mac has none.
+    public static func macKeyProtection(touchIDUsable: Bool, errorCode: Int?, allowPassword: Bool) throws -> MacKeyProtection {
+        if touchIDUsable { return .touchID }
+        if allowPassword { return .password }
+        let why: String
+        switch errorCode {
+        case -8: // LAError.biometryLockout
+            why = "Touch ID is locked after failed tries. Lock the screen, unlock it with your password, then try again."
+        case -7: // LAError.biometryNotEnrolled
+            why = "Touch ID has no finger enrolled. Add one in System Settings, then try again."
+        default:
+            why = "Touch ID cannot be used now. Open the lid, or connect the keyboard with Touch ID, then try again."
+        }
+        throw Refusal(why + " No key was made. For a key that the login password guards instead, add --allow-password to se-sign-desk pair or se-sign-desk key new.")
     }
 
     /// Why the owner cannot take `name` away from the desk, or nil when the owner can.
@@ -236,6 +265,36 @@ public enum DeskKeyRules {
         let point = der.suffix(65)
         guard point.first == 0x04 else { return nil }
         return Data(point)
+    }
+
+    // MARK: Relays
+
+    /// Why the desk does not pair with the relay `name`, or nil. The name is the certificate
+    /// principal, so a certificate for one of two relays with the same name would open the
+    /// servers of the other. The iPhone has the same rule.
+    public static func pairingRefusal(name: String, rk: String, paired: [Relay]) -> Refusal? {
+        paired.first { $0.name == name && $0.rk != rk }.map {
+            Refusal("A different relay named \($0.name) (rk \($0.rk)) is already paired. Forget it first if it was replaced: se-sign-desk forget \($0.rk)")
+        }
+    }
+
+    /// The paired relay that the owner means: by name, or by rk.
+    public static func relay(_ nameOrRK: String, in paired: [Relay]) throws -> Relay {
+        if let r = paired.first(where: { $0.rk == nameOrRK }) { return r }
+        let named = paired.filter { $0.name == nameOrRK }
+        guard named.count <= 1 else {
+            throw Refusal("\(named.count) paired relays have the name \(nameOrRK). Use the rk instead: \(named.map(\.rk).joined(separator: ", "))")
+        }
+        guard let r = named.first else { throw Refusal("no paired relay named \(nameOrRK)") }
+        return r
+    }
+
+    /// The key that a relay's 409 is about: "key name mac-git is held by another device" (the
+    /// name) or "key mac-git is held by another device" (the key itself). nil for another text.
+    static func heldKeyName(in error: String) -> String? {
+        let end = " is held by another device"
+        guard error.hasPrefix("key "), error.hasSuffix(end) else { return nil }
+        return error.dropFirst("key ".count).dropLast(end.count).split(separator: " ").last.map(String.init)
     }
 
     // MARK: Relay sync
