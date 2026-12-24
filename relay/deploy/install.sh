@@ -127,6 +127,8 @@ uninstall() {
   # The path unit started it. It can wait for 10 minutes.
   systemctl stop agent-sign-update-request.service 2>/dev/null || true
   installed_files | while read -r f; do rm -f "$f" "$f.new" "$f.update-new"; done
+  # The owner added these two for builds from Xcode. The unit does not start with the drop-in alone.
+  if [ "$1" = purge ]; then rm -f "$etc/apns-sandbox.p8" "$units/agent-sign.service.d/apns-sandbox.conf"; fi
   rmdir "$units/agent-sign.service.d" 2>/dev/null || true
   rm -rf "$lib" "$etc/update" "$R/run/agent-sign-update"
   for d in agent-sign-update agent-sign-update-check; do

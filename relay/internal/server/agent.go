@@ -23,6 +23,7 @@ import (
 
 	"github.com/evanmroche/agent-sign/relay/internal/apns"
 	"github.com/evanmroche/agent-sign/relay/internal/caller"
+	"github.com/evanmroche/agent-sign/relay/internal/pushwire"
 	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
@@ -733,8 +734,7 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 
 	pushCtx, endPushes := context.WithCancelCause(context.Background())
 	for _, p := range pushes {
-		n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: g.members[0].Expires}
-		go s.pushRequest(pushCtx, g, p, n)
+		go s.pushRequest(pushCtx, g, p, g.members[0].Expires)
 	}
 	s.waitGroup(st, g)
 
@@ -869,7 +869,7 @@ func (s *Server) planPushesLocked(ts []target, g *reqGroup, now time.Time) []pus
 		if anyActive && !s.activeLocked(t.d, t.k.name, now) {
 			delay = s.escalateAfter
 		}
-		pushes = append(pushes, pushTo{t.d.Device, t.d.APNsEnv, t.d.APNsToken, g.members[i].ID, delay})
+		pushes = append(pushes, pushTo{t.d.Device, t.d.APNsEnv, t.d.APNsToken, t.d.notifyKey, g.members[i].ID, delay})
 	}
 	return pushes
 }
@@ -933,8 +933,19 @@ func (s *Server) waitGroup(st *agentConn, g *reqGroup) {
 type pushTo struct {
 	device     string
 	env, token string
+	notifyKey  []byte // nil: the app is from before the sealed push
 	id         string
 	delay      time.Duration
+}
+
+// notification makes the push of the request in p. op is what the sealed form says.
+func (s *Server) notification(p pushTo, op string, expires int64) (apns.Notification, error) {
+	n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: expires}
+	var err error
+	if p.notifyKey != nil {
+		n.Blob, err = pushwire.Seal(p.notifyKey, pushwire.Message{Op: op, RID: p.id, RK: s.rk, Exp: expires})
+	}
+	return n, err
 }
 
 // Why the context of an alert push ended.
@@ -947,7 +958,7 @@ var (
 // ended: answered here or elsewhere, denied, failed, or expired. One goroutine does both, so
 // the clear push never goes out before the alert. A device that got no alert gets no clear push.
 // ctx ends with the group.
-func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, n apns.Notification) {
+func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, expires int64) {
 	defer s.agent.work.Done()
 	if p.delay > 0 {
 		select {
@@ -961,9 +972,14 @@ func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, n apns.
 		return
 	default:
 	}
+	n, err := s.notification(p, pushwire.OpNew, expires)
+	if err != nil {
+		s.Log.Printf("push id=%s device=%q: %v", p.id, p.device, err)
+		return
+	}
 	err, known := pushResult(ctx, s.Push.Send(ctx, p.env, p.token, n))
 	if err != nil {
-		s.Log.Printf("push id=%s device=%q: %v", n.ID, p.device, err)
+		s.Log.Printf("push id=%s device=%q: %v", p.id, p.device, err)
 	}
 	if known {
 		s.notePush(p, err)
@@ -973,7 +989,10 @@ func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, n apns.
 	<-g.done
 	cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := s.Push.Clear(cctx, p.env, p.token, apns.Notification{ID: p.id, RK: s.rk}); err != nil {
+	if n, err = s.notification(p, pushwire.OpEnd, expires); err == nil {
+		err = s.Push.Clear(cctx, p.env, p.token, n)
+	}
+	if err != nil {
 		s.Log.Printf("clear push id=%s device=%q: %v", p.id, p.device, err)
 		if errors.Is(err, apns.ErrUnregistered) {
 			s.notePush(p, err)

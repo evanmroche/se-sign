@@ -16,13 +16,20 @@ func TestLoadConfig(t *testing.T) {
 		return err
 	}
 	base := `{"name":"vm","url":"https://s.example.com","listen":"127.0.0.1:1"%s}%s`
-	for _, ok := range []string{"", `,"timeout_seconds":10`, `,"timeout_seconds":70`, `,"timeout_seconds":0`, `,"rate":{"max":20,"window_seconds":600}`} {
+	for _, ok := range []string{"", `,"timeout_seconds":10`, `,"timeout_seconds":70`, `,"timeout_seconds":0`, `,"rate":{"max":20,"window_seconds":600}`,
+		// The config of the release before, and the one with two keys.
+		`,"apns":{"key_file":"a.p8","key_id":"K","team_id":"T","topic":"com.example.agentsign"}`,
+		`,"apns":{"key_file":"a.p8","key_id":"K","team_id":"T","topic":"com.example.agentsign","sandbox":{"key_file":"s.p8","key_id":"S"}}`} {
 		if err := load(fmt.Sprintf(base, ok, "\n")); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{`,"timeout_seconds":9`, `,"timeout_seconds":71`, `,"timeout_seconds":-1`, `,"timeout_seconds":9300000000`,
-		`,"rate":{"max":20,"window_seconds":9300000000}`, `,"rate":{"max":9300000000}`, `,"timeout":60`} {
+		`,"rate":{"max":20,"window_seconds":9300000000}`, `,"rate":{"max":9300000000}`, `,"timeout":60`,
+		// A relay does not start with a field from a later release, in the apns block too. So the owner
+		// takes such a field out before a rollback.
+		`,"apns":{"key_file":"a.p8","key_id":"K","team_id":"T","topic":"com.example.agentsign","later":{}}`,
+		`,"apns":{"key_file":"a.p8","key_id":"K","team_id":"T","topic":"com.example.agentsign","sandbox":{"key_file":"s.p8","key_id":"S","topic":"x"}}`} {
 		if err := load(fmt.Sprintf(base, bad, "")); err == nil {
 			t.Errorf("accepted %s", bad)
 		}

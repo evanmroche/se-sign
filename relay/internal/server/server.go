@@ -43,6 +43,8 @@ type Pusher interface {
 	Send(ctx context.Context, env, deviceToken string, n apns.Notification) error
 	// Clear asks the device to remove the banner of request n (a background push).
 	Clear(ctx context.Context, env, deviceToken string, n apns.Notification) error
+	// HasKey is false when the key for env did not load.
+	HasKey(env string) bool
 }
 
 // Server holds all relay state. Create it with New.

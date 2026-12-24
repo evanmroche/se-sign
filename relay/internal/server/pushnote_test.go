@@ -18,6 +18,8 @@ type scriptPusher struct {
 	begun, free       chan struct{}
 }
 
+func (*scriptPusher) HasKey(string) bool { return true }
+
 func (p *scriptPusher) Send(ctx context.Context, env, token string, n apns.Notification) error {
 	p.begun <- struct{}{}
 	if p.hang {

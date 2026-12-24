@@ -221,10 +221,16 @@ test_uninstall() {
   [ ! -e "$R/etc/agent-sign" ] && [ ! -e "$R/var/lib/agent-sign" ] || fail "purge kept files"
   run v1 || fail "install after the uninstall"
   # Settings of other tools in the same folder stay.
-  touch "$R/etc/agent-sign/unlock.conf" "$R/etc/agent-sign/ca.fp" "$R/etc/agent-sign/apns.p8"
+  touch "$R/etc/agent-sign/unlock.conf" "$R/etc/agent-sign/ca.fp" "$R/etc/agent-sign/apns.p8" "$R/etc/agent-sign/apns-sandbox.p8"
+  mkdir -p "$R/etc/systemd/system/agent-sign.service.d"
+  touch "$R/etc/systemd/system/agent-sign.service.d/apns-sandbox.conf"
+  "$T/v1/install.sh" --uninstall > "$T/out" 2>&1 || fail "the second uninstall"
+  [ -e "$R/etc/agent-sign/apns-sandbox.p8" ] && [ -e "$R/etc/systemd/system/agent-sign.service.d/apns-sandbox.conf" ] ||
+    fail "an uninstall deleted the sandbox key"
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail "the second purge"
   [ "$(cd "$R/etc/agent-sign" && echo *)" = "ca.fp unlock.conf" ] || fail "purge: $(ls "$R/etc/agent-sign")"
   has "/etc/agent-sign/unlock.conf"
+  [ ! -e "$R/etc/systemd/system/agent-sign.service.d" ] || fail "the drop-in for the sandbox key stays"
 }
 test_usage() {
   local a

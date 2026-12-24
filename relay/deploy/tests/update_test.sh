@@ -75,7 +75,7 @@ exec "$@"
 STUB
 # The stub toolchain. "go build" writes shell scripts. relay/broken in the source: no build.
 # In the source, relay/crash: a relay that does not stay up. relay/ends: one that ends with exit
-# code 0. relay/mute: one that runs, but does not answer.
+# code 0. relay/mute: one that runs, but does not answer. relay/sandbox: one that knows apns.sandbox.
 cat > "$top/stubs/go" <<'STUB'
 #!/bin/bash
 echo "$* GOPROXY=${GOPROXY:-} GOENV=${GOENV:-} GOTOOLCHAIN=${GOTOOLCHAIN:-} HOME=$HOME" >> "$T/go.log"
@@ -89,7 +89,7 @@ case "$1 ${2:-}" in
       shift
     done
     code=0; [ ! -e crash ] || code=1; [ ! -e ends ] || code=9
-    fake-relay "$v" "$code" "$(ls mute 2>/dev/null)" > "$out/agent-sign"
+    fake-relay "$v" "$code" "$(ls mute 2>/dev/null)" "$(ls sandbox 2>/dev/null)" > "$out/agent-sign"
     echo "git ${v#*+}" > "$out/agent-sign-git"
     chmod 755 "$out"/* ;;
 esac
@@ -100,7 +100,10 @@ cat <<RELAY
 #!/bin/bash
 case \$1 in
   version) echo "agent-sign $1" ;;
-  serve) [ ! -e "\$T/ctl/bad-config" ] && exit $2 ;;
+  serve)
+    [ ! -e "\$T/ctl/bad-config" ] || exit 1
+    [ -n "${4:-}" ] || ! grep -qs '"sandbox"' "\$T/root/etc/agent-sign/config.json" || exit 1
+    exit $2 ;;
   status)
     [ -z "${3:-}" ] && [ ! -e "\$T/ctl/mute" ] && [ "\$(cat "\$T/sd/ActiveState")" = active ] || { echo "cannot reach the daemon" >&2; exit 1; }
     cat "\$T/ctl/status" ;;
@@ -770,6 +773,37 @@ test_relay_that_does_not_answer() {
   check; eq $rc 1 rc
   has "ERROR: the relay does not answer after the roll back"
   has "The roll back had a problem too."
+}
+
+# A relay from before apns.sandbox does not start with that field.
+test_rollback_with_a_newer_config() {
+  local n bad config=$R/etc/agent-sign/config.json
+  restart() { systemctl reset-failed agent-sign; systemctl restart agent-sign; }
+  touch "$T/work/relay/sandbox" "$T/work/relay/crash"
+  bad=$(commit good "Agent Sign release: knows the field, and crashes")
+  # Too early: the installed relay does not know the field yet.
+  echo '{"apns":{"sandbox":{}}}' > "$config"
+  check; eq $rc 1 rc; has "ERROR: the relay does not answer after the roll back. Look at: journalctl -u agent-sign"
+  eq "$(installed)" "$A" installed; eq "$(active)" activating relay
+  state on failed "$bad" "did not stay up. The roll back had a problem too."
+  status; has "The roll back had a problem too."; has "Skipped (failed): $bad"
+  [ ! -e "$R/etc/agent-sign/update/installing" ] || fail "the marker stays"
+  echo '{"apns":{}}' > "$config"; restart; eq "$(active)" active "relay without the field"
+
+  # In the right order the field is no problem for the automatic roll back.
+  rm "$T/work/relay/crash"
+  n=$(commit good "Agent Sign release: knows the field")
+  check; eq $rc 0 rc; eq "$(installed)" "$n" installed
+  echo '{"apns":{"sandbox":{}}}' > "$config"; restart; eq "$(active)" active "relay with the field"
+  touch "$T/work/relay/crash"
+  commit good "Agent Sign release: crashes" > /dev/null
+  check; eq $rc 1 rc; has "did not stay up. Rolled back."
+  eq "$(installed)" "$n" "installed after the roll back"; eq "$(active)" active "relay after the roll back"
+
+  # The command goes back to the relay that does not know the field.
+  if upd rollback > "$T/out" 2>&1; then fail "a rollback to a relay that does not start"; fi
+  has "ERROR: the relay does not answer after the roll back"; eq "$(installed)" "$A" "installed after rollback"
+  echo '{"apns":{}}' > "$config"; restart; eq "$(active)" active "relay after rollback"
 }
 
 test_stopped_during_the_check() {

@@ -35,6 +35,15 @@ type APNsConfig struct {
 	KeyID   string `json:"key_id"`
 	TeamID  string `json:"team_id"`
 	Topic   string `json:"topic"`
+	// Sandbox is the key for builds from Xcode. Without it, the key above serves them too. A relay
+	// from before this field does not start with it: take it out before a rollback.
+	Sandbox *APNsKey `json:"sandbox"`
+}
+
+// APNsKey is one more key of the same team.
+type APNsKey struct {
+	KeyFile string `json:"key_file"`
+	KeyID   string `json:"key_id"`
 }
 
 // RateConfig caps how many requests the relay creates in a window.
@@ -130,6 +139,9 @@ func (c *Config) Check() error {
 	if c.APNs != nil && (c.APNs.KeyID == "" || c.APNs.TeamID == "" || c.APNs.Topic == "") {
 		// The topic is the app's bundle ID. There is no safe default.
 		return errors.New("apns: key_id, team_id, and topic must all be set")
+	}
+	if c.APNs != nil && c.APNs.Sandbox != nil && (c.APNs.Sandbox.KeyFile == "" || c.APNs.Sandbox.KeyID == "") {
+		return errors.New("apns.sandbox: key_file and key_id must both be set")
 	}
 	return nil
 }

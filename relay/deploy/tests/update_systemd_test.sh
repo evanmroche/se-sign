@@ -87,6 +87,8 @@ boot() {
     case $(in_c 'systemctl is-system-running' 2>/dev/null || true) in running | degraded) break ;; esac
     sleep 1
   done
+  # As on a real host. Without it the relay does not see its credentials in the container.
+  in_c 'mount --make-rshared /'
   in_c 'git daemon --base-path=/t --export-all --detach --reuseaddr --listen=127.0.0.1 /t/repo.git' ||
     fail "git daemon"
 }
@@ -206,6 +208,52 @@ in_c 'agent-sign-update rollback' >/dev/null || fail rollback
 eq "$(installed)" "$F" "installed after rollback"; eq "$(answers)" "pending 0" relay
 in_c 'agent-sign-update now' >/dev/null; eq "$(installed)" "$F" "installed after rollback and a check"
 echo "ok: rollback"
+
+# A second APNs key, and a relay from before apns.sandbox: it does not start with that field.
+config=/etc/agent-sign/config.json cred=/run/credentials/agent-sign.service
+# shellcheck disable=SC2016 # the backticks are Go
+sed -i 's/`json:"sandbox"`/`json:"later"`/' "$w/relay/internal/server/config.go"
+! grep -q '"sandbox"' "$w/relay/internal/server/config.go" || fail "the older relay knows the field"
+J=$(commit "Agent Sign release: does not know the sandbox key")
+in_c 'agent-sign-update now' >/dev/null || fail "the older relay"
+eq "$(installed)" "$J" installed
+for k in apns apns-sandbox; do openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tmp/$k.p8" 2>/dev/null; done
+chmod 644 "$tmp"/*.p8
+printf '[Service]\nLoadCredential=apns-sandbox.p8:/etc/agent-sign/apns-sandbox.p8\n' > "$tmp/apns-sandbox.conf"
+in_c 'install -m 600 /t/apns.p8 /t/apns-sandbox.p8 /etc/agent-sign/
+  install -D -m 644 /t/work/relay/deploy/agent-sign-apns.conf /etc/systemd/system/agent-sign.service.d/apns.conf
+  install -m 644 /t/apns-sandbox.conf /etc/systemd/system/agent-sign.service.d/ && systemctl daemon-reload'
+in_c "cp $config /root/config"
+sandbox_on() { in_c "sed '1a \"apns\":{\"key_file\":\"$cred/apns.p8\",\"key_id\":\"K\",\"team_id\":\"T\",\"topic\":\"com.example.agentsign\",\"sandbox\":{\"key_file\":\"$cred/apns-sandbox.p8\",\"key_id\":\"S\"}},' /root/config > $config"; }
+sandbox_off() { in_c "cat /root/config > $config; systemctl reset-failed agent-sign; systemctl restart agent-sign; sleep 2"; }
+
+# Too early: the update fails, and then the older relay does not start either.
+sandbox_on
+git -C "$w" checkout -q "$G" -- relay && crash_on
+K=$(commit "Agent Sign release: knows the sandbox key, and crashes")
+if in_c 'agent-sign-update now' >/dev/null; then fail "a relay that crashes passed"; fi
+eq "$(installed)" "$J" installed
+status_has "The roll back had a problem too."; status_has "Skipped (failed): $K"
+grep -qF 'unknown field "sandbox"' <<< "$(in_c 'journalctl --no-pager -o cat -n 20 -u agent-sign')" || fail "the journal does not name the field"
+sandbox_off
+eq "$(answers)" "pending 0" "the older relay without the field"
+
+# In the right order: the relay reads both root-only keys, and a roll back keeps the field.
+printf '%s\n' "$clean" > "$main"
+L=$(commit "Agent Sign release: knows the sandbox key")
+in_c 'agent-sign-update now' >/dev/null || fail "the relay that knows the field"
+sandbox_on
+in_c 'systemctl restart agent-sign && sleep 2'
+eq "$(answers)" "pending 0" "the relay with the field"
+in_c 'agent-sign health' >/dev/null || fail "a key did not load"
+if in_c "runuser -u agent-sign -- cat /etc/agent-sign/apns-sandbox.p8" >/dev/null 2>&1; then fail "the sandbox key is not root-only"; fi
+crash_on
+commit "Agent Sign release: crashes with the sandbox key" >/dev/null
+if in_c 'agent-sign-update now' >/dev/null; then fail "a relay that crashes passed"; fi
+eq "$(installed)" "$L" installed; eq "$(answers)" "pending 0" "relay after the roll back with the field"
+printf '%s\n' "$clean" > "$main"
+sandbox_off
+echo "ok: a config with a sandbox key"
 
 # A paired device asks for a check. The relay's user can put anything in its folder.
 in_c 'mkdir -p /etc/systemd/system/agent-sign-update-request.service.d && printf "[Service]\nEnvironment=AGENT_SIGN_UPDATE_REQUEST_GAP=20\n" > /etc/systemd/system/agent-sign-update-request.service.d/gap.conf && systemctl daemon-reload'

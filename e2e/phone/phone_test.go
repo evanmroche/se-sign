@@ -4,10 +4,12 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -79,5 +81,41 @@ func TestUnsignedAnswerIsDropped(t *testing.T) {
 	p.Relay.Key, _, _ = ed25519.GenerateKey(nil)
 	if _, err := p.Pending(); err == nil || !strings.Contains(err.Error(), "did not sign") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestOpenPush opens the test vectors that the relay and the app read too.
+func TestOpenPush(t *testing.T) {
+	b, err := os.ReadFile("../../relay/internal/pushwire/testdata/blob.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type vector struct {
+		Name      string
+		Key, Blob []byte
+		Want      Pushed
+	}
+	var v struct{ Good, Bad []vector }
+	if err := json.Unmarshal(b, &v); err != nil || len(v.Good) == 0 {
+		t.Fatalf("%d vectors, %v", len(v.Good), err)
+	}
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(c vector) (Pushed, error) {
+		p.NotifyKey = c.Key
+		return p.OpenPush(`{"b":"` + base64.StdEncoding.EncodeToString(c.Blob) + `"}`)
+	}
+	// The vectors name another relay than the one of this phone.
+	p.Relay.Key = pub
+	for _, c := range v.Good {
+		if m, err := open(c); err == nil || m != c.Want {
+			t.Errorf("%s, from another relay: %+v %v", c.Name, m, err)
+		}
 	}
 }
