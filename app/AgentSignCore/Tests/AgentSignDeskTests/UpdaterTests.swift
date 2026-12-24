@@ -763,6 +763,8 @@ final class UpdateWorkerTests: XCTestCase {
         try pin("k1")
         let issuer = "57246542-96fe-1a63-e053-0824d011072a", delivery = "0B2F1C54-7D0E-4E0B-9C1D-3C5E6A7B8C9D", key = P256.Signing.PrivateKey()
         try UploadKey(dir: UpdateWorker.configDir).add(key.pemRepresentation, id: "2X9R4HXF34", issuer: issuer)
+        // The setting stays `ask`, but this key opens with no Touch ID prompt: nobody is here to answer one.
+        try UploadKey(dir: UpdateWorker.configDir).save(key.pemRepresentation, mode: .auto)
         try ("AGENT_SIGN_TEAM_ID=T\nAGENT_SIGN_BUNDLE_ID=b\n" + PhoneDelivery.settings.map { "\($0)=1\n" }.joined())
             .write(to: FleetSteps.buildEnvURL, atomically: true, encoding: .utf8)
         XCTAssertTrue("\(s.archivePhone())".contains("no Apple Distribution certificate"))
@@ -832,6 +834,7 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(try leftovers(), [])
 
         // A key of the mode `ask` never opens without a person, whatever the setting says.
+        try UploadKey(dir: UpdateWorker.configDir).save(key.pemRepresentation, mode: .ask)
         var d = PhoneDelivery.load(UpdateWorker.configDir)
         (d.upload, d.consent) = (.auto, 1)
         try d.save(UpdateWorker.configDir)

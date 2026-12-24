@@ -2,6 +2,7 @@
 import AgentSignCore
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import XCTest
 @testable import agent_sign_desk
 
@@ -491,12 +492,23 @@ final class PhoneDeliveryTests: XCTestCase {
             XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int, 0o600)
             XCTAssertNil(try Data(contentsOf: url).range(of: Data("PRIVATE KEY".utf8)))
         }
+        XCTAssertThrowsError(try k.open(nil), "no prompt by itself") { XCTAssertEqual(($0 as NSError).code, LAError.notInteractive.rawValue, "\($0)") }
+        // The real prompt needs the owner: testTheOwnerOpensTheKey. This key opens without one.
+        try k.save(pem, mode: .auto)
         XCTAssertEqual(try k.open("Send it"), pem)
-        XCTAssertThrowsError(try k.open(nil), "no prompt by itself")
+        XCTAssertEqual(try k.open(nil), pem)
         try k.forget()
         XCTAssertFalse(k.exists)
         XCTAssertEqual(PhoneDelivery.load(dir), .init(channel: .testflight))
         XCTAssertThrowsError(try k.open("Send it"))
+    }
+
+    /// The real Touch ID prompt. A test with no person at the Mac would wait for it without an end.
+    func testTheOwnerOpensTheKey() throws {
+        guard ProcessInfo.processInfo.environment["AGENT_SIGN_TEST_OWNER"] == "1" else { throw XCTSkip("AGENT_SIGN_TEST_OWNER is not 1: nobody is here for Touch ID") }
+        let k = UploadKey(dir: dir), pem = P256.Signing.PrivateKey().pemRepresentation
+        try k.save(pem, mode: .ask)
+        XCTAssertEqual(try k.open("Send it"), pem)
     }
 }
 #endif
