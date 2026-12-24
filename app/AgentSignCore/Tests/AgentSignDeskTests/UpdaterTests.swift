@@ -513,11 +513,11 @@ final class UpdateWorkerTests: XCTestCase {
         var clicked = false
         let first = Task { () -> Updater.Outcome in
             clicked = true
-            return await u.install(ids[1])
+            return await u.installDesk(ids[1])
         }
         while !clicked { await Task.yield() }
         XCTAssertTrue(u.busy, "the first install waits for the cleanup")
-        let second = await u.install(ids[1])
+        let second = await u.installDesk(ids[1])
         XCTAssertEqual(second, .failed)
         XCTAssertTrue(u.busy, "the second click waited for the first install")
         let result = await first.value

@@ -1,0 +1,244 @@
+#if os(macOS)
+import AgentSignCore
+import AppKit
+import Foundation
+
+/// The side effects of an update of every part. `DeskFleet` does them for real.
+@MainActor
+protocol FleetWorker: AnyObject {
+    var now: Date { get }
+    /// "Install updates automatically".
+    var automatic: Bool { get }
+    /// The newest release that the desk has verified.
+    var target: FleetPlan.Target? { get }
+    /// Why the desk cannot find a newer release now.
+    var problem: String? { get }
+    func relays() -> [FleetPlan.Paired]
+    func status(_ relay: String) async throws -> RelayStatus
+    /// The running desk, as `ReleaseVersion.text`.
+    func deskVersion() async -> String
+    /// This target crashed at launch, and the desk rolled it back.
+    func crashed(_ t: FleetPlan.Target) -> Bool
+    func standing(_ k: FleetPlan.Kind, commit: String, _ t: FleetPlan.Target) async -> FleetPlan.Standing
+    /// Looks for a newer release now.
+    func check() async
+    /// Runs one action to its end. `began`: the checks before it passed, and the work starts.
+    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor () -> Void) async -> FleetPlan.Outcome
+    /// What the command line asked since the last call.
+    func requests() -> [FleetPlan.Request]
+    func load() -> FleetPlan.Rollout?
+    func save(_ r: FleetPlan.Rollout)
+    func log(_ line: String)
+}
+
+/// Keeps every part on the same release (`FleetPlan`), and holds what a screen shows: one line for
+/// the whole system, one row for each part, and the actions. Use it on the main thread only.
+@MainActor
+final class FleetState: ObservableObject {
+    @Published private(set) var overall = ""
+    @Published private(set) var parts: [FleetPlan.Part] = []
+
+    static let tickTime: TimeInterval = 5
+    /// How often a relay is asked for its status: while its update runs, and at other times.
+    static let busyPoll: TimeInterval = 5, idlePoll: TimeInterval = 60
+    /// A longer time between two ticks means that the Mac slept.
+    static let sleepGap: TimeInterval = 60
+
+    private struct Look {
+        var at: Date
+        var answer = FleetPlan.Answer.none
+        /// The last status, kept while the relay is away.
+        var status: RelayStatus?
+    }
+
+    private let worker: FleetWorker
+    private(set) var rollout: FleetPlan.Rollout
+    private var looks: [String: Look] = [:]
+    private var asking: [String: Task<Void, Never>] = [:]
+    private var running: [String: Task<Void, Never>] = [:]
+    /// Results of `standing`: git runs only once for each pair of commits.
+    private var standings: [String: (FleetPlan.Standing, Date)] = [:]
+    /// Counts the results, so that a step never works with what the desk saw before one.
+    private var results = 0
+    private var ticking = false
+    private var lastTick: Date?
+    private var loop: Task<Void, Never>?
+
+    init(worker: FleetWorker) {
+        self.worker = worker
+        rollout = worker.load() ?? FleetPlan.Rollout()
+        show()
+    }
+
+    // MARK: Actions
+
+    /// Looks for a newer release, then updates every part that is behind.
+    func updateAll() {
+        Task {
+            await worker.check()
+            change {
+                FleetPlan.take(worker.target, &$0)
+                FleetPlan.updateAll(&$0)
+            }
+            await tick()
+        }
+    }
+
+    /// Tries one part again now, by its name or ID. False: there is no such part.
+    @discardableResult
+    func retry(_ part: String) -> Bool {
+        var found = false
+        change { found = FleetPlan.retry(part, in: &$0) }
+        if found { Task { await tick() } }
+        return found
+    }
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.tick()
+                try? await Task.sleep(nanoseconds: UInt64(Self.tickTime * 1_000_000_000))
+            }
+        }
+    }
+
+    // MARK: One tick
+
+    /// One look at every part, and one step of the plan. It does not wait for the relays or for the
+    /// actions: they run beside it.
+    func tick() async {
+        guard !ticking else { return }
+        ticking = true
+        defer { ticking = false }
+        let now = worker.now
+        if let last = lastTick, now.timeIntervalSince(last) > Self.sleepGap {
+            change { FleetPlan.slept(now.timeIntervalSince(last), &$0) }
+        }
+        lastTick = now
+        for r in worker.requests() {
+            switch r {
+            case .all: updateAll()
+            case .retry(let part): if !retry(part) { worker.log("no part with the name \(part)") }
+            }
+        }
+        let relays = worker.relays()
+        looks = looks.filter { id, _ in relays.contains { $0.id == id } }
+        for r in relays { ask(r, now) }
+        var seen: [FleetPlan.Seen]
+        var count: Int
+        repeat {
+            count = results
+            seen = await see(relays, now)
+        } while count != results
+        var actions: [FleetPlan.Action] = []
+        change {
+            $0.problem = worker.problem
+            actions = FleetPlan.step(&$0, target: worker.target, seen: seen, automatic: worker.automatic, running: Set(running.keys), now: now)
+        }
+        for a in actions { run(a) }
+    }
+
+    /// For tests: waits for the questions and the actions that run now.
+    func settle() async {
+        while let t = asking.values.first ?? running.values.first { await t.value }
+    }
+
+    private func ask(_ r: FleetPlan.Paired, _ now: Date) {
+        let busy = rollout.parts.contains { $0.id == r.id && $0.since != nil }
+        // A clock that went back must not stop the questions.
+        if let l = looks[r.id], abs(now.timeIntervalSince(l.at)) < (busy ? Self.busyPoll : Self.idlePoll) - 1 { return }
+        guard asking[r.id] == nil else { return }
+        var look = looks[r.id] ?? Look(at: now)
+        look.at = now
+        looks[r.id] = look
+        asking[r.id] = Task {
+            do {
+                look.status = try await worker.status(r.id)
+                look.answer = .yes
+            } catch let e as RelayError where !e.unreachable {
+                look.answer = .error(e.description)
+            } catch {
+                look.answer = .away
+            }
+            asking[r.id] = nil
+            if looks[r.id] != nil { looks[r.id] = look }
+        }
+    }
+
+    private func run(_ a: FleetPlan.Action) {
+        guard let t = rollout.target, running[a.part] == nil else { return }
+        running[a.part] = Task {
+            let o = await worker.run(a, t) { [weak self] in self?.change { FleetPlan.began(a, in: &$0) } }
+            running[a.part] = nil
+            results += 1
+            change { FleetPlan.apply(o, of: a, for: t, to: &$0, now: worker.now) }
+        }
+    }
+
+    private func see(_ relays: [FleetPlan.Paired], _ now: Date) async -> [FleetPlan.Seen] {
+        let t = worker.target ?? rollout.target
+        let looks = self.looks
+        func part(_ id: String) -> FleetPlan.Part? { rollout.parts.first { $0.id == id } }
+        func add(_ s: FleetPlan.Seen) async {
+            var s = s
+            s.standing = await standing(s.kind, s.version.isEmpty ? part(s.id)?.version ?? "" : s.version, t, now)
+            out.append(s)
+        }
+        var out: [FleetPlan.Seen] = []
+        for r in relays {
+            let l = looks[r.id], st = l?.status
+            let kind = st.map { $0.update.mode == "local" && r.local ? FleetPlan.Kind.macRelay : .relay }
+                ?? part(r.id)?.kind ?? (r.local ? .macRelay : .relay)
+            var s = FleetPlan.Seen(id: r.id, name: r.name, kind: kind, answer: l?.answer ?? .none, update: st?.update)
+            if let st { s.version = (ReleaseVersion("\(st.version)+\(st.commit)") ?? ReleaseVersion("\(st.version)+dev"))?.text ?? "" }
+            await add(s)
+        }
+        var desk = FleetPlan.Seen(id: FleetPlan.deskID, name: "Agent Sign Desk", kind: .desk, version: await worker.deskVersion())
+        desk.crashed = t.map(worker.crashed) ?? false
+        await add(desk)
+        // The iPhone has a row while a relay knows it. A relay that did not answer yet can know it.
+        let known = relays.compactMap { looks[$0.id]?.status }
+        let phone = FleetPlan.phone(in: known.flatMap(\.devices)), old = part(FleetPlan.phoneID)
+        if phone != nil || (old != nil && known.count < relays.count) {
+            await add(.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, version: phone.map { FleetPlan.phoneVersion($0, old) } ?? ""))
+        }
+        return out
+    }
+
+    private func standing(_ k: FleetPlan.Kind, _ version: String, _ t: FleetPlan.Target?, _ now: Date) async -> FleetPlan.Standing {
+        guard let t, let c = ReleaseVersion(version)?.commit else { return .unknown }
+        if c == t.commit { return .current }
+        let key = "\(k) \(c) \(t.commit)"
+        // A commit that is not in the clone can come with a later fetch.
+        if let (s, at) = standings[key], s != .unknown || abs(now.timeIntervalSince(at)) < 600 { return s }
+        let s = await worker.standing(k, commit: c, t)
+        standings[key] = (s, now)
+        return s
+    }
+
+    // MARK: Changes
+
+    /// Every change of the rollout goes through here: it is saved before anything else happens, and
+    /// the log gets one line for each part with another state.
+    private func change(_ body: (inout FleetPlan.Rollout) -> Void) {
+        let old = rollout
+        body(&rollout)
+        if rollout != old {
+            worker.save(rollout)
+            for p in rollout.parts {
+                let q = old.parts.first { $0.id == p.id }
+                if q?.state != p.state || q?.detail != p.detail { worker.log("\(p.name) \(FleetPlan.label(p.version)): \(FleetPlan.words(p))") }
+            }
+        }
+        show()
+    }
+
+    /// Publishes only a changed value. The setting changes the text without a change of the rollout.
+    private func show() {
+        let text = FleetPlan.overall(rollout, automatic: worker.automatic)
+        if overall != text { overall = text }
+        if parts != rollout.parts { parts = rollout.parts }
+    }
+}
+#endif
