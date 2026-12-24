@@ -506,22 +506,26 @@ clean_new() {
   [ -e "$etc/installing" ] || rm -rf "$backup" "$backup.new"
 }
 
+# copy_back <file in $backup> <new path>: a full disk has no space for a copy. Then a hard link does it.
+copy_back() { cp -p "$1" "$2" || ln -f "$1" "$2"; }
+
 # put_back_pins: the pinned keys and the trusted commit from $backup, when they are there.
 put_back_pins() {
   for f in allowed_signers commit; do
     [ -e "$backup/pinned-$f" ] || continue
-    cp -p "$backup/pinned-$f" "$etc/$f.new" && mv -f "$etc/$f.new" "$etc/$f" || return 1
+    copy_back "$backup/pinned-$f" "$etc/$f.new" && mv -f "$etc/$f.new" "$etc/$f" || return 1
   done
 }
 
 # restore <1 to restart the relay>: puts back $backup. True when the relay then stays up. When it
-# cannot put back a file, $etc/installing stays, and the next check tries again.
+# cannot put back a file, $etc/installing stays, and the next check tries again. With "boot" it
+# restarts the relay and does not wait for it.
 restore() {
   log "roll back to the files in $backup"
   if ! files | while read -r _ dst _; do
     b=$backup/$(backup_name "$dst")
     if [ -e "$b" ]; then
-      cp -p "$b" "$dst.update-new" || exit 1
+      copy_back "$b" "$dst.update-new" || exit 1
       mv -f "$dst.update-new" "$dst" || exit 1
     else
       rm -f "$dst.update-new"
@@ -532,7 +536,15 @@ restore() {
   fi
   systemctl daemon-reload || log "systemctl daemon-reload failed"
   started=1
-  if [ "$1" = 1 ]; then restart_relay || started=0; fi
+  # The restart comes before the slow flush, and before $etc/installing goes: a kill between the
+  # two must not leave the old files with the new relay still in memory.
+  if [ "$1" = 1 ]; then
+    restart_relay || started=0
+  elif [ "$1" = boot ]; then
+    # The relay is ordered after agent-sign-update-recover.service. This restart must not wait for it.
+    systemctl reset-failed agent-sign 2>/dev/null || true
+    systemctl --no-block --job-mode=ignore-dependencies restart agent-sign || log "could not restart the relay"
+  fi
   flush
   # The installed files are $backup again.
   rm -f "$etc/installing"
@@ -544,7 +556,7 @@ restore() {
 }
 
 # recover_install [boot]: rolls back an install that did not come to its end. False when there is
-# none. With "boot" it does not start the relay.
+# none. With "boot" it does not wait for the relay.
 recover_install() {
   [ -s "$etc/installing" ] || return 1
   # The last step of an install moves $backup away. Without it, the install was good.
@@ -563,7 +575,9 @@ recover_install() {
   log "the install of $commit was interrupted"
   # The owner can stop or disable the relay after the interruption.
   if [ "${1:-}" = boot ]; then
+    # At boot the relay has not run yet, so relay_wanted is false, and the boot starts it.
     wanted=0
+    if relay_wanted; then wanted=boot; fi
   elif [ "${wanted:-1}" = 1 ] && ! relay_wanted; then
     log "the relay unit is not enabled, or you stopped it: no restart"
     wanted=0
@@ -583,19 +597,13 @@ cmd_recover() {
 # after each failed update, because a kill can stop "finish" too.
 cmd_boot() {
   need_root
-  rolled_back=0
+  # An update that runs now rolls back by itself. This unit runs again if that update fails.
+  if update_runs; then return 0; fi
   if recover_install boot; then
-    rolled_back=1
     write "$etc/last-check" "$(date +%s) failed the install of $commit was interrupted. The next check tries again."
   fi
   publish_last
-  [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
-  # At boot the relay has not run yet, so relay_wanted is false. After a failed update, the relay can
-  # start only when this unit ends. So do not wait for it.
-  if [ "$rolled_back" = 1 ] && relay_wanted; then
-    systemctl reset-failed agent-sign 2>/dev/null || true
-    systemctl --no-block restart agent-sign || log "could not restart the relay"
-  fi
+  [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. This unit tries again."
 }
 
 # waits_long: true when pending requests held back the updates for a day. An update never fails a
