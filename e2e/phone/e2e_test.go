@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -160,6 +163,7 @@ func TestE2E(t *testing.T) {
 	}{
 		{"Contract", testContract},
 		{"Update", testUpdate},
+		{"Push", testPush},
 		{"Login", testLogin},
 		{"DeniedLogin", testDeniedLogin},
 		{"UnlockAndHostCap", testUnlockAndHostCap},
@@ -317,6 +321,88 @@ func testUpdate(t *testing.T, p *Phone) {
 	out := must(t, "", "exec", vm, "agent-sign", "status")
 	if want := "pending 0\nversion " + release + "+" + commit + "\nupdates on, idle\n"; out != want {
 		t.Fatalf("agent-sign status: %q, want %q", out, want)
+	}
+}
+
+// testPush takes the pushes of one request at the stand-in for Apple, in both environments.
+func testPush(t *testing.T, p *Phone) {
+	const file, token = "/run/fakeapns/pushes", "feedfacefeedface"
+	type push struct {
+		Host, Path, Body string
+		Header           http.Header
+	}
+	// pushes waits for n pushes.
+	pushes := func(n int) (ps []push) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); len(ps) < n; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d pushes, want %d", len(ps), n)
+			}
+			ps = nil
+			for line := range strings.Lines(must(t, "", "exec", vm, "cat", file)) {
+				var one push
+				check(t, json.Unmarshal([]byte(line), &one))
+				ps = append(ps, one)
+			}
+		}
+		return ps
+	}
+	st, err := p.Status()
+	check(t, err)
+	if want := (Push{Mode: "direct", Topic: "com.example.agentsign", State: "no_address"}); st.Push != want {
+		t.Fatalf("push state %+v with no token", st.Push)
+	}
+	for _, c := range []struct {
+		env, host, kid string
+		app            App
+	}{
+		{"production", "api.push.apple.com", "MAINKEY", App{"testflight", "1234.0", 1797465600}},
+		{"development", "api.sandbox.push.apple.com", "SANDBOXKEY", App{"xcode", "1235.0", 1797465601}},
+	} {
+		check(t, p.Banners(token, c.env, c.app))
+		put(t, vm, file, "")
+		done := start(t, "", perLogin("true")...)
+		r := next(t, p, done)
+		pushes(1) // an answer stops a push that is still on its way
+		check(t, p.Deny(r.ID))
+		<-done
+		ps := pushes(2)
+		if len(ps) != 2 {
+			t.Fatalf("%s: %d pushes, want 2", c.env, len(ps))
+		}
+		for i, op := range []string{"new", "end"} {
+			one := ps[i]
+			m, err := p.OpenPush(one.Body)
+			check(t, err)
+			if m.Op != op || m.RID != r.ID || m.Exp != r.Expires {
+				t.Fatalf("%s push %+v for request %s, which expires at %d", op, m, r.ID, r.Expires)
+			}
+			head, _, _ := strings.Cut(strings.TrimPrefix(one.Header.Get("Authorization"), "bearer "), ".")
+			jwt, err := base64.RawURLEncoding.DecodeString(head)
+			check(t, err)
+			contains(t, string(jwt), `"`+c.kid+`"`)
+			if one.Host != c.host || one.Path != "/3/device/"+token || one.Header.Get("Apns-Topic") != "com.example.agentsign" {
+				t.Fatalf("%s push to %s%s %v", op, one.Host, one.Path, one.Header)
+			}
+			for _, secret := range []string{r.ID, r.RK, r.Relay} {
+				if text := fmt.Sprint(one); strings.Contains(text, secret) {
+					t.Fatalf("Apple sees %q in %s", secret, text)
+				}
+			}
+		}
+		contains(t, ps[0].Body, `"body":"A request is waiting. Open Agent Sign."`)
+		st, err := p.Status()
+		check(t, err)
+		if st.Push != (Push{Mode: "direct", Topic: "com.example.agentsign", State: "ok"}) || st.Devices[0].App != c.app {
+			t.Fatalf("status %+v", st)
+		}
+	}
+	contains(t, must(t, "", "exec", vm, "agent-sign", "health"), "ok")
+	logs := must(t, "", "logs", vm) + must(t, "", "exec", vm, "agent-sign", "devices")
+	for _, secret := range []string{token, base64.StdEncoding.EncodeToString(p.NotifyKey)} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("the relay shows %q", secret)
+		}
 	}
 }
 

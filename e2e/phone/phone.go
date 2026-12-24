@@ -5,6 +5,8 @@ package phone
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -59,6 +61,7 @@ type Phone struct {
 	Relay     Relay
 	Transport *ecdsa.PrivateKey
 	Keys      map[string]*ecdsa.PrivateKey
+	NotifyKey []byte // seals the pushes of the relay
 }
 
 // Version is what the phone says it runs, in each call.
@@ -69,7 +72,8 @@ const Protocol = 1
 
 // New makes a phone with a login key, a git key, and a certificate key.
 func New() (*Phone, error) {
-	p := &Phone{Keys: map[string]*ecdsa.PrivateKey{}}
+	p := &Phone{Keys: map[string]*ecdsa.PrivateKey{}, NotifyKey: make([]byte, 32)}
+	rand.Read(p.NotifyKey)
 	var err error
 	if p.Transport, err = NewKey(); err != nil {
 		return nil, err
@@ -238,6 +242,61 @@ func (p *Phone) Pair(code, device string) error {
 	return nil
 }
 
+// Push is how the relay sends banners to this phone.
+type Push struct{ Mode, Topic, State, Error string }
+
+// App is what the phone says about its build.
+type App struct {
+	Channel string `json:"channel"`
+	Build   string `json:"build"`
+	Ends    int64  `json:"ends"`
+}
+
+// Banners asks for direct pushes to token, sealed with the phone's notification key.
+func (p *Phone) Banners(token, env string, app App) error {
+	return p.call("POST", "/v1/token", map[string]any{"apns_token": token, "apns_env": env, "notify_key": p.NotifyKey, "app": app}, &struct{}{})
+}
+
+// Pushed is what a push says after the phone opened it.
+type Pushed struct {
+	V   int
+	Op  string // "new", or "end" when the request has ended
+	RID string
+	RK  string
+	Exp int64
+}
+
+// OpenPush opens the body of a push from the phone's relay.
+func (p *Phone) OpenPush(body string) (Pushed, error) {
+	var m Pushed
+	var push struct{ B []byte }
+	if err := json.Unmarshal([]byte(body), &push); err != nil {
+		return m, err
+	}
+	if len(push.B) != 12+128+16 {
+		return m, fmt.Errorf("a blob of %d bytes, want 156", len(push.B))
+	}
+	block, err := aes.NewCipher(p.NotifyKey)
+	if err != nil {
+		return m, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return m, err
+	}
+	text, err := gcm.Open(nil, push.B[:12], push.B[12:], []byte("agent-sign-push-blob-v1"))
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(text, &m); err != nil {
+		return m, err
+	}
+	if m.V != 1 || m.RK != p.Relay.RK() {
+		return m, fmt.Errorf("the push says %s", text)
+	}
+	return m, nil
+}
+
 // Status is the answer of GET /v1/status and POST /v1/update.
 type Status struct {
 	Version  string
@@ -252,7 +311,9 @@ type Status struct {
 	Devices []struct {
 		Device, Version string
 		Seen            int64
+		App
 	}
+	Push Push
 }
 
 // Status asks the relay for its version, its updater, and its devices.

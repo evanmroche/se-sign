@@ -3,7 +3,8 @@
 # - <prefix>-server (host name "server", Debian 13, OpenSSH 10) at <subnet>.10, with the session
 #   cap from contrib/host.
 # - <prefix>-build-vm (Ubuntu 24.04, OpenSSH 9.6) at <subnet>.20, running the relay "build-vm",
-#   a stand-in for its updater, and the unlock helper from contrib/vm, with the agent user "agent".
+#   stand-ins for its updater and for Apple's push service, and the unlock helper from contrib/vm,
+#   with the agent user "agent".
 #   e2e/run.sh test    start a new set, run the Go phone (e2e/phone) against it, remove the set.
 #                      Names, network, and port are free ones, so it can run next to other sets.
 #   e2e/run.sh up      build and start a set for the Swift phone on the Mac (LinuxE2ETests in
@@ -65,6 +66,7 @@ mkdir "$build/vm" "$build/server"
 export AGENT_SIGN_E2E_RELEASE=1.0.0-e2e AGENT_SIGN_E2E_COMMIT=0123456789abcdef0123456789abcdef01234567
 flags="-X main.version=$AGENT_SIGN_E2E_RELEASE -X main.commit=$AGENT_SIGN_E2E_COMMIT"
 (cd ../relay && for c in agent-sign agent-sign-git; do GOOS=linux GOARCH=$GOARCH CGO_ENABLED=0 go build -ldflags "$flags" -o "$build/vm/$c" ./cmd/$c; done)
+(cd phone && GOOS=linux GOARCH=$GOARCH CGO_ENABLED=0 go build -o "$build/vm/fakeapns" ./fakeapns)
 # The relay machine: the relay, the unlock helper, and the host stanza pointed at the server.
 install -m 0755 start-vm fake-updater ../contrib/vm/agent-sign-unlock ../contrib/vm/agent-sign-lock "$build/vm/"
 install -m 0644 Dockerfile.vm config.json "$build/vm/"
@@ -78,7 +80,7 @@ docker build -q -t "$PREFIX-e2e-server" -f "$build/server/Dockerfile.host" "$bui
 docker build -q -t "$PREFIX-e2e-vm" -f "$build/vm/Dockerfile.vm" "$build/vm" >/dev/null
 # As root on a real server has: the cap must see the processes of a normal user's connection.
 docker run -d --name "$PREFIX-server" --cap-add SYS_PTRACE --hostname server --network "$NET" --ip "$SERVER_IP" "$PREFIX-e2e-server" >/dev/null
-docker run -d --name "$PREFIX-build-vm" --hostname build-vm --network "$NET" --ip "$VM_IP" -p "127.0.0.1:$PORT:7443" "$PREFIX-e2e-vm" >/dev/null
+docker run -d --name "$PREFIX-build-vm" --add-host api.push.apple.com:127.0.0.1 --add-host api.sandbox.push.apple.com:127.0.0.1 --hostname build-vm --network "$NET" --ip "$VM_IP" -p "127.0.0.1:$PORT:7443" "$PREFIX-e2e-vm" >/dev/null
 # The relay machine pins the server's host key, as contrib/README.md describes. This also waits
 # until sshd and the relay are up.
 docker exec "$PREFIX-build-vm" sh -c "
