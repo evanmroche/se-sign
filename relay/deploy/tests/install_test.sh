@@ -1,0 +1,165 @@
+#!/bin/bash
+# Tests of install.sh below a temp folder (SE_SIGN_INSTALL_ROOT), with stubs for the programs that
+# change the system. It needs no root and no network.
+# The stub scripts and the test functions, which run by name, confuse these checks:
+# shellcheck disable=SC2016,SC2317,SC2329
+set -euo pipefail
+deploy=$(cd "$(dirname "$0")/.." && pwd)
+command -v sha256sum >/dev/null || { echo "SKIP: install.sh needs sha256sum (Linux)"; exit 0; }
+umask 022
+top=$(mktemp -d)
+trap 'rm -rf "$top"' EXIT
+mkdir "$top/stubs"
+cat > "$top/stubs/systemctl" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$T/log"
+unit=${!#}
+case "$1" in
+  is-active) [ "$(cat "$T/active")" = active ] ;;
+  is-enabled) [ -e "$T/timer" ] ;;
+  show) echo inactive ;;
+  enable) [ ! -e "$T/enable-fails" ] || { echo "unit is masked" >&2; exit 1; } ;;
+  reset-failed) rm -f "$T/limit" ;;
+  restart)
+    [ ! -e "$T/limit" ] || exit 1
+    if "$T/root/usr/local/bin/se-sign" serve; then echo active; else echo activating; fi > "$T/active" ;;
+esac
+STUB
+for s in getent useradd groupadd usermod userdel groupdel; do
+  printf '#!/bin/bash\necho "%s $*" >> "$T/log"\n' $s > "$top/stubs/$s"
+done
+printf '#!/bin/bash\n[ "${1:-}" != nobody-here ]\n' > "$top/stubs/id"
+chmod 755 "$top/stubs"/*
+export PATH=$top/stubs:$PATH
+export SE_SIGN_INSTALL_ANSWER_WAIT=0 SE_SIGN_INSTALL_SETTLE=0
+
+fail() { echo "FAIL: $test_name: $*" >&2; sed 's/^/    | /' "$T/out" >&2 || true; exit 1; }
+has() { grep -qF -- "$1" "$T/out" || fail "the output has no '$1'"; }
+# bundle <version> <0 when the relay runs>: a bundle with a stub relay in $T/<version>.
+bundle() {
+  local d=$T/$1 f
+  mkdir "$d"
+  for f in install.sh se-sign.service se-sign-apns.conf se-sign-git-setup se-sign-update se-sign-update.service se-sign-update.timer; do
+    cp "$deploy/$f" "$d/"
+  done
+  echo "# $1" >> "$d/se-sign.service"
+  cat > "$d/se-sign" <<RELAY
+#!/bin/bash
+case \$1 in
+  version) echo "se-sign $1" ;;
+  serve) exit $2 ;;
+  status) [ "\$(cat "\$T/active")" = active ] && cat "\$T/pending" ;;
+esac
+RELAY
+  echo "git $1" > "$d/se-sign-git"
+  chmod 755 "$d/se-sign" "$d/se-sign-git"
+  sums "$d"
+}
+sums() { (cd "$1" && rm -f SHA256SUMS && sha256sum -- * > "$T/sums" && mv "$T/sums" SHA256SUMS); }
+run() { "$T/$1/install.sh" vm https://x.example 10.0.0.2 agent > "$T/out" 2>&1; }
+version() { "$R/usr/local/bin/se-sign" version | cut -d' ' -f2; }
+setup() {
+  T=$top/$1 R=$top/$1/root
+  export T SE_SIGN_INSTALL_ROOT=$R
+  mkdir -p "$R"
+  echo inactive > "$T/active"
+  printf 'pending 0\nmore text\n' > "$T/pending"
+  : > "$T/out"
+  bundle v1 0
+  run v1 || fail "the first install"
+}
+
+test_first_install() {
+  local f
+  [ "$(version)" = v1 ] || fail version
+  for f in usr/local/bin/se-sign-git usr/local/bin/se-sign-git-setup usr/local/sbin/se-sign-update \
+    etc/systemd/system/se-sign.service etc/systemd/system/se-sign-update.service etc/systemd/system/se-sign-update.timer; do
+    [ -e "$R/$f" ] || fail "no $f"
+  done
+  grep -q '"timeout_seconds": 60' "$R/etc/se-sign/config.json" || fail config
+  has "se-sign-update enable <commit>"
+  if grep -q "^enable .*timer" "$T/log"; then fail "it turned the timer on"; fi
+}
+test_upgrade_and_rollback() {
+  echo mine > "$R/etc/se-sign/config.json"
+  bundle v2 0; run v2 || fail "the upgrade"
+  [ "$(version)" = v2 ] || fail version
+  [ "$(cat "$R/etc/se-sign/config.json")" = mine ] || fail "it changed the config"
+  touch "$T/timer"
+  "$T/v2/install.sh" --rollback > "$T/out" 2>&1 || fail rollback
+  [ "$(version)" = v1 ] || fail "version after the rollback"
+  grep -q '^# v1' "$R/etc/systemd/system/se-sign.service" || fail "the unit after the rollback"
+  has "se-sign-update disable"
+}
+test_bad_relay_goes_back() {
+  bundle v2 1
+  if run v2; then fail "a relay that does not answer passed"; fi
+  has "The earlier relay runs again."
+  [ "$(version)" = v1 ] && [ "$(cat "$T/active")" = active ] || fail "no roll back"
+  # The backup is still v1 when the run stops before the roll back.
+  cp "$T/v2/se-sign" "$R/usr/local/bin/se-sign"; touch "$R/usr/local/lib/se-sign/previous-manual.keep"
+  if run v2; then fail "a relay that does not answer passed"; fi
+  [ "$(version)" = v1 ] || fail "the interrupted run lost the backup"
+}
+test_start_limit() {
+  bundle v2 0; touch "$T/limit"
+  run v2 || fail "the start limit stopped the upgrade"
+}
+test_enable_error_shows() {
+  bundle v2 0; touch "$T/enable-fails"
+  if run v2; then fail "enable failed, and install.sh passed"; fi
+  has "unit is masked"
+}
+test_busy_relay() {
+  bundle v2 0; echo "pending 1" > "$T/pending"
+  if SE_SIGN_INSTALL_IDLE_WAIT=1 run v2; then fail "it did not wait"; fi
+  has "Nothing changed"; [ "$(version)" = v1 ] || fail version
+  SE_SIGN_INSTALL_IDLE_WAIT=0 run v2 || fail "it waited"
+}
+test_checksums() {
+  bundle v2 0; echo "# x" >> "$T/v2/se-sign-update"
+  if run v2; then fail "a changed file passed"; fi
+  sums "$T/v2"; sed -i '/se-sign-update$/d' "$T/v2/SHA256SUMS"
+  if run v2; then fail "a file that SHA256SUMS does not list passed"; fi
+  has "does not list se-sign-update"
+  rm "$T/v2/SHA256SUMS"
+  if run v2; then fail "no SHA256SUMS passed"; fi
+  has "Run build.sh"; [ "$(version)" = v1 ] || fail version
+}
+test_no_updater_in_the_bundle() {
+  bundle v2 0; rm "$T"/v2/se-sign-update*; sums "$T/v2"
+  run v2 || fail install
+  has "This folder has no updater"
+}
+test_apns() {
+  echo key > "$R/etc/se-sign/apns.p8"; chmod 644 "$R/etc/se-sign/apns.p8"
+  bundle v2 0; run v2 || fail install
+  [ "$(stat -c %a "$R/etc/se-sign/apns.p8")" = 600 ] || fail "the mode of the key"
+  [ -e "$R/etc/systemd/system/se-sign.service.d/apns.conf" ] || fail "no drop-in"
+}
+test_uninstall() {
+  mkdir -p "$R/var/lib/se-sign" "$R/var/lib/private/se-sign-update" "$R/etc/se-sign/update"
+  "$T/v1/install.sh" --uninstall > "$T/out" 2>&1 || fail uninstall
+  [ -z "$(find "$R/usr" "$R/etc/systemd" "$R/var/lib/private" ! -type d)" ] || fail "files stay"
+  [ ! -e "$R/etc/se-sign/update" ] && [ ! -e "$R/usr/local/lib/se-sign" ] || fail "updater files stay"
+  [ -e "$R/etc/se-sign/config.json" ] && [ -d "$R/var/lib/se-sign" ] || fail "it deleted the config or the state"
+  grep -q "disable --now se-sign.service" "$T/log" || fail "the relay runs"
+  if grep -q userdel "$T/log"; then fail "it deleted the user"; fi
+  "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail purge
+  [ ! -e "$R/etc/se-sign" ] && [ ! -e "$R/var/lib/se-sign" ] || fail "purge kept files"
+  run v1 || fail "install after the uninstall"
+}
+test_usage() {
+  local a
+  for a in --help "--uninstall --all" "--rollback x" "a b"; do
+    # shellcheck disable=SC2086
+    if "$T/v1/install.sh" $a > "$T/out" 2>&1; then fail "it took '$a'"; fi
+    has "install.sh <relay name>"
+  done
+}
+
+for test_name in $(declare -F | awk '{print $3}' | grep '^test_'); do
+  (setup "$test_name"; "$test_name")
+  echo "ok: $test_name"
+done
+echo PASS

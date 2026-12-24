@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Linux relay bundle that install.sh installs: se-sign, se-sign-git, the units,
-# se-sign-git-setup, install.sh, VERSION, and SHA256SUMS over all of them.
+# se-sign-git-setup, the updater (se-sign-update), install.sh, VERSION, and SHA256SUMS over all of them.
 #   relay/deploy/build.sh [out dir]              (default: ./dist/se-sign-<version>-linux-<arch>)
 # Settings from the environment:
 #   GOARCH            amd64 (default) or arm64
@@ -32,15 +32,19 @@ for c in se-sign se-sign-git; do
   GOTOOLCHAIN=$SE_SIGN_GO CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH \
     go build -trimpath -ldflags "-X main.version=$SE_SIGN_VERSION" -o "$out/$c" "./cmd/$c"
 done
-cp deploy/install.sh deploy/se-sign.service deploy/se-sign-apns.conf deploy/se-sign-git-setup "$out/"
-chmod 0755 "$out/se-sign" "$out/se-sign-git" "$out/install.sh" "$out/se-sign-git-setup"
-printf '%s\n' "$SE_SIGN_VERSION" >"$out/VERSION"
+scripts="install.sh se-sign-git-setup se-sign-update"
+units="se-sign.service se-sign-apns.conf se-sign-update.service se-sign-update.timer"
+for f in $scripts $units; do cp "deploy/$f" "$out/"; done
 (
   cd "$out"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum se-sign se-sign-git se-sign.service se-sign-apns.conf se-sign-git-setup install.sh VERSION >SHA256SUMS
-  else
-    shasum -a 256 se-sign se-sign-git se-sign.service se-sign-apns.conf se-sign-git-setup install.sh VERSION >SHA256SUMS
-  fi
+  printf '%s\n' "$SE_SIGN_VERSION" >VERSION
+  # shellcheck disable=SC2086 # lists of plain file names
+  chmod 0755 se-sign se-sign-git $scripts
+  # shellcheck disable=SC2086
+  chmod 0644 VERSION $units
+  sum=sha256sum
+  command -v sha256sum >/dev/null 2>&1 || sum="shasum -a 256"
+  # shellcheck disable=SC2086
+  $sum se-sign se-sign-git $scripts $units VERSION >SHA256SUMS
 )
 echo "built $out ($(GOTOOLCHAIN=$SE_SIGN_GO go version | cut -d' ' -f3))"
