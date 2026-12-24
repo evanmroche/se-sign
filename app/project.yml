@@ -14,6 +14,8 @@ settings:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ${AGENT_SIGN_TEAM_ID}
+    # The release text of the source. build.sh sets it, the marketing version, and the commit.
+    AGENT_SIGN_RELEASE: dev
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     # The full commit of the source, for the version that the app sends to the relays. A build
@@ -39,6 +41,7 @@ targets:
         AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
         AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
+        AgentSignRelease: $(AGENT_SIGN_RELEASE)
         AgentSignAPNSEnv: $(AGENT_SIGN_APNS_ENV)
         CFBundleURLTypes:
           - CFBundleURLName: ${AGENT_SIGN_BUNDLE_ID}.pair
@@ -78,6 +81,7 @@ targets:
         AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
         AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
+        AgentSignRelease: $(AGENT_SIGN_RELEASE)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
@@ -109,6 +113,7 @@ targets:
         AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
         AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
+        AgentSignRelease: $(AGENT_SIGN_RELEASE)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController

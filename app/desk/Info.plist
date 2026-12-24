@@ -14,11 +14,12 @@
   <key>CFBundleIconFile</key><string>AgentSign</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <!-- Always 0.0.0. bundle.sh writes the commit count in CFBundleVersion and the short git
-       commit of the build in AgentSignCommit. -->
+  <!-- bundle.sh writes these four: the release, the commit count, and the release text and the
+       full commit that the app reports to the relays. -->
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>0</string>
-  <key>AgentSignCommit</key><string>0</string>
+  <key>AgentSignRelease</key><string>dev</string>
+  <key>AgentSignCommit</key><string>dev</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

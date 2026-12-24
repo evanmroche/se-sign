@@ -6,9 +6,7 @@
 #   agent-sign-update disable     Turn off automatic updates. The relay stays as it is.
 #   agent-sign-update now         Check and update now, then show the log of the run.
 #   agent-sign-update status      Show the source, the installed commit, the last check, and the timer.
-#   agent-sign-update rollback [--force]
-#       Go back to the relay before the last good update. Skip that update. --force: also when the
-#       paired devices cannot use that relay.
+#   agent-sign-update rollback    Go back to the relay before the last good update. Skip that update.
 # A release is a commit with a subject that starts with "Agent Sign release: ".
 # The service agent-sign-update.service runs the steps of an update:
 #   recover    as root: finish the roll back of an install that was interrupted. At boot, "boot" in
@@ -20,6 +18,9 @@
 #   finish     as root, always: roll back an interrupted install, and record the result.
 # So git reads the remote in one user, Go runs in another, and root installs the scripts, the
 # units, and the pinned keys only from the checked source.
+# A paired device can ask for a check through the relay. The relay then makes the file
+# /run/agent-sign/update-request, and agent-sign-update-request.path starts "request". The file says only
+# "check now": nothing reads it. Each step writes /run/agent-sign-update/status.json for the relay.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -41,6 +42,7 @@ bin=$R/usr/local/bin
 sbin=$R/usr/local/sbin
 units=$R/etc/systemd/system
 run=${AGENT_SIGN_RUN:-$R/run/agent-sign}
+status_dir=$R/run/agent-sign-update
 default_repo=https://github.com/evanmroche/agent-sign.git
 marker="Agent Sign release: "
 # The PATH of agent-sign-update.service.
@@ -51,17 +53,19 @@ idle_wait=${AGENT_SIGN_UPDATE_IDLE_WAIT:-1800}
 answer_wait=${AGENT_SIGN_UPDATE_ANSWER_WAIT:-30}
 # How long a new relay must keep running after its first answer, in seconds.
 settle=${AGENT_SIGN_UPDATE_SETTLE:-10}
-# How long pending requests can hold back an update, in seconds. After that a restart fails them.
-busy_limit=86400
+# The shortest time between two checks that the paired devices ask for, in seconds.
+request_gap=${AGENT_SIGN_UPDATE_REQUEST_GAP:-600}
+# How long to wait between two looks at an update that runs, in seconds.
+request_poll=${AGENT_SIGN_UPDATE_REQUEST_POLL:-5}
 
 log() { echo "update: $*"; }
 die() { echo "update: $*" >&2; exit 1; }
 need_root() { [ -n "$R" ] || [ "$(id -u)" = 0 ] || die "run as root"; }
 
-# A full commit ID: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
+# A full commit ID: 40 lower-case hex digits.
 is_commit() {
-  case $1 in '' | *[!0-9a-f]*) return 1 ;; esac
-  [ ${#1} = 40 ] || [ ${#1} = 64 ]
+  case $1 in *[!0-9a-f]*) return 1 ;; esac
+  [ ${#1} = 40 ]
 }
 # A plain branch name that cannot pass for an option.
 is_branch() {
@@ -103,7 +107,7 @@ read_conf() {
   branch=$(conf branch)
   base=$(cat "$etc/commit" 2>/dev/null || true)
   # One commit on each line. The newest is first.
-  failed=$(cat "$etc/failed-commit" "$etc/failed-commits" 2>/dev/null | awk '!seen[$0]++')
+  failed=$(cat "$etc/failed-commits" 2>/dev/null || true)
   [ -n "$repo" ] || die "no repo in $etc/source. Run: agent-sign-update enable <commit>"
   case $repo in -* | *[[:space:]]*) die "bad repo in $etc/source" ;; esac
   is_branch "$branch" || die "bad branch in $etc/source"
@@ -119,19 +123,17 @@ write() {
 }
 
 # skip <commits>: checks do not install these commits again. One on each line, the newest first.
-# The updater of eb6cf25 can come back with a rollback. It reads only failed-commit, compares the
-# whole file with the newest commit, and does not know failed-commits.
-skip() {
-  write "$etc/failed-commits" "$1"
-  write "$etc/failed-commit" "$(echo "$1" | head -n 1)"
-}
+skip() { write "$etc/failed-commits" "$1"; }
 
 # flush: writes the changed files to the disk. Only the file systems of the update, because a sync
 # of every mount can take long.
 flush() { sync -f "$lib" "$bin" "$sbin" "$units" "$etc" 2>/dev/null || sync; }
 
-# version_of <agent-sign binary>: the commit that the binary reports, if any.
-version_of() { "$1" version 2>/dev/null | sed -n 's/^agent-sign //p'; }
+# version_of <agent-sign binary>: the commit that the binary reports, or else its whole version.
+version_of() {
+  "$1" version 2>/dev/null | sed -n '1s/^agent-sign //p' |
+    sed 's/^\(.*[^0-9a-f]\)\{0,1\}\([0-9a-f]\{40\}\)\([^0-9a-f].*\)\{0,1\}$/\2/'
+}
 installed_version() { version_of "$bin/agent-sign"; }
 
 # A failure that may not be the fault of the commit. <file> holds "<commit> <tries> <time>".
@@ -163,6 +165,8 @@ deploy/agent-sign.service $units/agent-sign.service 0644
 deploy/agent-sign-update.service $units/agent-sign-update.service 0644
 deploy/agent-sign-update.timer $units/agent-sign-update.timer 0644
 deploy/agent-sign-update-recover.service $units/agent-sign-update-recover.service 0644
+deploy/agent-sign-update-request.service $units/agent-sign-update-request.service 0644
+deploy/agent-sign-update-request.path $units/agent-sign-update-request.path 0644
 EOF
   # The APNs drop-in only where the relay has one.
   if [ -e "$units/agent-sign.service.d/apns.conf" ]; then
@@ -174,6 +178,56 @@ EOF
 fail() {
   write "$etc/result" "$*"
   die "$*"
+}
+
+# --- The state for the relay, which sends it to the paired devices.
+updates_on() { [ -e "$etc/source" ] && systemctl is-enabled --quiet agent-sign-update.timer 2>/dev/null; }
+
+# plain <text>: the text for other machines. No URL, because it can hold a password, no path, and
+# only characters that need no escape in JSON.
+plain() {
+  printf '%s' "$1" | tr '\n' ' ' | tr -d '\\"' | tr -cd '[:print:]' |
+    awk -v repo="$(conf repo)" '{
+      while (repo != "" && (i = index($0, repo))) {
+        out = out substr($0, 1, i - 1) "the source"
+        $0 = substr($0, i + length(repo))
+      }
+      $0 = out $0
+      gsub(/[^ ]*:\/\/[^ ]*/, "the source")
+      gsub(/[^ ]*\/[^ ]*/, "...")
+      print substr($0, 1, 300)
+    }'
+}
+
+# publish <state> [target commit] [error]: writes status.json in one rename.
+publish() {
+  mode=off
+  if updates_on; then mode=on; fi
+  read -r checked _ 2>/dev/null < "$etc/last-check" || checked=0
+  json=$(printf '{"mode":"%s","state":"%s","target":"%s","error":"%s","checked":%s}' \
+    "$mode" "$1" "${2:-}" "$(plain "${3:-}")" "${checked:-0}")
+  if ! install -d -m 0755 "$status_dir" || ! write "$status_dir/status.json" "$json"; then
+    log "could not write $status_dir/status.json"
+  fi
+}
+
+# publish_last: the state after the last check. A commit that is skipped keeps the text of its failure.
+publish_last() {
+  result="" text=""
+  if [ -s "$etc/last-check" ]; then read -r _ result text < "$etc/last-check" || true; fi
+  target=$(printf '%s\n' "$text" | tr -c '0-9a-f\n' '\n' | grep -Ex '[0-9a-f]{40}' | head -n 1 || true)
+  case $result,$text in
+    failed,*) publish failed "$target" "$text" ;;
+    ok,skip\ *)
+      failed_commit="" why=""
+      if [ -s "$etc/last-failure" ]; then read -r failed_commit why < "$etc/last-failure" || true; fi
+      [ "$failed_commit" = "$target" ] || why=$text
+      publish failed "$target" "$why" ;;
+    ok,*\ waits:\ *) publish waiting "$target" "$text" ;;
+    ok,"you stopped "*) publish failed "$target" "$text" ;;
+    ok,"no update: "*) publish not_release "$target" ;;
+    *) publish idle ;;
+  esac
 }
 
 # --- The sandbox: a dynamic user of its own, for all git work on the remote. $checks is its folder.
@@ -313,6 +367,7 @@ only_files() { [ -e "$1" ] && [ -z "$(find "$1" ! -type f ! -type d)" ]; }
 cmd_fetch() {
   need_root
   read_conf
+  publish checking
   rm -rf "$src" "$src.new"
   rc=0
   out=$(sandbox check 2>&1) || rc=$?
@@ -330,6 +385,7 @@ cmd_fetch() {
   is_commit "$(cat "$src.new/commit")" || fail "bad commit in the checked source"
   chmod -R u=rwX,go=rX "$src.new"
   mv "$src.new" "$src"
+  publish building "$(cat "$src/commit")"
 }
 
 # --- build: runs as the service's dynamic user. Leaves the binaries in $state/stage, or nothing.
@@ -353,9 +409,10 @@ cmd_build() {
     echo download > failed
     die "could not get the Go toolchain or the modules for $commit. The next check tries again."
   fi
-  if ! (cd work/relay && GOPROXY=off go build -trimpath -ldflags "-s -w -X main.version=$commit" \
-    -o "$state/stage.tmp/" ./cmd/...) ||
-    [ "$(stage.tmp/agent-sign version)" != "agent-sign $commit" ] || [ ! -f stage.tmp/agent-sign-git ]; then
+  release=$(AGENT_SIGN_COMMIT=$commit work/relay/deploy/version.sh | head -n 1)
+  if ! (cd work/relay && GOPROXY=off go build -trimpath \
+    -ldflags "-s -w -X main.version=$release -X main.commit=$commit" -o "$state/stage.tmp/" ./cmd/...) ||
+    [ "$(version_of stage.tmp/agent-sign)" != "$commit" ] || [ ! -f stage.tmp/agent-sign-git ]; then
     echo compile > failed
     die "the build of $commit failed"
   fi
@@ -365,14 +422,10 @@ cmd_build() {
   log "built $commit"
 }
 
-# relay_status: prints "pending N", "old" for a relay without status, or "down".
+# relay_status: prints "pending N" or "down".
 relay_status() {
-  out=$("$bin/agent-sign" status -run "$run" 2>&1) || {
-    case $out in *"unknown command"* | *usage:*) echo old ;; *) echo down ;; esac
-    return 0
-  }
-  # A newer relay can print more lines after this one.
-  st=$(echo "$out" | sed -n '/^pending [0-9][0-9]*$/{p;q;}')
+  # The relay prints more lines after this one.
+  st=$("$bin/agent-sign" status -run "$run" 2>/dev/null | sed -n '/^pending [0-9][0-9]*$/{p;q;}')
   echo "${st:-down}"
 }
 
@@ -399,13 +452,11 @@ restart_relay() {
   return 1
 }
 
-# relay_stays_up [old]: true when the relay answers, and then keeps running. With "old", a relay
-# without status counts too.
+# relay_stays_up: true when the relay answers, and then keeps running.
 relay_stays_up() {
   i=0
   while :; do
-    st=$(relay_status)
-    case $st in "pending "* | "${1:-pending }") break ;; esac
+    case $(relay_status) in "pending "*) break ;; esac
     [ "$i" -lt "$answer_wait" ] || return 1
     sleep 1
     i=$((i + 1))
@@ -417,36 +468,19 @@ relay_stays_up() {
 
 backup_name() { echo "$1" | tr / _; }
 
-# is_base <version>: true for the trusted commit, or its short ID from build.sh.
-is_base() {
-  [ ${#1} -ge 7 ] || return 1
-  case $base in "$1"*) return 0 ;; esac
-  return 1
-}
-
 # While $etc/installing exists, $backup holds the last good files and the installed files can be a
 # mix. The file holds "<commit> <1 when the relay was wanted>".
 
 # back_up: keeps the installed files in $backup.
 back_up() {
   rm -rf "$backup" "$backup.new"
-  # The updater of eb6cf25 leaves no "installing" file when it is interrupted, and it does not write
-  # "complete" in $prev. Then $prev is the trusted commit, and the installed files are a full
-  # commit that it did not accept. Keep $prev.
-  old=$(version_of "$prev/$(backup_name "$bin/agent-sign")" || true)
-  now=$(installed_version || true)
-  if [ ! -e "$prev/complete" ] && is_base "$old" && is_commit "$now" && ! is_base "$now"; then
-    log "keep the backup of $old"
-    cp -Rp "$prev" "$backup.new" || return 1
-  else
-    mkdir -p "$backup.new" || return 1
-    files | while read -r _ dst _; do
-      if [ -e "$dst" ]; then cp -p "$dst" "$backup.new/$(backup_name "$dst")" || exit 1; fi
-    done || return 1
-  fi
+  mkdir -p "$backup.new" || return 1
+  files | while read -r _ dst _; do
+    if [ -e "$dst" ]; then cp -p "$dst" "$backup.new/$(backup_name "$dst")" || exit 1; fi
+  done || return 1
   # A kill can come after the install pinned the new keys. The roll back needs the old ones.
   for f in allowed_signers commit; do cp -p "$etc/$f" "$backup.new/pinned-$f" || return 1; done
-  : > "$backup.new/complete" && mv "$backup.new" "$backup"
+  mv "$backup.new" "$backup"
 }
 
 # clean_new: removes what an install prepared and did not use.
@@ -487,7 +521,7 @@ restore() {
   rm -f "$etc/installing"
   rm -rf "$backup"
   [ "$1" = 1 ] || return 0
-  if [ "$started" = 1 ] && relay_stays_up old; then return 0; fi
+  if [ "$started" = 1 ] && relay_stays_up; then return 0; fi
   log "ERROR: the relay does not answer after the roll back. Look at: journalctl -u agent-sign"
   return 1
 }
@@ -528,24 +562,26 @@ cmd_recover() {
   [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
 }
 
-# --- boot: runs as root at boot, before the relay starts.
+# --- boot: runs as root at each boot, before the relay starts. /run is empty then.
 cmd_boot() {
   need_root
-  recover_install boot || return 0
+  if recover_install boot; then
+    write "$etc/last-check" "$(date +%s) failed the install of $commit was interrupted. The next check tries again."
+  fi
+  publish_last
   [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
-  write "$etc/last-check" "$(date +%s) failed the install of $commit was interrupted. The next check tries again."
 }
 
-# must_not_wait: true when pending requests held back the updates for longer than $busy_limit.
-# Otherwise one user could hold back every update. $etc/waits-since holds the time of the first wait.
-must_not_wait() {
+# waits_long: true when pending requests held back the updates for a day. An update never fails a
+# request, so the owner must know. $etc/waits-since holds the time of the first wait.
+waits_long() {
   since=$(cat "$etc/waits-since" 2>/dev/null || true)
   now=$(date +%s)
   if [ -z "$since" ] || [ "$since" -gt "$now" ]; then
     since=$now
     write "$etc/waits-since" "$since"
   fi
-  [ $((now - since)) -ge "$busy_limit" ]
+  [ $((now - since)) -ge 86400 ]
 }
 
 # --- install: runs as root after a build. Swaps the files in, restarts the relay, checks it.
@@ -576,19 +612,20 @@ cmd_install() {
 
   wanted=0 answered=0
   if relay_wanted; then
+    publish waiting "$commit"
     # A restart fails pending requests. Wait until there are none.
     waited=0
     while :; do
       st=$(relay_status)
-      case $st in "pending 0" | old | down) break ;; esac
+      case $st in "pending 0" | down) break ;; esac
       if [ "$waited" -ge "$idle_wait" ]; then
-        if must_not_wait; then
-          log "the relay was busy for too long ($st): install now. The pending requests fail."
-          break
-        fi
         clean_new
         log "the relay is busy ($st) after ${idle_wait}s. The next check tries again."
-        write "$etc/result" "$commit waits: the relay was busy ($st). The next check tries again."
+        text="the relay was busy ($st). The next check tries again."
+        if waits_long; then
+          text="the relay was busy ($st) at each check for more than a day. Find out on the server who sends the requests."
+        fi
+        write "$etc/result" "$commit waits: $text"
         return 0
       fi
       sleep 10
@@ -600,6 +637,7 @@ cmd_install() {
   fi
 
   log "install $commit"
+  publish installing "$commit"
   rm -f "$etc/waits-since"
   write "$etc/installing" "$commit $wanted"
   # The marker must be on the disk before the first swap. This writes one small file.
@@ -656,10 +694,7 @@ $failed}"
   rm -rf "$prev"
   mv "$backup" "$prev"
   flush
-  rm -f "$etc/installing" "$etc/failed-commit" "$etc/failed-commits" "$etc/build-failed" "$etc/install-failed"
-  # An older updater does not enable this unit. It works without it, only later after a power loss.
-  systemctl enable --quiet agent-sign-update-recover.service ||
-    log "could not enable agent-sign-update-recover.service"
+  rm -f "$etc/installing" "$etc/failed-commits" "$etc/last-failure" "$etc/build-failed" "$etc/install-failed"
   log "installed $commit"
   write "$etc/result" "installed $commit"
 }
@@ -688,6 +723,9 @@ cmd_finish() {
   fi
   t=$(date +%s)
   write "$etc/last-check" "$t $result $text"
+  publish_last
+  # The checks that skip this commit show this text.
+  if [ "$result" = failed ] && [ -n "$target" ]; then write "$etc/last-failure" "$target $text"; fi
   # A check that had to wait for the relay is not a good one, so that "status" warns after a day.
   [ "$result" = failed ] || [ -e "$etc/waits-since" ] || write "$etc/last-good" "$t"
   rm -rf "$etc/result" "$src" "$src.new" "$state/stage" "$state/failed" "$lib"/stage.??????
@@ -695,12 +733,14 @@ cmd_finish() {
   sandbox_clean || true
 }
 
-# not_now: stops when an update runs.
-not_now() {
+# update_runs: true while agent-sign-update.service runs. not_now stops then.
+update_runs() {
   case $(systemctl show -p ActiveState --value agent-sign-update.service) in
-    active | activating | deactivating) die "an update runs now. Try again when it is done." ;;
+    active | activating | deactivating) return 0 ;;
   esac
+  return 1
 }
+not_now() { ! update_runs || die "an update runs now. Try again when it is done."; }
 
 cmd_enable() {
   need_root
@@ -741,11 +781,13 @@ cmd_enable() {
   write "$etc/source" "repo=$repo
 branch=$branch"
   write "$etc/commit" "$commit"
-  rm -f "$etc/failed-commit" "$etc/failed-commits" "$etc/build-failed" "$etc/install-failed" \
+  rm -f "$etc/failed-commits" "$etc/last-failure" "$etc/build-failed" "$etc/install-failed" \
     "$etc/last-check" "$etc/waits-since"
   write "$etc/last-good" "$(date +%s)"
   systemctl daemon-reload
-  systemctl enable --now agent-sign-update.timer
+  systemctl enable --quiet agent-sign-update-recover.service
+  systemctl enable --now agent-sign-update.timer agent-sign-update-request.path
+  publish idle
   echo "Automatic updates are on. Source: $branch of $repo, from $commit."
   echo "Keys that may sign updates (from the allowed_signers of $commit):"
   awk '!/^#/ && NF { print "  " $NF }' "$etc/allowed_signers"
@@ -753,11 +795,13 @@ branch=$branch"
     echo "The installed relay does not report $commit. The first update installs the newest release of $branch."
   fi
   echo "The timer checks 15 minutes after boot, then every 6 hours. To update now: agent-sign-update now"
+  echo "A paired device can ask for a check too. The server still fetches and checks the release itself."
 }
 
 cmd_disable() {
   need_root
-  systemctl disable --now agent-sign-update.timer
+  systemctl disable --now agent-sign-update.timer agent-sign-update-request.path
+  publish_last
   echo "Automatic updates are off. The relay stays at its installed commit."
 }
 
@@ -772,23 +816,32 @@ cmd_now() {
   return $rc
 }
 
+# --- request: runs as root in agent-sign-update-request.service, which removed the request. A paired
+# device asked for a check now. The wait holds back the next start, so no number of requests gives
+# more than one check in $request_gap. The next request waits in the folder, and is not lost.
+# A device cannot clear the tries of a failed release. Only "now" does that, on the server.
+cmd_request() {
+  need_root
+  # A start joins a check that runs, and that check can have read the branch before the request.
+  while update_runs; do sleep "$request_poll"; done
+  if updates_on; then
+    log "a paired device asked for a check"
+    systemctl start --no-block agent-sign-update.service || log "could not start agent-sign-update.service"
+  else
+    log "a paired device asked for a check, but automatic updates are off"
+  fi
+  sleep "$request_gap"
+}
+
 cmd_rollback() {
   need_root
-  case $#,${1:-} in 0,) force=0 ;; 1,--force) force=1 ;; *) die "usage: agent-sign-update rollback [--force]" ;; esac
   read_conf
   not_now
   [ ! -e "$etc/installing" ] || die "an install was interrupted. Run: agent-sign-update now"
   old=$(version_of "$prev/$(backup_name "$bin/agent-sign")" || true)
   [ -n "$old" ] || die "there is no earlier relay in $prev"
-  [ "$old" != "$(installed_version || true)" ] || die "the relay is already at $old, the only earlier version"
-  # The relay notes "auth": 2 for a device that signs its calls with v2. The device then stops v1.
-  if [ "$force" = 0 ] && grep -Eqs '"auth": *2' "$R/var/lib/agent-sign/pairing.json" &&
-    ! grep -q agent-sign-phone-v2 "$prev/$(backup_name "$bin/agent-sign")"; then
-    die "the relay at $old is too old for the paired devices. Nothing changed.
-After an hour with the newer relay, a device gets only \"unauthorized\" from $old, so you cannot approve.
-The devices work again after an update to a newer relay. Do not pair them again.
-To go back anyway: agent-sign-update rollback --force"
-  fi
+  ! cmp -s "$prev/$(backup_name "$bin/agent-sign")" "$bin/agent-sign" ||
+    die "the relay is already at $old, the only earlier version"
   wanted=0
   if relay_wanted; then wanted=1; fi
   # The pinned commit and keys stay, so a revoked key stays revoked.
@@ -801,7 +854,12 @@ To go back anyway: agent-sign-update rollback --force"
   skip "${failed:+$failed
 }$base"
   write "$etc/installing" "$base $wanted"
-  restore "$wanted" || exit 1
+  rc=0
+  restore "$wanted" || rc=1
+  write "$etc/last-check" "$(date +%s) ok skip $base: you rolled it back"
+  write "$etc/last-failure" "$base the owner of the server rolled it back"
+  publish_last
+  [ "$rc" = 0 ] || exit 1
   echo "The relay is back at $old. Automatic updates skip $base and wait for a newer release."
 }
 
@@ -817,8 +875,8 @@ cmd_status() {
     timer=$(systemctl is-enabled agent-sign-update.timer 2>/dev/null || true)
     echo "Source: $(conf branch) of $(conf repo)"
     echo "Installed commit: $(cat "$etc/commit" 2>/dev/null || echo unknown)"
-    [ ! -s "$etc/failed-commit" ] ||
-      echo "Skipped (failed): $(cat "$etc/failed-commit" "$etc/failed-commits" 2>/dev/null | awk '!seen[$0]++' | tr '\n' ' ' | sed 's/ $//')"
+    [ ! -s "$etc/failed-commits" ] ||
+      echo "Skipped (failed): $(tr '\n' ' ' < "$etc/failed-commits" | sed 's/ $//')"
     show_tries "$etc/build-failed" "Build failed"
     show_tries "$etc/install-failed" "Install failed"
     [ ! -e "$etc/installing" ] || echo "WARNING: an install runs now, or it was interrupted"
@@ -838,7 +896,7 @@ cmd_status() {
   echo "Relay binary: $(installed_version || true)"
 }
 
-[ $# -ge 1 ] || { sed -n 2,12p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n 2,10p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 cmd=$1
 shift
 case $cmd in
@@ -854,6 +912,7 @@ case $cmd in
   disable) cmd_disable ;;
   now) cmd_now ;;
   status) cmd_status ;;
-  rollback) cmd_rollback "$@" ;;
-  *) sed -n 2,12p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  rollback) cmd_rollback ;;
+  request) cmd_request ;;
+  *) sed -n 2,10p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

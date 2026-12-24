@@ -34,7 +34,7 @@ public struct ReleaseVersion: Equatable, Codable, Sendable {
     }
 
     init(info: [String: Any]) {
-        let release = info["CFBundleShortVersionString"] as? String ?? ""
+        let release = (info["AgentSignRelease"] ?? info["CFBundleShortVersionString"]) as? String ?? ""
         let commit = info["AgentSignCommit"] as? String ?? ""
         self = ReleaseVersion("\(release)+\(commit)") ?? ReleaseVersion("\(release)+dev") ?? ReleaseVersion("0.0.0+dev")!
     }

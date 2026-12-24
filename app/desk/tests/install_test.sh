@@ -8,8 +8,10 @@ command -v python3 >/dev/null 2>&1 || { echo "SKIP: no python3 here"; exit 0; }
 T=$(mktemp -d /tmp/agent-sign.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/my home" PATH="$T/stub:$PATH"
-mkdir -p "$T/stub" "$T/app/desk" "$HOME/Library/Logs"
+mkdir -p "$T/stub" "$T/app/desk" "$T/relay/deploy" "$HOME/Library/Logs"
 cp "$here"/*.* "$T/app/desk/"
+cp "$here/../../relay/deploy/version.sh" "$T/relay/deploy/"
+printf 'x\nAgent Sign release: 1.4.0\n' >"$T/relay/deploy/source-version"
 sed 's|^lsregister=.*|lsregister=true|' "$here/install.sh" >"$T/app/desk/install.sh"
 printf '#!/bin/sh\nmkdir -p "%s/app/AgentSignCore/.build/release"\necho binary >"%s/app/AgentSignCore/.build/release/agent-sign-desk"\n' "$T" "$T" >"$T/stub/swift"
 # The LaunchAgent is never loaded, and bootstrap works.
@@ -32,6 +34,19 @@ eq "the app is there" "$(cat "$HOME/Applications/Agent Sign Desk.app/Contents/Ma
 eq "the command links to it" "$(cat "$HOME/.local/bin/agent-sign-desk")" binary
 eq "a log over 5 MB keeps its last 1 MB" "$(($(wc -c <"$log")))" 1000000
 eq "with its end, in the same file" "$(tail -n 1 "$T/samefile")" last
+# info APP: the version keys of the app.
+info() {
+  python3 -I -c 'import plistlib, sys
+d = plistlib.load(open(sys.argv[1], "rb"))
+print(*[d[k] for k in ("CFBundleShortVersionString", "CFBundleVersion", "AgentSignRelease", "AgentSignCommit")])' "$1/Contents/Info.plist"
+}
+eq "the version, no commit is known" "$(info "$HOME/Applications/Agent Sign Desk.app")" "1.4.0 0 1.4.0 dev"
+commit=0123456789abcdef0123456789abcdef01234567
+desk --stage "$T/stage" --commit "$commit"; eq "--stage: exit status" "$?" 0
+eq "the version of the staged app" "$(info "$T/stage/Agent Sign Desk.app")" "1.4.0 0 1.4.0 $commit"
+desk --stage "$T/stage" --commit abc1234; eq "a short commit: exit status" "$?" 2
+printf 'x\nAgent Sign release: 1.4.0-rc1\n' >"$T/relay/deploy/source-version"
+desk --stage "$T/stage"; eq "a release that is not a number" "$(info "$T/stage/Agent Sign Desk.app")" "0.0.0 0 1.4.0-rc1 dev"
 desk --remove; eq "remove: exit status" "$?" 0
 eq "the app is gone" "$(ls "$HOME/Applications")" ""
 

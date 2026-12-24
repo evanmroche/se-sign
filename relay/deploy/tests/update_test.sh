@@ -58,7 +58,7 @@ case "$1" in
       9) echo inactive > "$sd/ActiveState"; echo 10 > "$sd/ended"; echo 20 > "$sd/left"; echo 0 > "$sd/code" ;;
       *) echo activating > "$sd/ActiveState" ;;
     esac ;;
-  enable) [ "$unit" != agent-sign-update.timer ] || touch "$sd/timer" ;;
+  enable) case "$*" in *agent-sign-update.timer*) touch "$sd/timer" ;; esac ;;
   disable) rm -f "$sd/timer" ;;
   daemon-reload) [ ! -e "$T/ctl/reload-fails" ] ;;
 esac
@@ -85,12 +85,12 @@ case "$1 ${2:-}" in
   "build "*)
     [ ! -e broken ] || { echo "syntax error" >&2; exit 1; }
     while [ $# -gt 0 ]; do
-      case $1 in -ldflags) v=${2##*main.version=}; shift ;; -o) out=$2; shift ;; esac
+      case $1 in -ldflags) v=${2##*main.version=}; v=${v/ -X main.commit=/+}; shift ;; -o) out=$2; shift ;; esac
       shift
     done
     code=0; [ ! -e crash ] || code=1; [ ! -e ends ] || code=9
     fake-relay "$v" "$code" "$(ls mute 2>/dev/null)" > "$out/agent-sign"
-    echo "git $v" > "$out/agent-sign-git"
+    echo "git ${v#*+}" > "$out/agent-sign-git"
     chmod 755 "$out"/* ;;
 esac
 STUB
@@ -162,9 +162,19 @@ check() {
   } > "$T/out" 2>&1 || rc=$?
   SERVICE_RESULT=$([ $rc = 0 ] && echo success || echo exit-code) upd finish >> "$T/out" 2>&1
 }
-installed() { "$R/usr/local/bin/agent-sign" version | cut -d' ' -f2; }
+installed() { "$R/usr/local/bin/agent-sign" version | sed 's/^agent-sign //;s/.*+//'; }
 active() { cat "$T/sd/ActiveState"; }
 status() { upd status > "$T/out" 2>&1; }
+json() { cat "$R/run/agent-sign-update/status.json"; }
+# state <mode> <state> <target> <text in the error>: checks status.json.
+state() {
+  local j; j=$(json)
+  case $j in
+    '{"mode":"'"$1"'","state":"'"$2"'","target":"'"$3"'","error":"'*"$4"*'","checked":'*'}') ;;
+    *) fail "status.json: got $j, want $*" ;;
+  esac
+  eq "$(stat -c %a "$R/run/agent-sign-update/status.json")" 644 "mode of status.json"
+}
 
 # setup: a repo with a signed commit A, its relay installed and running, and updates enabled.
 setup() {
@@ -201,6 +211,8 @@ test_enable() {
   has " good"
   [ -e "$T/sandbox-ran" ] || fail "enable read the remote outside the sandbox"
   eq "$(cat "$R/etc/agent-sign/update/commit")" "$A" "commit"
+  grep -q "^enable --now agent-sign-update.timer agent-sign-update-request.path" "$T/systemctl.log" || fail "the units are off"
+  grep -q "^enable .*agent-sign-update-recover.service" "$T/systemctl.log" || fail "the unit for the boot is off"
   cmp "$T/work/allowed_signers" "$R/etc/agent-sign/update/allowed_signers"
   local u; u=$(commit none "Not signed")
   if upd enable "$u" --repo "$T/repo.git" > "$T/out" 2>&1; then fail "enable took an unsigned commit"; fi
@@ -387,7 +399,7 @@ test_rollback_of_a_bad_relay() {
   rm "$T/work/relay/crash"
   n=$(commit good "Agent Sign release: repaired")
   check; eq $rc 0 rc; eq "$(installed)" "$n" installed
-  [ ! -e "$R/etc/agent-sign/update/failed-commit" ] || fail "failed-commit stays"
+  [ ! -e "$R/etc/agent-sign/update/failed-commits" ] || fail "failed-commits stays"
 }
 
 # Kills the install step after the swap, in the check of the new relay.
@@ -416,25 +428,12 @@ test_interrupted_install() {
       SERVICE_RESULT=signal upd finish > "$T/out" 2>&1
       eq "$(installed)" "$A" "$mode: installed"; eq "$(active)" active "$mode: relay"
       status; has "failed: the install of $n was interrupted"
-      [ ! -e "$R/etc/agent-sign/update/failed-commit" ] || fail "an interruption marked the commit"
+      [ ! -e "$R/etc/agent-sign/update/failed-commits" ] || fail "an interruption marked the commit"
     fi
   done
   # After a power loss the next check rolls back, tries the commit, and rolls back again.
   check; eq $rc 1 rc
   has "the install of $n was interrupted"
-  eq "$(installed)" "$A" installed; eq "$(active)" active relay
-}
-
-# An older updater leaves no marker. Its backup of the trusted commit must stay.
-test_interrupted_old_updater() {
-  local n p=$R/usr/local/lib/agent-sign/previous
-  touch "$T/work/relay/crash"
-  n=$(commit good "Agent Sign release: crashes")
-  mkdir -p "$p"
-  cp -p "$R/usr/local/bin/agent-sign" "$p/$(echo "$R/usr/local/bin/agent-sign" | tr / _)"
-  fake-relay "$n" 1 > "$R/usr/local/bin/agent-sign"
-  echo activating > "$T/sd/ActiveState"
-  check; eq $rc 1 rc; has "keep the backup of $A"
   eq "$(installed)" "$A" installed; eq "$(active)" active relay
 }
 
@@ -470,7 +469,7 @@ test_relay_down_before() {
   touch "$T/ctl/bad-config"; echo activating > "$T/sd/ActiveState"
   n=$(commit good "Agent Sign release: two")
   for _ in 1 2 3; do check; eq $rc 1 rc; has "It was down before too"; done
-  [ ! -e "$R/etc/agent-sign/update/failed-commit" ] || fail "the commit is marked as failed"
+  [ ! -e "$R/etc/agent-sign/update/failed-commits" ] || fail "the commit is marked as failed"
   check; eq $rc 0 "rc, 4th check"; has "skip $n for now"
   status; has "Install failed: $n, 3 tries"
   rm "$T/ctl/bad-config"
@@ -487,7 +486,7 @@ test_busy_relay() {
   check; eq "$(installed)" "$n" installed
 }
 
-# Requests cannot hold back an update for ever, and "status" does not call the wait a good check.
+# An update never fails a pending request. After a day, "status" and the devices say so.
 test_relay_busy_for_a_day() {
   local n t f=$R/etc/agent-sign/update/waits-since
   commit good "Agent Sign release: two" > /dev/null
@@ -497,10 +496,12 @@ test_relay_busy_for_a_day() {
   status; has "WARNING: no check was successful since"
   # A newer release does not start a new wait.
   n=$(commit good "Agent Sign release: three")
-  echo $(($(date +%s) - 80000)) > "$f"
-  check; eq $rc 0 rc; eq "$(installed)" "$A" "installed before the limit"
-  echo $t > "$f"
-  check; eq $rc 0 rc; has "busy for too long"; eq "$(installed)" "$n" "installed after the limit"
+  echo $t > "$f"; : > "$T/systemctl.log"
+  check; eq $rc 0 rc; eq "$(installed)" "$A" "installed with a pending request"
+  if grep -q ^restart "$T/systemctl.log"; then fail "it restarted the relay with a pending request"; fi
+  state on waiting "$n" "(pending 1) at each check for more than a day"
+  echo "pending 0" > "$T/ctl/status"
+  check; eq $rc 0 rc; eq "$(installed)" "$n" "installed after the last request"
   [ ! -e "$f" ] || fail "the time of the wait stays"
   status; if grep -q WARNING "$T/out"; then fail "a warning after an install"; fi
 }
@@ -561,16 +562,6 @@ test_manual_relay_is_kept_after_failures() {
   done
 }
 
-# The backup of an older updater, and then a manual install: the manual relay is the last good one.
-test_manual_relay_after_the_old_updater() {
-  local p=$R/usr/local/lib/agent-sign/previous
-  mkdir -p "$p"
-  cp -p "$R/usr/local/bin/agent-sign" "$p/$(echo "$R/usr/local/bin/agent-sign" | tr / _)"
-  manual manual-E
-  touch "$T/work/relay/crash"; commit good "Agent Sign release: crashes" > /dev/null
-  check; eq $rc 1 rc; eq "$(installed)" manual-E installed
-}
-
 # After "enable" with the older commit again, the backup of that commit is not the last good relay.
 test_enable_an_older_commit_again() {
   local n; n=$(commit good "Agent Sign release: two"); check; eq "$(installed)" "$n" installed
@@ -587,8 +578,6 @@ test_rollback_command_after_a_failed_release() {
   upd rollback > "$T/out" 2>&1 || fail rollback
   eq "$(installed)" "$A" installed; eq "$(active)" active relay
   status; has "Skipped (failed): $c $n"
-  # An older updater compares the whole file with the newest commit.
-  eq "$(cat "$R/etc/agent-sign/update/failed-commit")" "$c" "failed-commit"
   # The failed release and the release before it both stay skipped.
   check; eq $rc 0 rc; has "skip $c"; eq "$(installed)" "$A" installed
   git -C "$T/repo.git" update-ref refs/heads/main "$n"
@@ -653,26 +642,99 @@ test_boot_after_a_power_loss() {
   status; has "failed: the install of $n was interrupted"
   upd boot || fail "boot with nothing to do"
 }
-test_enables_the_unit_for_the_boot() {
-  commit good "Agent Sign release: two" > /dev/null; check; eq $rc 0 rc
-  grep -q "^enable .*agent-sign-update-recover.service" "$T/systemctl.log" || fail "not enabled"
-  [ -e "$R/etc/systemd/system/agent-sign-update-recover.service" ] || fail "no unit"
+
+# The state for the paired devices, in each step and after each result.
+test_state_for_the_devices() {
+  local n m
+  state on idle "" ""
+  n=$(commit good "Agent Sign release: 1.4.0 and more text")
+  upd recover; upd fetch > "$T/out" 2>&1; state on building "$n" ""
+  upd build > "$T/out" 2>&1; echo "pending 1" > "$T/ctl/status"
+  upd install > "$T/out" 2>&1; state on waiting "$n" ""
+  SERVICE_RESULT=success upd finish; state on waiting "$n" "the relay was busy"
+  echo "pending 0" > "$T/ctl/status"
+  check; eq "$("$R/usr/local/bin/agent-sign" version)" "agent-sign 1.4.0+$n" version
+  state on idle "" ""
+  eq "$(json | sed 's/.*"checked"://;s/}//')" "$(cut -d' ' -f1 "$R/etc/agent-sign/update/last-check")" checked
+  m=$(commit good "Fix a typo"); check; state on not_release "$m" ""
+  touch "$T/work/relay/crash"; n=$(commit good "Agent Sign release: crashes")
+  check; state on failed "$n" "did not stay up. Rolled back."
+  # The next check skips it. The reason stays, also after a boot, which empties /run.
+  check; has "skip $n"; state on failed "$n" "did not stay up. Rolled back."
+  rm -r "$R/run/agent-sign-update"; upd boot > "$T/out" 2>&1; state on failed "$n" "did not stay up"
+  eq "$(ls -A "$R/run/agent-sign-update")" status.json "files in the folder"
+  upd disable > "$T/out"; state off failed "$n" "did not stay up"
+}
+test_state_while_it_installs() {
+  touch "$T/work/relay/crash"
+  local n; n=$(commit good "Agent Sign release: crashes")
+  interrupt_install "$n" > "$T/out" 2>&1
+  state on installing "$n" ""
+  SERVICE_RESULT=signal upd finish > "$T/out" 2>&1
+  state on failed "$n" "was interrupted"
+  check; upd rollback > "$T/out" 2>&1 || true
+}
+test_state_after_a_rollback() {
+  local n; n=$(commit good "Agent Sign release: two"); check
+  upd rollback > "$T/out" 2>&1 || fail rollback
+  state on failed "$n" "the owner of the server rolled it back"
+  check; state on failed "$n" "the owner of the server rolled it back"
+}
+# The error goes to other machines: no path, no URL, no password, and always valid JSON.
+test_state_has_no_private_text() {
+  sed -i "s|^repo=.*|repo=https://user:secret@example.invalid/x.git|" "$R/etc/agent-sign/update/source"
+  printf '%s\n' '5 failed cannot fetch main from https://user:secret@example.invalid/x.git: "/root/.key" \n ssh://a:secret@h bad' \
+    > "$R/etc/agent-sign/update/last-check"
+  upd boot > "$T/out" 2>&1
+  state on failed "" "cannot fetch main from the source"
+  case $(json) in *secret* | *root* | *\\*) fail "private text: $(json)" ;; esac
+  sed -i "s|^repo=.*|repo=me@host:source|" "$R/etc/agent-sign/update/source"
+  echo "5 failed cannot fetch main from me@host:source" > "$R/etc/agent-sign/update/last-check"
+  upd boot > "$T/out" 2>&1
+  eq "$(json)" '{"mode":"on","state":"failed","target":"","error":"cannot fetch main from the source","checked":5}' json
 }
 
-# A relay without v2 refuses each device that has stopped v1.
-test_rollback_command_to_a_relay_that_is_too_old() {
-  local n
-  n=$(commit good "Agent Sign release: two"); check; eq "$(installed)" "$n" installed
-  mkdir -p "$R/var/lib/agent-sign"
-  printf '{\n  "devices": [\n    {\n      "auth": 2\n    }\n  ]\n}\n' > "$R/var/lib/agent-sign/pairing.json"
-  if upd rollback > "$T/out" 2>&1; then fail "it went back to a relay without v2"; fi
-  has "Do not pair them again"; eq "$(installed)" "$n" installed
-  echo "# agent-sign-phone-v2" >> "$R/usr/local/lib/agent-sign/previous/$(echo "$R/usr/local/bin/agent-sign" | tr / _)"
-  upd rollback > "$T/out" 2>&1 || fail "it refused a relay with v2"
-  n=$(commit good "Agent Sign release: three"); check; eq "$(installed)" "$n" installed
-  sed -i /phone-v2/d "$R/usr/local/lib/agent-sign/previous/$(echo "$R/usr/local/bin/agent-sign" | tr / _)"
-  upd rollback --force > "$T/out" 2>&1 || fail "--force"
-  eq "$(installed)" "$A" "installed after --force"
+# A paired device asked for a check. The unit removed the request before this step.
+test_request() {
+  local u=$R/etc/agent-sign/update t
+  export AGENT_SIGN_UPDATE_REQUEST_GAP=1
+  echo "$A 3 $(date +%s)" | tee "$u/build-failed" > "$u/install-failed"; echo "$A" > "$u/failed-commits"
+  t=$(date +%s%N); upd request > "$T/out" 2>&1 || fail request
+  [ $(($(date +%s%N) - t)) -ge 1000000000 ] || fail "it did not hold back the next start"
+  grep -qx "start --no-block agent-sign-update.service" "$T/systemctl.log" || fail "no check"
+  [ -e "$u/build-failed" ] && [ -e "$u/install-failed" ] || fail "a device cleared the tries of a failed release"
+  [ -e "$u/failed-commits" ] || fail "a device made a bad release count as good"
+  upd now > "$T/out" 2>&1 || fail now
+  [ ! -e "$u/build-failed" ] && [ ! -e "$u/install-failed" ] || fail "the owner did not clear the tries"
+  : > "$T/systemctl.log"; rm "$T/sd/timer"
+  upd request > "$T/out" 2>&1 || fail "request with updates off"
+  has "updates are off"
+  if grep -q ^start "$T/systemctl.log"; then fail "a device started an update that is off"; fi
+}
+# A check that runs can have read the branch before the request. So the request gives a new check.
+test_request_during_a_check() {
+  local p
+  export AGENT_SIGN_UPDATE_REQUEST_GAP=0 AGENT_SIGN_UPDATE_REQUEST_POLL=0.1
+  : > "$T/systemctl.log"; echo activating > "$T/ctl/updater-state"
+  upd request > "$T/out" 2>&1 & p=$!
+  sleep 1
+  if grep -q ^start "$T/systemctl.log"; then fail "the start joins the check that runs"; fi
+  rm "$T/ctl/updater-state"; wait $p || fail request
+  grep -qx "start --no-block agent-sign-update.service" "$T/systemctl.log" || fail "no new check"
+  # The owner turns the updates off during the wait.
+  : > "$T/systemctl.log"; echo active > "$T/ctl/updater-state"
+  upd request > "$T/out" 2>&1 & p=$!
+  sleep 0.5; rm "$T/sd/timer" "$T/ctl/updater-state"; wait $p || fail request
+  has "updates are off"
+  if grep -q ^start "$T/systemctl.log"; then fail "it started an update that is off"; fi
+}
+# Root must not touch what the relay's user can put in its folder.
+test_request_units() {
+  local s=$deploy/agent-sign-update-request.service
+  grep -qx "User=agent-sign" "$s" || fail "the request is not removed as the relay's user"
+  eq "$(grep -c "/run/agent-sign/" "$s")" 1 "lines with the folder"
+  grep -qx "ExecStartPre=-/bin/rm -rf -- /run/agent-sign/update-request" "$s" || fail "the removal"
+  if grep -q '^[^#]*/update-request' "$deploy/agent-sign-update"; then fail "the root script names the request"; fi
 }
 
 test_failed_swap() {
@@ -761,40 +823,6 @@ test_manual_install_after_an_interruption() {
   upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1 || fail enable
   eq "$(installed)" manual-E "installed after enable"
   [ ! -e "$R/etc/agent-sign/update/installing" ] || fail "the marker stays"
-}
-
-# The updater of commit eb6cf25 is on servers now. It must install this version, and this version
-# must then install the next one.
-test_update_from_the_old_updater() {
-  local n old=$R/usr/local/sbin/agent-sign-update
-  if ! git -C "$deploy" show eb6cf25:relay/deploy/agent-sign-update > "$old" 2>/dev/null; then
-    echo "SKIP: $test_name: this clone does not have commit eb6cf25"; return 0
-  fi
-  rm -rf "$R/etc/agent-sign/update"
-  upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1 || fail "enable with the old updater"
-  n=$(commit good "Agent Sign release: two")
-  { upd build && upd install; } > "$T/out" 2>&1 || fail "the old updater"
-  eq "$(installed)" "$n" installed
-  cmp "$deploy/agent-sign-update" "$old" || fail "the old updater did not install the new one"
-  # systemd runs the ExecStopPost= line of the new unit after the old install.
-  SERVICE_RESULT=success upd finish; status; has "Last check:"
-  check; eq $rc 0 rc; has "up to date at $n"
-  n=$(commit good "Agent Sign release: three"); check; eq $rc 0 rc; eq "$(installed)" "$n" installed
-}
-
-# A rollback puts back the older updater too. It must skip a newer release that failed before.
-test_rollback_to_the_old_updater() {
-  local n c old=$R/usr/local/sbin/agent-sign-update
-  if ! git -C "$deploy" show eb6cf25:relay/deploy/agent-sign-update > "$T/old" 2>/dev/null; then
-    echo "SKIP: $test_name: this clone does not have commit eb6cf25"; return 0
-  fi
-  n=$(commit good "Agent Sign release: two"); check; eq "$(installed)" "$n" installed
-  cp "$T/old" "$R/usr/local/lib/agent-sign/previous/$(echo "$old" | tr / _)"
-  touch "$T/work/relay/crash"; c=$(commit good "Agent Sign release: crashes"); check; eq $rc 1 rc
-  upd rollback > "$T/out" 2>&1 || fail rollback
-  cmp -s "$T/old" "$old" || fail "the older updater is not back"
-  { upd build && upd install; } > "$T/out" 2>&1 || fail "the check of the older updater"
-  has "skip $c"; eq "$(installed)" "$A" installed
 }
 
 n=0

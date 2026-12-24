@@ -34,13 +34,19 @@ case "\$1" in
   setenv) echo "\$3" >"$T/env" ;;
   unsetenv) rm -f "$T/env" ;;
   print) [ -e "$T/jobs/\${2##*/}" ] ;;
-  bootout) rm "$T/jobs/\${2##*/}" 2>/dev/null ;;
+  bootout) rm "$T/jobs/\${2##*/}" 2>/dev/null
+    [ ! -e "$T/kill-in-bootout" ] || { rm "$T/kill-in-bootout"; kill -TERM \$PPID; } ;;
   bootstrap) j=\${3##*/}; : >"$T/jobs/\${j%.plist}" ;;
 esac
 J
 echo 'echo Darwin' | { echo '#!/bin/sh'; cat; } | stub uname
-printf '#!/bin/sh\nexit 0\n' | stub plutil
-printf '#!/bin/sh\nexit 0\n' | stub sleep
+# A request arrives while the installer writes the files.
+printf '#!/bin/sh\n[ ! -e "%s/late" ] || echo 1 >"%s/pending"\n' "$T" "$T" | stub plutil
+# $T/kill-in-sleep: a signal while the installer waits for the new relay.
+stub sleep <<J
+#!/bin/sh
+[ ! -e "$T/kill-in-sleep" ] || { kill -"\$(cat "$T/kill-in-sleep")" \$PPID; rm "$T/kill-in-sleep"; }
+J
 stub stat <<'J'
 #!/bin/sh
 # stat -f %u FILE, as on macOS. A path in $T/foreign belongs to another user.
@@ -153,15 +159,20 @@ mac off >/dev/null
 
 echo "== the installer"
 rm -rf "$bin" "$state" "$T/env"
-# go builds stand-in binaries. GOOD in $T/good says whether the new relay answers.
+command -v shasum >/dev/null || printf '#!/bin/sh\nshift 2\nexec sha256sum "$@"\n' | stub shasum
+# go builds stand-in binaries. $T/runs-<version> says that this relay answers, and $T/pending how
+# many requests wait.
+echo 0 >"$T/pending"
 stub go <<J
 #!/bin/sh
-[ "\$1" = build ] || exit 0
+case "\$1" in env) echo arm64 ;; build) ;; *) exit 0 ;; esac
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
+[ -n "\${out:-}" ] || exit 0
 v=\$(cat "$T/version")
-printf '#!/bin/sh\ncase "\$1" in version) echo %s ;; status) echo "\$3" >"$T/rundir"; [ -e "$T/runs-%s" ] ;; esac\n' "\$v" "\$v" >"\$out/agent-sign"
-printf '#!/bin/sh\necho %s\n' "\$v" >"\$out/agent-sign-git"
-chmod 0755 "\$out/agent-sign" "\$out/agent-sign-git"
+case "\$out" in
+  *-git) printf '#!/bin/sh\necho %s\n' "\$v" ;;
+  *) printf '#!/bin/sh\ncase "\$1" in version) echo %s ;; status) echo "\$3" >"$T/rundir"; [ -e "$T/runs-%s" ] && echo "pending \$(cat "$T/pending")" ;; esac\n' "\$v" "\$v" ;;
+esac >"\$out"
 J
 install_relay() { "${SH:-sh}" "$here/install.sh" "$@" https://mac.example.ts.net:8443 2>&1; }
 (AGENT_SIGN_NAME=My_Mac; export AGENT_SIGN_NAME; install_relay) >/dev/null; eq "a name that the phone refuses: exit status" "$?" 2
@@ -190,6 +201,92 @@ has "an empty agent.env is written again" "$(cat "$cfg/agent.env")" "SSH_AUTH_SO
 echo "# mine" >"$cfg/agent.env"
 has "another agent.env gets a warning" "$(install_relay)" "does not set SSH_AUTH_SOCK"
 eq "and stays" "$(cat "$cfg/agent.env")" "# mine"
+
+echo "== the update for the desk"
+cp "$cfg/config.json" "$T/config.before"
+# build DIR VERSION: a folder from build.sh.
+build() { echo "$2" >"$T/version"; GOOS=darwin AGENT_SIGN_GO=local AGENT_SIGN_ALLOW_DIRTY=1 "$here/../build.sh" "$1" >/dev/null; }
+update() { "${SH:-sh}" "$1/install.sh" --update --from "$1" 2>&1; }
+# want CODE TEXT NAME DIR: the exit code of the update, and its last line.
+want() {
+  out=$(update "$4"); eq "$3: exit status" "$?" "$1"
+  has "$3: the reason" "$(printf '%s\n' "$out" | tail -n 1)" "$2"
+}
+build "$T/new build" v3
+want 7 "The old one runs again" "a relay that does not answer" "$T/new build"
+eq "the old relay is back" "$("$bin/agent-sign" version)" v2
+: >"$T/runs-v3"
+want 0 "The relay runs: v3" "a good update" "$T/new build"
+eq "the new relay" "$("$bin/agent-sign" version) $("$bin/agent-sign-git")" "v3 v3"
+eq "the config stays" "$(cat "$cfg/config.json")" "$(cat "$T/config.before")"
+eq "agent.env stays" "$(cat "$cfg/agent.env")" "# mine"
+eq "the earlier relay is kept" "$("$state/previous/agent-sign" version)" v2
+want 0 "The relay runs: v3" "the same update again" "$T/new build"
+build "$T/v4" v4; : >"$T/runs-v4"
+echo 2 >"$T/pending"; : >"$T/calls"
+want 6 "2 pending requests" "a relay with pending requests" "$T/v4"
+eq "it stays" "$("$bin/agent-sign" version)" v3
+hasnt "with no restart" "$(cat "$T/calls")" boot
+echo 0 >"$T/pending"
+eq "with no part of the new one" "$(find "$bin" "$HOME/Library/LaunchAgents" "$state" -name '*.new' -o -name installing)" ""
+# The request comes after the slow work began.
+: >"$T/late"; : >"$T/calls"
+want 6 "1 pending requests" "a request while it writes the files" "$T/v4"
+rm "$T/late"; echo 0 >"$T/pending"
+eq "it stays" "$("$bin/agent-sign" version)" v3
+hasnt "with no restart" "$(cat "$T/calls")" boot
+# A signal. launchctl and sleep send it, so the script gets it at that step.
+: >"$T/kill-in-bootout"
+want 7 "a signal stopped the update. The old one runs again" "a signal while the relay stops" "$T/v4"
+eq "the old relay is back" "$("$bin/agent-sign" version) $(ls "$T/jobs")" "v3 agent-sign.relay"
+for sig in HUP INT TERM; do
+  echo $sig >"$T/kill-in-sleep"
+  want 7 "a signal stopped the update. The old one runs again" "$sig in the check of the new relay" "$T/v4"
+  eq "the old relay is back" "$("$bin/agent-sign" version) $(ls "$T/jobs")" "v3 agent-sign.relay"
+done
+echo HUP >"$T/kill-in-sleep"
+update "$T/v4" | sh -c 'exit 0'   # the desk is gone, so nobody reads the output
+eq "a signal with no reader: the old relay is back" "$("$bin/agent-sign" version) $(ls "$T/jobs")" "v3 agent-sign.relay"
+[ ! -e "$T/kill-in-sleep" ] || bad "no signal came" ""
+echo 1 >"$T/pending"; echo TERM >"$T/kill-in-sleep"; : >"$T/calls"
+want 1 "a signal stopped the update. Nothing changed" "a signal while it waits for a request" "$T/v4"
+echo 0 >"$T/pending"
+hasnt "with no restart" "$(cat "$T/calls")" boot
+eq "no part of a file is left" "$(find "$bin" "$HOME/Library/LaunchAgents" "$state" -name '*.new' -o -name installing)" ""
+echo x >>"$T/v4/agent-sign-git"
+want 5 "not complete" "a build with a bad checksum" "$T/v4"
+build "$T/v4" v4; sed -i.bak '/agent-sign-mac/d' "$T/v4/SHA256SUMS"
+want 5 "not complete" "a build with a file that is not listed" "$T/v4"
+eq "the relay stays" "$("$bin/agent-sign" version)" v3
+# A kill in the middle of an update: the new wrapper is there, and the job is not loaded.
+killed() {
+  cp "$T/v4/agent-sign-git" "$bin/"; : >"$state/installing"; rm -f "$T/jobs/agent-sign.relay"
+  cp "$T/new build/agent-sign" "$T/new build/agent-sign-git" "$state/previous/"
+}
+killed
+want 5 "not complete" "a bad build after a kill" "$T/v4"
+eq "the old relay runs again" "$("$bin/agent-sign" version) $("$bin/agent-sign-git") $(ls "$T/jobs")" "v3 v3 agent-sign.relay"
+killed; rm "$T/runs-v3"
+want 8 "the old relay does not run" "a bad build after a kill, and a bad old relay" "$T/v4"
+: >"$T/runs-v3"
+build "$T/v4" v4; rm "$T/runs-v4"
+killed
+want 7 "The old one runs again" "an update after one that stopped" "$T/v4"
+eq "the good files are back" "$("$bin/agent-sign" version) $("$bin/agent-sign-git")" "v3 v3"
+eq "the job is loaded" "$(ls "$T/jobs")" agent-sign.relay
+rm "$T/runs-v3"; want 8 "the old one does not run" "both relays do not answer" "$T/v4"
+: >"$T/runs-v3"; : >"$T/runs-v4"
+want 0 "The relay runs: v4" "an update after that" "$T/v4"
+rm "$T/jobs/agent-sign.relay"; want 3 "not loaded" "a relay that you stopped" "$T/v4"
+: >"$T/jobs/agent-sign.relay"
+chmod a-w "$bin/agent-sign"; want 4 "by hand" "a relay that you cannot write" "$T/v4"; chmod u+w "$bin/agent-sign"
+mv "$HOME/Library/LaunchAgents/agent-sign.relay.plist" "$T/plist"; want 3 "no relay of yours" "no relay" "$T/v4"
+mkdir "$T/daemons"; : >"$T/daemons/agent-sign.relay.plist"
+sed -i.bak "s|^daemons=.*|daemons=$T/daemons|" "$T/v4/install.sh"
+want 4 "root installed" "a relay of root" "$T/v4"
+mv "$T/plist" "$HOME/Library/LaunchAgents/agent-sign.relay.plist"
+out=$(install_relay --update); eq "--update takes no URL" "$?" 2
+eq "no part of a file is left" "$(find "$bin" "$state" -name '*.new' -o -name installing)" ""
 
 log=$HOME/Library/Logs/agent-sign.log
 awk 'BEGIN { for (i = 0; i < 120000; i++) printf "%049d\n", i }' >"$log"

@@ -1,0 +1,11 @@
+# Starts a check for a relay update when a paired device asks for it. The relay cannot start units.
+# It only makes /run/agent-sign/update-request. Install at
+# /etc/systemd/system/agent-sign-update-request.path. `agent-sign-update enable <commit>` enables it.
+[Unit]
+Description=A paired device asks for an Agent Sign relay update
+
+[Path]
+PathExists=/run/agent-sign/update-request
+
+[Install]
+WantedBy=paths.target
