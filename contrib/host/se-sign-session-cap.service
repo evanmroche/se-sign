@@ -10,3 +10,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
+# It remembers here which connections it sent a "no login line" message for.
+RuntimeDirectory=se-sign-session-cap
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes

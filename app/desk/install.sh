@@ -62,7 +62,7 @@ no_quote() {
 }
 no_quote "the home folder" "$HOME"
 no_quote "the script folder" "$here"
-step() { echo "+ $*"; [ "$DRY" = 1 ] || eval "$@"; }
+step() { echo "+ $*"; [ "$DRY" = 1 ] || eval "$*"; }
 if [ "$REMOVE" = 1 ]; then
   step "launchctl bootout 'gui/$uid/$label' 2>/dev/null || true"
   step "pkill -x se-sign-desk || true"
@@ -127,6 +127,13 @@ step "launchctl bootout 'gui/$uid/$label' 2>/dev/null || true"
 # bootout returns before the old copy is gone, and a bootstrap in that gap fails. Wait, then
 # retry once.
 step "for i in 1 2 3 4 5 6 7 8 9 10; do launchctl print 'gui/$uid/$label' >/dev/null 2>&1 || break; sleep 0.5; done"
+# Keep the end of a log over 5 MB while the desk is stopped. The file stays the same one, because
+# launchd can hold it open.
+log="$HOME/Library/Logs/se-sign-desk.log"
+if [ "$DRY" = 0 ] && [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 5000000 ]; then
+  tail -c 1000000 "$log" > "$log.tail" && cat "$log.tail" > "$log"
+  rm -f "$log.tail"
+fi
 step "launchctl bootstrap 'gui/$uid' '$plist' || { sleep 2; launchctl bootstrap 'gui/$uid' '$plist'; }"
 echo "installed: $app (menu bar). State: $state. Logs: ~/Library/Logs/se-sign-desk.log"
 echo "Pair: on the relay host 'sudo se-sign pair', then: $bin/se-sign-desk pair '<link>'"

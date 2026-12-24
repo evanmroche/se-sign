@@ -15,6 +15,10 @@ USER=root
 PORT=22
 # Cap for connections without an SE Sign certificate, in seconds (4h05m).
 MAX_AGE=14700
+# Cap for the one connection that a "One time" certificate opens, in seconds (15 min). Later
+# connections with the same certificate end at the next run. Keep ONCE_MAX in
+# /etc/se-sign/unlock.conf on the relay machine at the same value.
+ONCE_MAX=900
 # Ceiling for every connection, in seconds. At most 29100 (8h05m).
 HARD_MAX=29100
 # The sshd unit whose journal holds the "Accepted publickey" lines (sshd.service on some

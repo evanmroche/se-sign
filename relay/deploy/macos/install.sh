@@ -5,6 +5,7 @@
 # Without --from it builds the binaries from this checkout (needs Go). With --from it copies
 # se-sign and se-sign-git from DIR and checks them against DIR/SHA256SUMS.
 # It never overwrites an existing config.json, agent.env, or the relay's state.
+# When the new relay does not answer, it puts back the files of the last install and exits 1.
 # Environment: SE_SIGN_BIN (default ~/.local/bin), SE_SIGN_NAME (default mac),
 # SE_SIGN_PORT (local relay port, default 7443).
 set -eu
@@ -14,7 +15,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1; shift ;;
     --from) from=$2; shift 2 ;;
-    -h|--help) sed -n 2,9p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,10p "$0"; exit 0 ;;
     -*) echo "unknown flag $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -38,6 +39,8 @@ state=$HOME/.local/state/se-sign
 label=se-sign.relay
 plist=$HOME/Library/LaunchAgents/$label.plist
 domain=gui/$(id -u)
+log=$HOME/Library/Logs/se-sign.log
+previous=$state/previous
 
 # run prints the command in a dry run, and runs it otherwise.
 run() {
@@ -52,7 +55,64 @@ put() {
   mv -f "$tmp" "$1"
 }
 
+# The phone takes only such a name from a pairing link. An existing config.json keeps its name.
+if [ ! -e "$cfgdir/config.json" ] && ! printf '%s\n' "$name" | LC_ALL=C grep -Eqx '[a-z0-9-]{1,32}'; then
+  echo "SE_SIGN_NAME must be 1 to 32 of a-z, 0-9, and -, not '$name'" >&2
+  exit 2
+fi
+
+# keep_previous copies the installed files, for a rollback. put_previous puts them back.
+keep_previous() {
+  rm -rf "$previous"
+  [ -x "$bin/se-sign" ] && [ -e "$plist" ] || return 0
+  mkdir -p "$previous"
+  chmod 0700 "$state" "$previous"
+  for f in se-sign se-sign-git se-sign-git-setup se-sign-mac; do
+    [ ! -e "$bin/$f" ] || cp -p "$bin/$f" "$previous/"
+  done
+  cp -p "$plist" "$previous/"
+}
+put_previous() {
+  for f in se-sign se-sign-git se-sign-git-setup se-sign-mac; do
+    [ ! -e "$previous/$f" ] || install -m 0755 "$previous/$f" "$bin/"
+  done
+  install -m 0644 "$previous/$label.plist" "$plist"
+}
+
+# start loads the LaunchAgent, in place of a loaded copy.
+start() {
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    run launchctl bootout "$domain/$label" || true
+  fi
+  # bootout returns before the old copy is gone, and a bootstrap in that gap fails.
+  if [ "$dry" = 0 ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "$domain/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+    trim_log
+  fi
+  run launchctl bootstrap "$domain" "$plist" || { sleep 2; run launchctl bootstrap "$domain" "$plist"; }
+}
+# answers waits up to 15 s until the relay answers on its control socket, and answers again 2 s
+# later. launchd starts a relay that stops again and again, so one answer is not enough.
+answers() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if "$bin/se-sign" status -run "$state/run" >/dev/null 2>&1; then
+      sleep 2
+      if "$bin/se-sign" status -run "$state/run" >/dev/null 2>&1; then return 0; fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+# trim_log keeps the end of a log over 5 MB. The relay is stopped here. The file stays the same
+# one, because launchd can hold it open.
+trim_log() {
+  [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 5000000 ] || return 0
+  tail -c 1000000 "$log" > "$log.tail" && cat "$log.tail" > "$log"
+  rm -f "$log.tail"
+}
+
 # 1. The binaries.
+if [ "$dry" = 0 ]; then keep_previous; else echo "+ keep the installed files in $previous"; fi
 run mkdir -p "$bin"
 if [ -n "$from" ]; then
   if [ "$dry" = 1 ]; then echo "+ (cd $from && shasum -a 256 -c SHA256SUMS)"; else (cd "$from" && shasum -a 256 -c SHA256SUMS); fi
@@ -62,6 +122,8 @@ else
   if [ "$dry" = 1 ]; then
     echo "+ (cd $relay && GOTOOLCHAIN=local go build -trimpath -ldflags '-s -w -X main.version=$ver' -o $bin/ ./cmd/se-sign ./cmd/se-sign-git)"
   else
+    # go.mod names the oldest Go with the security fixes that the relay needs.
+    (cd "$relay" && GOTOOLCHAIN=local go list -m >/dev/null) || { echo "Go is missing or too old. Run: brew upgrade go" >&2; exit 1; }
     (cd "$relay" && GOTOOLCHAIN=local go build -trimpath -ldflags "-s -w -X main.version=$ver" -o "$bin/" ./cmd/se-sign ./cmd/se-sign-git)
   fi
 fi
@@ -101,8 +163,11 @@ CFG
 fi
 
 # 4. agent.env: what an agent sources to use the relay. se-sign-git-setup --env adds git later.
-if [ -e "$cfgdir/agent.env" ]; then
+# An empty file is what a failed "se-sign-git-setup --env > agent.env" leaves: write it again.
+if [ -s "$cfgdir/agent.env" ]; then
   echo "kept $cfgdir/agent.env"
+  grep -q 'SSH_AUTH_SOCK=' "$cfgdir/agent.env" ||
+    echo "warning: $cfgdir/agent.env does not set SSH_AUTH_SOCK. An agent that sources it does not use the relay." >&2
 else
   printf "export SSH_AUTH_SOCK='%s'\n" "$state/run/agent.sock" | put "$cfgdir/agent.env" 0644
 fi
@@ -110,18 +175,29 @@ fi
 # 5. The LaunchAgent. Replace a loaded copy, so an update takes effect.
 sed -e "s|@BIN@|$bin|g" -e "s|@HOME@|$HOME|g" "$here/$label.plist" | put "$plist" 0644
 if [ "$dry" = 0 ]; then plutil -lint "$plist" >/dev/null; fi
-if launchctl print "$domain/$label" >/dev/null 2>&1; then
-  run launchctl bootout "$domain/$label" || true
-fi
-# bootout returns before the old copy is gone, and a bootstrap in that gap fails.
+started=1
+start || started=0
 if [ "$dry" = 0 ]; then
-  for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "$domain/$label" >/dev/null 2>&1 || break; sleep 0.5; done
-fi
-run launchctl bootstrap "$domain" "$plist" || { sleep 2; run launchctl bootstrap "$domain" "$plist"; }
-if [ "$dry" = 0 ]; then
-  sleep 2
-  launchctl print "$domain/$label" | grep -E '^\s*state = ' || true
-  tail -n 3 "$HOME/Library/Logs/se-sign.log" || true
+  if [ "$started" = 1 ] && answers; then
+    echo "The relay runs: $("$bin/se-sign" version)"
+  else
+    echo "The relay does not start. The end of $log:" >&2
+    tail -n 10 "$log" >&2 || true
+    if [ ! -d "$previous" ]; then
+      echo "Fix the cause (often $cfgdir/config.json, or a port in use), then run this script again." >&2
+      exit 1
+    fi
+    echo "Putting back the files of the last install." >&2
+    put_previous
+    started=1
+    start || started=0
+    if [ "$started" = 1 ] && answers; then
+      echo "The old relay runs again. The update is not installed." >&2
+    else
+      echo "The old relay does not start either. Fix the cause (often $cfgdir/config.json, or a port in use), then run this script again." >&2
+    fi
+    exit 1
+  fi
 fi
 
 cat <<EOF
@@ -133,11 +209,14 @@ Next steps:
 2. Pair: $bin/se-sign pair
    Open the link in SE Sign on the iPhone.
 3. Git for agents only (your own git keeps the YubiKey):
-     $bin/se-sign-git-setup --env > $cfgdir/agent.env
+     $bin/se-sign-git-setup --env > $cfgdir/agent.env.new && mv $cfgdir/agent.env.new $cfgdir/agent.env
 4. Start an agent with the relay:
      . $cfgdir/agent.env && <your agent command>
    Or route every ssh login and git signature on this Mac, yours included, through
    SE Sign: $bin/se-sign-mac on   (undo: $bin/se-sign-mac off)
-Logs: $HOME/Library/Logs/se-sign.log
-Remove: launchctl bootout $domain/$label && rm $plist
+Logs: $log
+Remove:
+     $bin/se-sign-mac off            (puts back SSH_AUTH_SOCK and git, if the route is on)
+     $bin/se-sign-git-setup --undo   (puts back git, if you ran se-sign-git-setup)
+     launchctl bootout $domain/$label && rm $plist
 EOF
