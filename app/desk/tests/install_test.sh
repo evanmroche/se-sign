@@ -47,6 +47,17 @@ eq "the version of the staged app" "$(info "$T/stage/Agent Sign Desk.app")" "1.4
 desk --stage "$T/stage" --commit abc1234; eq "a short commit: exit status" "$?" 2
 printf 'x\nAgent Sign release: 1.4.0-rc1\n' >"$T/relay/deploy/source-version"
 desk --stage "$T/stage"; eq "a release that is not a number" "$(info "$T/stage/Agent Sign Desk.app")" "0.0.0 0 1.4.0-rc1 dev"
+if command -v git >/dev/null 2>&1; then
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  g() { git -C "$T" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+  g init -q; g add app/desk relay; g commit -q -m "Agent Sign release: 1.5.0"
+  desk --stage "$T/stage"; eq "a checkout" "$(info "$T/stage/Agent Sign Desk.app")" "1.5.0 1 1.5.0 $(g rev-parse HEAD)"
+  # A Mac takes both paths for the same folder.
+  if [ -e "$T/APP" ]; then
+    "$T/APP/desk/bundle.sh" "$T/app/AgentSignCore/.build/release/agent-sign-desk" "$T/stage" >/dev/null
+    eq "a checkout, by a path in capital letters" "$(info "$T/stage/Agent Sign Desk.app")" "1.5.0 1 1.5.0 $(g rev-parse HEAD)"
+  fi
+fi
 desk --remove; eq "remove: exit status" "$?" 0
 eq "the app is gone" "$(ls "$HOME/Applications")" ""
 

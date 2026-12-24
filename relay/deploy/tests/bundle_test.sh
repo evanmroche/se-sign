@@ -60,6 +60,10 @@ eq() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 number() { AGENT_SIGN_RELEASE=$1 "$r/relay/deploy/version.sh" | sed -n 3p; }
 for v in 1 1.4 1.4.0; do eq "$(number $v)" $v "number of $v"; done
 for v in dev 1.4.0-rc1 1.4.0.1 1.; do eq "$(number $v)" 0.0.0 "number of $v"; done
+ln -s "$r" "$tmp/link"
+is "a path with a link" "$tmp/link" "1.4.0 $(g rev-parse HEAD)"
+# A Mac takes both paths for the same folder.
+[ ! -e "$tmp/REPO" ] || is "a path in capital letters" "$tmp/REPO" "1.4.0 $(g rev-parse HEAD)"
 archive; is "an archive" "$tmp/tree" "1.4.0 $(g rev-parse HEAD)"
 g commit -q --allow-empty -m "Fix a typo"
 is "after a release" "$r" "1.4.0 $(g rev-parse HEAD)"

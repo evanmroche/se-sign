@@ -20,9 +20,7 @@ EOF
 count=""
 # Use git only when the git tree is this repo. A copy of the source in another git tree (for
 # example a folder in a different repo) must not take that repo's count.
-repo=$(cd "$here/../.." && pwd -P)
-top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
-if [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$repo" ]; then
+if [ "$(git -C "$here" rev-parse --show-prefix 2>/dev/null || true)" = app/desk/ ]; then
   count=$(git -C "$here" rev-list --count HEAD 2>/dev/null || true)
 fi
 case "$count" in ''|*[!0-9]*) count=0 ;; esac
