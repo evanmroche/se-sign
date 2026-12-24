@@ -294,59 +294,10 @@ public struct DeskStore {
         } else if let h = ProcessInfo.processInfo.environment["AGENT_SIGN_DESK_HOME"] {
             self.dir = URL(fileURLWithPath: h)
         } else {
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            self.dir = home.appendingPathComponent(".config/agent-sign/desk")
-            for line in Self.migrate(from: home.appendingPathComponent("Library/Application Support/Agent Sign Desk"), to: self.dir) {
-                print("agent-sign-desk: \(line)")
-            }
+            self.dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/agent-sign/desk")
         }
         try? FileManager.default.createDirectory(at: self.dir, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-    }
-
-    /// The files the desk keeps. The Secure Enclave blobs (`enclave-*.key`, `transport.se`) load
-    /// only on this Mac's Secure Enclave, so moving them to another folder is safe.
-    static func isStateFile(_ name: String) -> Bool {
-        ["relays.json", "keys.json", "pins.json", "transport.se", "AgentSign.icns"].contains(name)
-            || (name.hasPrefix("enclave-") && name.hasSuffix(".key"))
-    }
-
-    /// Moves the state of an older install (the folder in ~/Library/Application Support) to `new`.
-    /// It runs only while `new` holds no pairing state, so it never mixes two pairings. A file
-    /// that is already in `new` (the icon the installer puts there) stays as it is. Returns one
-    /// line for each step, for the log.
-    @discardableResult
-    static func migrate(from old: URL, to new: URL) -> [String] {
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: old.path) else { return [] }
-        let paired = ["relays.json", "keys.json", "transport.se"].contains { fm.fileExists(atPath: new.appendingPathComponent($0).path) }
-        guard !paired else { return [] }
-        var out: [String] = []
-        do {
-            try fm.createDirectory(at: new, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: new.path)
-        } catch {
-            return ["could not make \(new.path): \(error)"]
-        }
-        for name in names.sorted() where isStateFile(name) {
-            let src = old.appendingPathComponent(name), dst = new.appendingPathComponent(name)
-            if fm.fileExists(atPath: dst.path) {
-                try? fm.removeItem(at: src)
-                continue
-            }
-            do {
-                try fm.moveItem(at: src, to: dst)
-                try fm.setAttributes([.posixPermissions: name == "AgentSign.icns" ? 0o644 : 0o600], ofItemAtPath: dst.path)
-                out.append("moved \(name) to \(new.path)")
-            } catch {
-                out.append("could not move \(name): \(error)")
-            }
-        }
-        // Remove the old folder when nothing else is left in it.
-        if let left = try? fm.contentsOfDirectory(atPath: old.path), left.filter({ $0 != ".DS_Store" }).isEmpty {
-            try? fm.removeItem(at: old)
-        }
-        return out
     }
 
     private func load<T: Decodable>(_ name: String, _ t: T.Type) -> T? {

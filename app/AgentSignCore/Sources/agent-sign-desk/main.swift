@@ -23,6 +23,9 @@ import AgentSignCore
 //   agent-sign-desk key delete <yk-name> --confirm <yk-name> --from-yubikey --allow-yubikey-delete
 //                                                       delete a key from the YubiKey (PIN on stdin)
 //   agent-sign-desk key sync                               send the key set to every paired relay again
+//   agent-sign-desk update           the version and the state of every part: relays, this Mac, iPhone
+//   agent-sign-desk update now       ask the running desk to update every part
+//   agent-sign-desk update retry <part>   try one part again now
 
 // ssh-add's askpass helper (YubiKeyLoader): print the PIN that the desk wrote to our stdin.
 // ssh-add starts us with AGENT_SIGN_ASKPASS=1 and its own stdin, which is the desk's pipe.
@@ -366,6 +369,42 @@ func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) asyn
     }
 }
 
+/// `agent-sign-desk update ...`: shows what the desk stored about the parts, or asks the desk to act.
+@MainActor
+func updateCommand(_ a: [String]) {
+    let usage = "usage: agent-sign-desk update [now | retry <part>]"
+    let r = FleetFiles.load(store.dir) ?? FleetPlan.Rollout()
+    let request: FleetPlan.Request
+    switch a.first {
+    case nil:
+        // The setting of the app, also when this command does not run in its bundle.
+        let automatic = UserDefaults(suiteName: launchAgentLabel)?.bool(forKey: Updater.autoKey) ?? UserDefaults.standard.bool(forKey: Updater.autoKey)
+        print(FleetPlan.report(r, automatic: automatic))
+        if !deskRuns() { print("Agent Sign Desk does not run, so this is the last known state.") }
+        return
+    case "now" where a.count == 1:
+        request = .all
+    case "retry" where a.count == 2:
+        var copy = r
+        guard FleetPlan.retry(a[1], in: &copy) else { die("no part with the name \(a[1]). The parts are: \(r.parts.map(\.handle).joined(separator: ", "))") }
+        request = .retry(a[1])
+    default:
+        die(usage)
+    }
+    do { try FleetFiles.add(request, store.dir) } catch { die(UpdateError.text(error)) }
+    print(deskRuns() ? "Asked Agent Sign Desk. To see the progress, run: agent-sign-desk update"
+        : "Agent Sign Desk does not run. It takes this request when it starts.")
+}
+
+/// True while a desk holds the lock on store.dir/desk.lock.
+@MainActor
+func deskRuns() -> Bool {
+    let fd = open(store.dir.appendingPathComponent("desk.lock").path, O_RDWR | O_CLOEXEC)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    return flock(fd, LOCK_SH | LOCK_NB) != 0
+}
+
 /// The LaunchAgent's label, which is also the app's bundle identifier.
 let launchAgentLabel = "agent-sign.desk"
 
@@ -449,6 +488,8 @@ func startApp(showWindow: Bool) -> Never {
     if rolledBack { _ = PollGate.shared.tryHold() }
     let state = DeskState(store: store, agentSocket: sock)
     let updater = Updater()
+    let fleet = FleetState(worker: DeskFleet(store: store, updater: updater))
+    updater.updateAll = { fleet.updateAll() }
     let window = DeskWindowController(state: state, updater: updater)
     let menu = MenuBarController(state: state, updater: updater, iconDir: store.dir, openWindow: { window.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() })
@@ -466,10 +507,12 @@ func startApp(showWindow: Bool) -> Never {
     if rolledBack {
         // Once the run loop runs, so the restart can quit this copy.
         Task { @MainActor in updater.restartAfterRollback() }
+    } else {
+        fleet.start()
     }
     if showWindow { window.show() }
-    // The delegate is weak in NSApplication: keep it, the menu, the listener, and the updater alive.
-    withExtendedLifetime((delegate, menu, notice, updater)) { app.run() }
+    // The delegate is weak in NSApplication: keep it, the menu, the listener, and the updaters alive.
+    withExtendedLifetime((delegate, menu, notice, updater, fleet)) { app.run() }
     exit(0)
 }
 
@@ -589,6 +632,8 @@ case "key":
     await keyCommand(Array(args.dropFirst()))
 case "local":
     await localCommand(Array(args.dropFirst()))
+case "update":
+    updateCommand(Array(args.dropFirst()))
 case "trust":
     guard args.count == 3, args[1].hasPrefix("SHA256:") else { die("usage: agent-sign-desk trust SHA256:<fp> <name>") }
     do {
@@ -604,7 +649,7 @@ case "trust":
         print("note: \(fp) has the name \(name) too. If that is another host, give one of them another name.")
     }
 default:
-    print("usage: agent-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
+    print("usage: agent-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ... | update [now | retry <part>]")
     exit(args.isEmpty ? 0 : 1)
 }
 #endif

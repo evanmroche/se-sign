@@ -42,8 +42,6 @@ enum UpdateLogic {
     /// The first and the longest wait after an automatic check that failed.
     static let retryInterval: TimeInterval = 5 * 60
     static let maxRetryInterval: TimeInterval = 6 * 3600
-    /// The paths that go into the iPhone app.
-    static let phonePaths = ["app/App", "app/Content", "app/Service", "app/AgentSignCore", "app/project.yml"]
 
     /// A full commit ID: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits.
     static func isCommit(_ s: String) -> Bool {
@@ -78,9 +76,16 @@ enum UpdateLogic {
 
     /// True when the raw commit object `object` is a release: its subject, as the approval card
     /// shows it, starts with `releasePrefix` and has text after it.
-    static func isRelease(_ object: Data) -> Bool {
-        guard let o = GitObject(object), !o.isTag, o.subject.hasPrefix(releasePrefix) else { return false }
-        return !o.subject.dropFirst(releasePrefix.count).allSatisfy(\.isWhitespace)
+    static func isRelease(_ object: Data) -> Bool { releaseName(object) != nil }
+
+    /// The release number of the raw commit object `object`, as relay/deploy/version.sh takes it: the
+    /// first word after `releasePrefix`. Empty: a release with no number. nil: not a release.
+    static func releaseName(_ object: Data) -> String? {
+        guard let o = GitObject(object), !o.isTag, o.subject.hasPrefix(releasePrefix),
+              let word = o.subject.dropFirst(releasePrefix.count).split(whereSeparator: \.isWhitespace).first else { return nil }
+        let ok = word.first.map { "0123456789".contains($0) } == true && word.count <= 32
+            && word.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+        return ok ? String(word) : ""
     }
 
     /// The wait after `failures` automatic checks in a row that failed: 5 minutes, then twice
@@ -172,6 +177,12 @@ final class PollGate: @unchecked Sendable {
         keyChanges -= 1
     }
 
+    /// False: the desk works on a request, or a key change runs.
+    var isIdle: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !working && keyChanges == 0
+    }
+
     /// For the updater. False: the desk works on a request, a key change is running, or the gate is
     /// held already.
     func tryHold() -> Bool {
@@ -192,7 +203,7 @@ enum UpdateWorker {
     static let bundleID = "agent-sign.desk"
     static let appName = "Agent Sign Desk.app"
     static let gitPath = "/usr/bin/git"
-    static let toolPath = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+    static let toolPath = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin"
     static let buildTimeout: TimeInterval = 30 * 60
 
     /// The home folder. Only a test changes it, before it calls anything here.
@@ -366,7 +377,10 @@ enum UpdateWorker {
     /// Trusted: signed by a key in the pinned file, or in the allowed_signers of a trusted commit
     /// before it. A commit that nobody trusted signed can be from anyone with push rights. It must
     /// not count, or it could stop all later updates.
-    static func revocation(_ s: UpdateLogic.Source, of newest: String) throws -> String? {
+    ///
+    /// `tip`: the newest commit of the branch, when `newest` is an older one. The commits after
+    /// `newest` count too.
+    static func revocation(_ s: UpdateLogic.Source, of newest: String, tip: String? = nil) throws -> String? {
         func commits(_ args: [String]) throws -> [String] {
             let r = gitRaw(s, ["rev-list", "--topo-order", "--reverse"] + args)
             guard r.status == 0 else { throw UpdateError("git rev-list failed (\(r.status))") }
@@ -377,7 +391,7 @@ enum UpdateWorker {
             guard !v.failed else { throw UpdateError("git verify-commit failed: \(v.output)") }
             return v.ok
         }
-        let range = "\(s.commit)..\(newest)"
+        let range = "\(s.commit)..\(tip ?? newest)"
         let changes = try commits(["--full-history", range, "--", "allowed_signers"])
         guard !changes.isEmpty else { return nil }
         let dir = FileManager.default.temporaryDirectory
@@ -413,13 +427,16 @@ enum UpdateWorker {
 
     /// True when `commit` is a release (`UpdateLogic.isRelease`). It throws when it cannot read
     /// the commit, and it refuses a commit object that is too long to read in full.
-    static func isRelease(_ s: UpdateLogic.Source, commit: String) throws -> Bool {
+    static func isRelease(_ s: UpdateLogic.Source, commit: String) throws -> Bool { try releaseName(s, commit: commit) != nil }
+
+    /// `UpdateLogic.releaseName` of `commit`. It throws as `isRelease` does.
+    static func releaseName(_ s: UpdateLogic.Source, commit: String) throws -> String? {
         let c = gitRaw(s, ["cat-file", "commit", commit])
         guard c.status != outputTooLong else {
             throw UpdateError("The message of commit \(UpdateLogic.short(commit)) is too long to check", refused: true)
         }
         guard c.status == 0 else { throw UpdateError("cannot read commit \(commit)") }
-        return UpdateLogic.isRelease(c.raw)
+        return UpdateLogic.releaseName(c.raw)
     }
 
     /// The stdout of an isolated git, as it is: no stderr, and no trimming. Too much of it gives
@@ -460,14 +477,14 @@ enum UpdateWorker {
         return (ok, v.status != 0 && v.status != 1, "(\(v.status)) \(v.output)")
     }
 
-    /// True: the iPhone app's files differ between `phone` and `newest`. nil: unknown.
-    static func phoneStale(_ s: UpdateLogic.Source, phone: String, newest: String) -> Bool? {
-        let d = git(s, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", phone, newest, "--"] + UpdateLogic.phonePaths)
+    /// True: one of `paths` differs between the two commits. nil: unknown.
+    static func changed(_ s: UpdateLogic.Source, from: String, to: String, paths: [String]) -> Bool? {
+        let d = git(s, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", from, to, "--"] + paths)
         switch d.status {
         case 0: return false
         case 1: return true
         default:
-            log("cannot compare the iPhone app's commit \(phone): \(d.output)")
+            log("cannot compare \(from) with \(to): \(d.output)")
             return nil
         }
     }
@@ -475,24 +492,49 @@ enum UpdateWorker {
     /// What a check found.
     struct Found {
         let newest: String
+        /// `newest`, when it is a release that a trusted key signed.
+        let target: FleetPlan.Target?
         /// True: `newest` passed every check and can be installed.
         let candidate: Bool
         /// True: `newest` passed every other check, but its subject does not mark a release.
         let unreleased: Bool
-        let phoneStale: Bool
     }
 
     static func check(_ s: UpdateLogic.Source, pending: String?) throws -> Found {
         let newest = try fetch(s)
-        let phone = s.phoneCommit.flatMap { phoneStale(s, phone: $0, newest: newest) } ?? false
+        func target() throws -> FleetPlan.Target? {
+            try releaseName(s, commit: newest).map { .init(commit: newest, release: $0.isEmpty ? UpdateLogic.short(newest) : $0) }
+        }
         switch UpdateLogic.decide(installed: s.commit, pending: pending, newest: newest) {
         case .upToDate, .restartPending:
-            return Found(newest: newest, candidate: false, unreleased: false, phoneStale: phone)
+            // The owner can install any commit by hand. One that is not a release is no failure.
+            let t = (try? verify(s, newest: newest)) == true ? try target() : nil
+            return Found(newest: newest, target: t, candidate: false, unreleased: false)
         case .candidate:
             let ok = try verify(s, newest: newest)
-            let release = try ok && isRelease(s, commit: newest)
-            return Found(newest: newest, candidate: release, unreleased: ok && !release, phoneStale: phone)
+            let t = ok ? try target() : nil
+            return Found(newest: newest, target: t, candidate: t != nil, unreleased: ok && t == nil)
         }
+    }
+
+    /// Checks `commit` again: a trusted release that is not older than the installed commit, that is
+    /// still on the branch, and whose key no later commit revoked. Returns
+    /// the source with the installed app's commit as its base. Each build starts with this.
+    static func trusted(_ s: UpdateLogic.Source, stamped: String?, commit: String) throws -> UpdateLogic.Source {
+        let short = UpdateLogic.short(commit)
+        let b = try base(s, stamped: stamped)
+        guard try verify(b, newest: commit) else { throw UpdateError("commit \(short) is older than the installed commit") }
+        guard try isRelease(b, commit: commit) else { throw UpdateError("commit \(short) is not a release", refused: true) }
+        // The branch can be ahead, with a commit that is not a release and revokes a key.
+        let tip = git(s, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(s.branch)^{commit}"])
+        guard tip.status == 0, UpdateLogic.isCommit(tip.output) else { throw UpdateError("cannot read origin/\(s.branch): \(tip.output)") }
+        let on = git(s, ["merge-base", "--is-ancestor", commit, tip.output])
+        guard on.status == 0 || on.status == 1 else { throw UpdateError("git merge-base failed: \(on.output)") }
+        guard on.status == 0 else { throw UpdateError("Release \(short) is no longer on \(s.branch)", refused: true) }
+        if let c = try revocation(b, of: commit, tip: tip.output) {
+            throw UpdateError("Commit \(UpdateLogic.short(c)) revoked the key that signed release \(short)", refused: true)
+        }
+        return b
     }
 
     /// `git archive <commit>` into `tree`, through tar. Never the owner's working tree.
@@ -780,8 +822,7 @@ enum UpdateWorker {
         let keep = readMarker(next: installed)?.dir.lastPathComponent
         if keep == nil { removeMarker() }
         guard let names = try? fm.contentsOfDirectory(atPath: parent.path) else { return }
-        // The fixed name of older versions, too.
-        for n in names where (n.hasPrefix(UpdateLogic.stagePrefix) || n == ".agent-sign-desk-staged") && n != keep {
+        for n in names where n.hasPrefix(UpdateLogic.stagePrefix) && n != keep {
             let dir = parent.appendingPathComponent(n, isDirectory: true)
             do {
                 try fm.removeItem(at: dir)
@@ -1029,7 +1070,6 @@ enum UpdateWorker {
 final class Updater: ObservableObject {
     static let autoKey = "autoUpdate"
     static let checkInterval: TimeInterval = 6 * 3600
-    static let retryInterval = UpdateLogic.retryInterval
 
     enum Phase: Equatable {
         case idle
@@ -1053,8 +1093,17 @@ final class Updater: ObservableObject {
     @Published private(set) var source: UpdateLogic.Source?
     /// nil: updates can work. Else why they cannot.
     @Published private(set) var unavailableReason: String?
-    /// Set when the iPhone app is older than the newest commit.
-    @Published private(set) var phoneNote: String?
+    /// Set when the iPhone app is not up to date. `FleetState` knows.
+    @Published var phoneNote: String?
+    /// The newest release that a check trusted. The other parts get it too.
+    @Published private(set) var target: FleetPlan.Target?
+    /// "Install and restart": the update of every part, the relays first. nil: only this app.
+    var updateAll: (() -> Void)?
+    /// A check of this process ended, and the last one that ended did not refuse the branch. An older
+    /// target can be from a key that the owner has revoked since then.
+    @Published private(set) var checked = false
+    /// Why the last check gave no answer, or refused the newest commit.
+    @Published private(set) var checkProblem: String?
     /// Set when the installed app's commit is not the one in source.json.
     @Published private(set) var mismatchNote: String?
     /// Set when the pinned signers are not the ones of the installed commit.
@@ -1072,7 +1121,7 @@ final class Updater: ObservableObject {
     /// the commit in source.json at start.
     let runningCommit: String?
     /// AgentSignCommit of the running app, when it is a valid stamp. It is the base for checks.
-    private let stamped: String?
+    let stamped: String?
     private var nextAuto = Date().addingTimeInterval(60)
     private var loop: Task<Void, Never>?
     /// Automatic checks in a row that failed.
@@ -1226,24 +1275,13 @@ final class Updater: ObservableObject {
         // install.sh can write source.json and the pinned signers after this process started.
         if !busy { reload() }
         guard canUpdate, installedCommit == nil, !busy, Date() >= nextAuto else { return }
-        // A build that waits for an approval card installs at the retry, with the automatic
-        // setting on or off: "Install and restart" finishes after the card closes.
-        if case .waiting(let c) = phase {
-            if await install(c) == .deferred { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
-            return
-        }
-        guard UserDefaults.standard.bool(forKey: Self.autoKey) else { return }
+        // With automatic updates off, too: the desk says what is behind. `FleetState` installs.
         nextAuto = Date().addingTimeInterval(Self.checkInterval)
-        guard let c = await check(automatic: true) else {
-            if case .failed = phase {
-                autoFailures += 1
-                nextAuto = Date().addingTimeInterval(UpdateLogic.retryDelay(failures: autoFailures))
-            } else {
-                autoFailures = 0
-            }
-            return
+        await check(automatic: true)
+        if case .failed = phase {
+            autoFailures += 1
+            nextAuto = Date().addingTimeInterval(UpdateLogic.retryDelay(failures: autoFailures))
         }
-        if await install(c) == .deferred { nextAuto = Date().addingTimeInterval(Self.retryInterval) }
     }
 
     /// Fetches the branch, and checks its newest commit. Returns it when it can be installed. An
@@ -1259,13 +1297,16 @@ final class Updater: ObservableObject {
         phase = .checking
         log("checking \(src.repo) origin/\(src.branch)")
         do {
-            let (found, failed) = try await Task.detached {
-                try (UpdateWorker.check(UpdateWorker.base(src, stamped: mark), pending: pending),
-                     UpdateWorker.failedCommit())
+            let (found, failed, standing) = try await Task.detached {
+                let base = try UpdateWorker.base(src, stamped: mark)
+                let found = try UpdateWorker.check(base, pending: pending)
+                return (found, UpdateWorker.failedCommit(), UpdateWorker.standing(src, .desk, commit: base.commit, target: found.newest))
             }.value
             lastChecked = Date()
             autoFailures = 0
-            phoneNote = found.phoneStale ? "iPhone app: rebuild with ./install.sh --phone" : nil
+            checkProblem = nil
+            checked = true
+            if let t = found.target, t != target { target = t }
             crashedBefore = found.newest == failed ? failed : nil
             // A rollback removed this commit: do not install it again by itself.
             if automatic, found.candidate, found.newest == failed {
@@ -1273,7 +1314,8 @@ final class Updater: ObservableObject {
                 phase = .refused("Skipped \(UpdateLogic.short(found.newest)): it crashed at launch")
                 return nil
             }
-            if found.candidate {
+            // The release changes only other parts: there is nothing to install here.
+            if found.candidate, standing != .current {
                 log("commit \(found.newest) is available")
                 phase = .available(found.newest)
                 return found.newest
@@ -1290,14 +1332,21 @@ final class Updater: ObservableObject {
             log("check failed: \(UpdateError.text(error))")
             let refused = (error as? UpdateError)?.refused == true
             phase = refused ? .refused(UpdateError.text(error)) : .failed(UpdateError.text(error))
+            if refused { checked = false }
+            checkProblem = refused ? UpdateError.text(error) : "The last check for a release failed. The log has the reason"
         }
         return nil
+    }
+
+    /// The owner's "Install and restart".
+    func install(_ commit: String) async {
+        if let updateAll { updateAll() } else { await installDesk(commit) }
     }
 
     /// Checks the commit again, builds it from a clean extract, swaps, and restarts. Any failure
     /// leaves the installed app as it was.
     @discardableResult
-    func install(_ commit: String) async -> Outcome {
+    func installDesk(_ commit: String) async -> Outcome {
         guard !busy else { return .failed }
         guard installedCommit == nil else {
             log("commit \(installedCommit ?? "?") is installed and waits for a restart: no new install")
@@ -1320,16 +1369,7 @@ final class Updater: ObservableObject {
         do {
             log("installing \(commit) into \(installed.path)")
             phase = .installing("checking commit \(short)")
-            let base = try await Task.detached { () throws -> UpdateLogic.Source in
-                let b = try UpdateWorker.base(src, stamped: mark)
-                guard try UpdateWorker.verify(b, newest: commit) else {
-                    throw UpdateError("commit \(short) is older than the installed commit")
-                }
-                guard try UpdateWorker.isRelease(b, commit: commit) else {
-                    throw UpdateError("commit \(short) is not a release", refused: true)
-                }
-                return b
-            }.value
+            let base = try await Task.detached { try UpdateWorker.trusted(src, stamped: mark, commit: commit) }.value
             let app: URL
             if let staged = await Task.detached(operation: { UpdateWorker.stagedBuild(next: installed, commit: commit) }).value {
                 // An earlier attempt built this commit, then waited for an approval card.
@@ -1358,7 +1398,6 @@ final class Updater: ObservableObject {
                 // Keep the build: the next attempt uses it, at the retry interval.
                 log("deferred: an approval card is open, or a key change runs")
                 phase = .waiting(commit)
-                nextAuto = Date().addingTimeInterval(Self.retryInterval)
                 return .deferred
             }
             phase = .installing("replacing the app")
