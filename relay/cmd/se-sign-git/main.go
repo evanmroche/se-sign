@@ -1,5 +1,5 @@
 // Command se-sign-git is git's gpg.ssh.program. For "-Y sign" it sends the
-// payload file (the last argument) to the agent with the
+// payload file (the one file argument) to the agent with the
 // payload@se-sign.evanmroche.com extension, so the phone can show the commit
 // and the repo's remote, then runs ssh-keygen with the same arguments. When se-sign.prefer (or
 // $SE_SIGN_PREFER) is set, it asks the relay to sign with whichever of those
@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -50,13 +51,18 @@ func main() {
 		keygen = defaultKeygen
 	}
 	if isSign(args) {
+		ns, file, err := signArgs(args)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "se-sign-git:", err)
+			os.Exit(1)
+		}
 		// If the payload does not reach the relay, sign nothing.
-		if err := sendPayload(args[len(args)-1]); err != nil {
+		if err := sendPayload(file); err != nil {
 			fmt.Fprintln(os.Stderr, "se-sign-git:", err)
 			os.Exit(1)
 		}
 		if pref := preference(); pref != "" {
-			switch err := signAny(args, pref); {
+			switch err := signAny(ns, file, pref); {
 			case err == nil:
 				os.Exit(0)
 			case errors.Is(err, errNoSignAny):
@@ -151,17 +157,26 @@ func remote() string {
 	return cleanRemote(u)
 }
 
+// helperURL matches git's <helper>::<address> form. The helper name has the characters of a
+// URL scheme, so ssh://[::1]/r does not match.
+var helperURL = regexp.MustCompile(`^[A-Za-z0-9+.-]*::`)
+
 // cleanRemote removes what can hold a secret from a remote URL: the user name and password
 // (an HTTPS token often sits there), the query, and the fragment. It returns "" for a value
-// that is too long or holds control characters.
+// that is too long or holds control characters, and for a remote-helper URL
+// (<helper>::<address>): only the helper knows where its address holds a secret.
 func cleanRemote(u string) string {
 	u = strings.TrimSpace(u)
 	if u == "" || len(u) > maxRemote || strings.IndexFunc(u, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 		return ""
 	}
+	if helperURL.MatchString(u) {
+		return ""
+	}
 	if strings.Contains(u, "://") {
 		p, err := url.Parse(u)
-		if err != nil {
+		// Without a host, the user part can sit where url.Parse does not find it.
+		if err != nil || p.Opaque != "" || (p.Host == "" && p.Scheme != "file") {
 			return ""
 		}
 		p.User, p.RawQuery, p.ForceQuery, p.Fragment, p.RawFragment = nil, "", false, "", ""
@@ -357,18 +372,62 @@ func sendPayloadMsg(payload []byte, remote string) error {
 // errNoSignAny means the relay did not take sign-any (an older relay, or nothing it could ask).
 var errNoSignAny = errors.New("the relay cannot sign-any")
 
-// signArgs reads the namespace (-n) and the file to sign (the last argument) from
-// "ssh-keygen -Y sign" arguments.
+// signArgs reads the namespace (-n) and the file to sign from "ssh-keygen -Y sign" arguments.
+// It takes exactly one file, which is not the key file, so that nothing but the message goes to
+// the relay. ssh-keygen itself can also sign stdin or several files.
 func signArgs(args []string) (ns, file string, err error) {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-n" {
-			ns = args[i+1]
+	key := ""
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if len(a) < 2 || a[0] != '-' {
+			break // ssh-keygen takes no options after the first file
+		}
+		switch a {
+		case "-U", "-q", "-v":
+			continue
+		case "-Y", "-n", "-f", "-O":
+		default:
+			return "", "", fmt.Errorf("unknown option %q for -Y sign", a)
+		}
+		i++
+		if i == len(args) {
+			return "", "", fmt.Errorf("option %s has no value", a)
+		}
+		switch a {
+		case "-n":
+			ns = args[i]
+		case "-f":
+			key = args[i]
 		}
 	}
-	if ns == "" {
+	files := args[min(i, len(args)):]
+	switch {
+	case ns == "":
 		return "", "", errors.New("no -n namespace")
+	case len(files) != 1 || files[0] == "-":
+		return "", "", errors.New("-Y sign needs exactly one file to sign (stdin does not work)")
+	case sameFile(files[0], key):
+		return "", "", errors.New("the file to sign is the key file")
 	}
-	return ns, args[len(args)-1], nil
+	return ns, files[0], nil
+}
+
+// sameFile reports whether both paths name the same file.
+func sameFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }
 
 // signedData is the sshsig blob a key signs: MAGIC, namespace, reserved, hash algorithm, hash
@@ -403,18 +462,10 @@ func armor(pub, ns, sig []byte) []byte {
 }
 
 // signAny asks the relay to sign with the first of the preferred keys that the owner
-// approves, checks the signature, and writes it where ssh-keygen would: FILE.sig, or stdout
-// for "-".
-func signAny(args []string, pref string) error {
-	ns, file, err := signArgs(args)
+// approves, checks the signature, and writes it where ssh-keygen would: FILE.sig.
+func signAny(ns, file, pref string) error {
+	msg, err := os.ReadFile(file)
 	if err != nil {
-		return errNoSignAny
-	}
-	var msg []byte
-	if file == "-" {
-		return errNoSignAny // git always passes a file; leave stdin to ssh-keygen
-	}
-	if msg, err = os.ReadFile(file); err != nil {
 		return err
 	}
 	data := signedData(ns, msg)
@@ -423,7 +474,7 @@ func signAny(args []string, pref string) error {
 	req = sshwire.AppendString(req, []byte(pref))
 	req = sshwire.AppendString(req, data)
 	req = sshwire.AppendUint32(req, 0)
-	// The owner has 60 seconds to answer.
+	// The relay answers after timeout_seconds at the latest, which is at most 70.
 	reply, err := roundTripWait(req, 90*time.Second)
 	if err != nil {
 		return err

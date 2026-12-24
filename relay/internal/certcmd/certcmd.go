@@ -41,8 +41,8 @@ const ExtPick = "pick@se-sign.evanmroche.com"
 // pickWait is how long the client waits for a pick. A pick needs no device.
 const pickWait = 15 * time.Second
 
-// Wait is how long the client waits for the relay's answer: the relay's
-// default timeout_seconds (60) plus 15 seconds. The client reads no config.
+// Wait is how long the client waits for the relay's answer. The client reads no
+// config, so this must stay above the largest timeout_seconds the relay accepts (70).
 const Wait = 75 * time.Second
 
 const (
