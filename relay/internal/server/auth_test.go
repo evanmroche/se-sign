@@ -2,139 +2,159 @@ package server
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// headersV2 signs a call with the v2 text for the relay rk.
-func (h *harness) headersV2(d *signer, rk, method, path string, body []byte, at time.Time) http.Header {
-	h.t.Helper()
-	n := make([]byte, 16)
-	rand.Read(n)
-	nonce := base64.RawURLEncoding.EncodeToString(n)
-	ts := strconv.FormatInt(at.Unix(), 10)
-	bs := sha256.Sum256(body)
-	sum := sha256.Sum256([]byte("agent-sign-phone-v2\n" + rk + "\n" + method + "\n" + path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(bs[:])))
-	der, err := ecdsa.SignASN1(rand.Reader, d.transport, sum[:])
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	hd := http.Header{}
-	hd.Set("Agent-Sign-Time", ts)
-	hd.Set("Agent-Sign-Nonce", nonce)
-	hd.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
-	return hd
-}
-
-func (h *harness) doV2(d *signer, method, path string, body []byte) (int, []byte) {
-	h.t.Helper()
-	return h.raw(method, path, body, h.headersV2(d, h.s.RK(), method, path, body, time.Now()))
-}
-
-// savedAuth returns the auth mark of each device in pairing.json.
-func savedAuth(t *testing.T, h *harness) map[string]int {
+// saved returns the stored devices by name.
+func saved(t *testing.T, h *harness) map[string]*Device {
 	t.Helper()
 	ds, err := loadDevices(h.s.pairingPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]int{}
+	out := map[string]*Device{}
 	for _, d := range ds {
-		out[d.Device] = d.Auth
+		out[d.Device] = d
 	}
 	return out
 }
 
-func TestAuthV2(t *testing.T) {
-	h, phone, desk := pairTwo(t)
-	path := "/v1/requests"
-	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`); st != 200 {
-		t.Fatal("report")
-	}
-	// v1 works until the device uses v2, and leaves no mark.
-	if st, _ := h.doAs(desk, "GET", path, nil); st != 200 {
-		t.Fatalf("v1: %d", st)
-	}
-	if b, _ := os.ReadFile(h.s.pairingPath()); bytes.Contains(b, []byte(`"auth"`)) {
-		t.Fatal("a v1 call wrote a mark")
-	}
-	// A v2 text for another relay is refused, and leaves no mark.
-	if st, _ := h.raw("GET", path, nil, h.headersV2(desk, "0123456789abcdef", "GET", path, nil, time.Now())); st != 401 {
-		t.Fatalf("v2 for another relay: %d", st)
-	}
-	// Neither does a v2 call with a wrong time.
-	if st, _ := h.raw("GET", path, nil, h.headersV2(desk, h.s.RK(), "GET", path, nil, time.Now().Add(-5*time.Minute))); st != 401 {
-		t.Fatalf("old v2 call: %d", st)
-	}
-	if savedAuth(t, h)["desk"] != 0 {
-		t.Fatal("a refused v2 call left a mark")
-	}
-	if st, _ := h.doV2(desk, "GET", path, nil); st != 200 {
-		t.Fatalf("v2: %d", st)
-	}
-	if got := savedAuth(t, h); got["desk"] != 2 || got["iphone"] != 0 {
-		t.Fatalf("marks: %v", got)
-	}
-	// The mark changes the entry. The presence report stays.
-	if !h.active("yk-git") {
-		t.Fatal("the presence report is gone")
-	}
-	if st, _ := h.doAs(desk, "GET", path, nil); st != 401 {
-		t.Fatalf("v1 after v2: %d", st)
-	}
-	if st, _ := h.doAs(phone, "GET", path, nil); st != 200 {
-		t.Fatalf("the other device's v1: %d", st)
-	}
-	// The file is written only on a change.
-	before, _ := os.Stat(h.s.pairingPath())
-	h.doV2(desk, "GET", path, nil)
-	after, _ := os.Stat(h.s.pairingPath())
-	if !os.SameFile(before, after) {
-		t.Fatal("a second v2 call wrote pairing.json")
-	}
-	// The mark survives a keys change and a restart.
-	if st, b := h.doV2(desk, "POST", "/v1/keys", desk.keysBody()); st != 200 {
-		t.Fatalf("keys: %d %s", st, b)
-	}
-	h2 := newHarnessDir(t, nil, h.s.stateDir)
-	if st, _ := h2.doAs(desk, "GET", path, nil); st != 401 {
-		t.Fatalf("v1 after a restart: %d", st)
-	}
-	if st, _ := h2.doV2(desk, "GET", path, nil); st != 200 {
-		t.Fatalf("v2 after a restart: %d", st)
-	}
-	// A new pairing starts with no mark.
-	h2.mustPair(desk)
-	if st, _ := h2.doAs(desk, "GET", path, nil); st != 200 {
-		t.Fatalf("v1 after a new pairing: %d", st)
+// TestAuthText pins the signed text, as docs/design.md writes it.
+func TestAuthText(t *testing.T) {
+	s := &Server{rk: "0123456789abcdef"}
+	want := "agent-sign-phone-v1\n0123456789abcdef\nGET\n/v1/requests\n1797465600\nbm9uY2U\n1.4.0+dev\n" +
+		"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	if got := string(s.phoneMessage("GET", "/v1/requests", "1797465600", "bm9uY2U", "1.4.0+dev", nil)); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
-// A v2 call that one relay gets does not work at another relay with the same device.
-func TestAuthV2OtherRelay(t *testing.T) {
+// A call that one relay gets does not work at another relay with the same device.
+func TestAuthOtherRelay(t *testing.T) {
 	a, b := newHarness(t, nil), newHarness(t, nil)
 	phone := newSigner(t, "iphone", "git")
 	a.mustPair(phone)
 	b.mustPair(phone)
-	hd := a.headersV2(phone, a.s.RK(), "GET", "/v1/requests", nil, time.Now())
+	hd := a.headers("GET", "/v1/requests", nil, authOpts{key: phone.transport})
 	if st, _ := b.raw("GET", "/v1/requests", nil, hd); st != 401 {
 		t.Fatalf("another relay: %d", st)
 	}
 	if st, _ := a.raw("GET", "/v1/requests", nil, hd); st != 200 {
 		t.Fatalf("its own relay: %d", st)
+	}
+}
+
+// Each header is needed, and the signature covers the version.
+func TestAuthHeaders(t *testing.T) {
+	h, phone, _ := pairTwo(t)
+	path := "/v1/requests"
+	for _, name := range []string{"Agent-Sign-Time", "Agent-Sign-Nonce", "Agent-Sign-Version", "Agent-Sign-Auth"} {
+		hd := h.headers("GET", path, nil, authOpts{key: phone.transport})
+		hd.Del(name)
+		if st, _ := h.raw("GET", path, nil, hd); st != 401 {
+			t.Errorf("without %s: %d", name, st)
+		}
+	}
+	hd := h.headers("GET", path, nil, authOpts{key: phone.transport})
+	hd.Set("Agent-Sign-Version", "9.0.0+dev")
+	if st, _ := h.raw("GET", path, nil, hd); st != 401 {
+		t.Errorf("a changed version: %d", st)
+	}
+	commit := strings.Repeat("0a", 20)
+	for version, want := range map[string]int{
+		"1.4.0+" + commit: 200, "1.4.0-rc.1+x+dev": 200, strings.Repeat("1", 39) + "+" + commit: 200,
+		strings.Repeat("1", 40) + "+" + commit: 401, // 81 characters
+		"1.4.0":                                401, "+dev": 401, "1.4.0+": 401, "1.4.0+abc": 401, "1.4.0+" + strings.ToUpper(commit): 401,
+		"1 4+dev": 401, "1_4+dev": 401, "\u00e9+dev": 401,
+	} {
+		if st, _ := h.raw("GET", path, nil, h.headers("GET", path, nil, authOpts{key: phone.transport, version: version})); st != want {
+			t.Errorf("version %q: %d, want %d", version, st, want)
+		}
+	}
+}
+
+// The relay keeps the version of each device. It writes the file only for a new version.
+func TestDeviceVersion(t *testing.T) {
+	h, phone, desk := pairTwo(t)
+	base := time.Now()
+	now := base
+	h.s.Now = func() time.Time { return now }
+	call := func(version string, at time.Time, want int) {
+		t.Helper()
+		hd := h.headers("GET", "/v1/requests", nil, authOpts{key: desk.transport, version: version, time: at.Unix()})
+		if st, b := h.raw("GET", "/v1/requests", nil, hd); st != want {
+			t.Fatalf("%s: %d %s", version, st, b)
+		}
+	}
+	check := func(h *harness, version string, seen, inFile time.Time) {
+		t.Helper()
+		if i := h.s.Devices()[1]; i.Version != version || i.Seen != seen.Unix() {
+			t.Fatalf("got %q at %d, want %q at %d", i.Version, i.Seen, version, seen.Unix())
+		}
+		if d := saved(t, h)["desk"]; d.Version != version || d.Seen != inFile.Unix() {
+			t.Fatalf("file: %q at %d, want %q at %d", d.Version, d.Seen, version, inFile.Unix())
+		}
+	}
+	if i := h.s.Devices()[1]; i.Version != "" || i.Seen != 0 {
+		t.Fatalf("before the first call: %+v", i)
+	}
+	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`); st != 200 {
+		t.Fatal("report")
+	}
+	call("1.1.0+dev", now, 200)
+	check(h, "1.1.0+dev", base, base)
+	// The new version changes the entry. The presence report stays.
+	if !h.active("yk-git") {
+		t.Fatal("the presence report is gone")
+	}
+	before, _ := os.Stat(h.s.pairingPath())
+	now = base.Add(time.Minute)
+	call("1.1.0+dev", now, 200)
+	check(h, "1.1.0+dev", now, base)
+	if after, _ := os.Stat(h.s.pairingPath()); !os.SameFile(before, after) {
+		t.Fatal("a second call with the same version wrote pairing.json")
+	}
+	// A refused call counts for nothing.
+	call("6.6.6+dev", now.Add(-5*time.Minute), 401)
+	check(h, "1.1.0+dev", now, base)
+	now = base.Add(2 * time.Minute)
+	call("1.2.0+dev", now, 200)
+	check(h, "1.2.0+dev", now, now)
+	if saved(t, h)["iphone"].Version != "" {
+		t.Fatal("the other device has a version")
+	}
+	// A keys change and a restart keep both. A new pairing starts again.
+	if st, _ := h.raw("POST", "/v1/keys", desk.keysBody(), h.headers("POST", "/v1/keys", desk.keysBody(),
+		authOpts{key: desk.transport, version: "1.2.0+dev", time: now.Unix()})); st != 200 {
+		t.Fatal("keys")
+	}
+	check(newHarnessDir(t, nil, h.s.stateDir), "1.2.0+dev", now, now)
+	h.mustPair(desk)
+	if i := h.s.Devices()[1]; i.Device != "desk" || i.Version != "" || i.Seen != 0 {
+		t.Fatalf("after a new pairing: %+v", i)
+	}
+	h.s.Now = time.Now
+	h.pendingAs(phone)
+}
+
+// A version that the disk refuses does not refuse the call. The sweeper saves it later.
+func TestVersionWhenTheSaveFails(t *testing.T) {
+	h, _, desk := pairTwo(t)
+	fix := breakSaves(t, h)
+	h.pendingAs(desk)
+	fix()
+	h.s.retrySave()
+	if v := saved(t, h)["desk"].Version; v != "1.0.0+dev" {
+		t.Fatalf("saved version %q", v)
 	}
 }
 
@@ -324,7 +344,7 @@ func TestUnpairDuringCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.s.mu.Lock()
-	d, why := h.s.admitLocked(dev, phoneCall{time: time.Now().Unix()}, false, time.Now())
+	d, why := h.s.admitLocked(dev, phoneCall{time: time.Now().Unix()}, time.Now())
 	h.s.mu.Unlock()
 	if d != nil || why != refusedSig {
 		t.Fatalf("a removed device was accepted: %v %q", d, why)
@@ -359,7 +379,7 @@ func TestConcurrentCallsOfOneDevice(t *testing.T) {
 		t.Fatalf("the keys call wrote the old token back: %v", err)
 	}
 	h.s.mu.Lock()
-	cur, why := h.s.admitLocked(dev, phoneCall{nonce: [16]byte{2}, time: time.Now().Unix()}, false, time.Now())
+	cur, why := h.s.admitLocked(dev, phoneCall{nonce: [16]byte{2}, time: time.Now().Unix()}, time.Now())
 	ok := cur == h.s.devices[0]
 	h.s.mu.Unlock()
 	if why != "" || !ok {

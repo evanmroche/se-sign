@@ -32,6 +32,17 @@ func TestDefaultPaths(t *testing.T) {
 	}
 }
 
+func TestFullVersion(t *testing.T) {
+	defer func(v, c string) { version, commit = v, c }(version, commit)
+	if got := fullVersion(); got != "dev+dev" {
+		t.Errorf("no flags: %q", got)
+	}
+	version, commit = "1.4.0", "0123456789abcdef0123456789abcdef01234567"
+	if got := fullVersion(); got != "1.4.0+0123456789abcdef0123456789abcdef01234567" {
+		t.Errorf("a release: %q", got)
+	}
+}
+
 func TestControlLine(t *testing.T) {
 	for _, c := range []struct {
 		cmd  string
@@ -72,11 +83,11 @@ func TestPrintDevices(t *testing.T) {
 	}
 	b.Reset()
 	printDevices(&b, []server.DeviceInfo{
-		{Device: "16 Pro", TransportFP: "SHA256:abc", Keys: []string{"git", "login"}, Push: true, Paired: 1797465600},
+		{Device: "16 Pro", TransportFP: "SHA256:abc", Keys: []string{"git", "login"}, Push: true, Paired: 1797465600, Version: "1.4.0+dev", Seen: 1797465660},
 		{Device: "desk", TransportFP: "SHA256:def", Keys: []string{"yk-git"}},
 	})
 	out := b.String()
-	for _, want := range []string{"DEVICE", `"16 Pro"`, "git,login", "yes", "SHA256:abc", `"desk"`, "no"} {
+	for _, want := range []string{"DEVICE", `"16 Pro"`, "git,login", "yes", "1.4.0+dev", "2026-12-17 00:01Z", "SHA256:abc", `"desk"`, "no"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}

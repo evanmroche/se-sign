@@ -11,5 +11,8 @@ func defaultPaths() (config, state, run string) {
 // defaultLog is empty: the journal keeps the log, and limits its size.
 func defaultLog() string { return "" }
 
+// defaultUpdateState is the file that agent-sign-update writes as root.
+const defaultUpdateState = "/run/agent-sign-update/status.json"
+
 // defaultAgentMode lets the agent-sign group reach the agent socket.
 const defaultAgentMode = 0o660

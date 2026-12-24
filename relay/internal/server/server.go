@@ -74,6 +74,13 @@ type Server struct {
 	Push Pusher
 	// PushProblem says why push is off although the config asks for it. Set it before serving.
 	PushProblem string
+	// Version and Commit name this build. Set them before serving.
+	Version, Commit string
+	// UpdateState is the file in which the updater, as root, reports what it does. Empty: this
+	// relay has no updater of its own, because the desk on the same Mac installs it.
+	UpdateState string
+	// UpdateRequest is the file that the relay writes to start the updater.
+	UpdateRequest string
 	// Notify sends one ntfy message. Nil means ntfy is off.
 	Notify func(msg string)
 	// Now is the clock. Tests replace it.
@@ -95,6 +102,9 @@ type Server struct {
 	pushes     map[string]*pushState // last push result per device name
 	unsaved    bool                  // pairing.json does not hold the current devices
 	blocked    map[string]bool       // removed devices whose unpair reported a failed save, until the owner repeats it
+
+	started    time.Time
+	lastUpdate time.Time // when the relay last started the updater
 
 	refusals refusalLimiter
 }
@@ -140,6 +150,9 @@ func New(cfg Config, stateDir string, logger *log.Logger) (*Server, error) {
 		sweepEvery:    time.Minute,
 		Log:           logger,
 		Now:           time.Now,
+		Version:       "dev",
+		Commit:        "dev",
+		started:       time.Now(),
 		devices:       ds,
 		reqs:          map[string]*request{},
 		payloads:      map[uint32]map[[sha512.Size]byte]payloadEntry{},
@@ -156,7 +169,7 @@ func New(cfg Config, stateDir string, logger *log.Logger) (*Server, error) {
 	noName := false
 	for _, d := range ds {
 		if d.Relay == "" {
-			d.Relay = cfg.Name // an older relay did not store it
+			d.Relay = cfg.Name
 			noName = true
 		}
 		if d.PushOff != nil && d.APNsToken == "" {

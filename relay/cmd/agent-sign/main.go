@@ -15,6 +15,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,8 +41,12 @@ import (
 	"github.com/evanmroche/agent-sign/relay/internal/server"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
-var version = "dev"
+// The release and the full commit, set at build time with
+// -ldflags "-X main.version=<release> -X main.commit=<40 hex>".
+var version, commit = "dev", "dev"
+
+// fullVersion is the version as the devices write theirs.
+func fullVersion() string { return version + "+" + commit }
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: agent-sign serve|pair|unpair|devices|status|health|cert|version [flags]")
@@ -61,13 +66,14 @@ func main() {
 		state := fl.String("state", defState, "state directory")
 		run := fl.String("run", defRun, "runtime directory for the sockets")
 		mode := fl.String("agent-mode", fmt.Sprintf("%#o", defaultAgentMode), "mode of the agent socket (0600 or 0660)")
+		update := fl.String("update-state", defaultUpdateState, "file with the state of the updater (empty: the desk installs this relay)")
 		fl.Parse(args)
 		agentMode, err := parseAgentMode(*mode)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-sign:", err)
 			os.Exit(2)
 		}
-		if err := serve(*cfg, *state, *run, agentMode); err != nil {
+		if err := serve(*cfg, *state, *run, *update, agentMode); err != nil {
 			fmt.Fprintln(os.Stderr, "agent-sign:", err)
 			os.Exit(1)
 		}
@@ -90,7 +96,7 @@ func main() {
 	case "cert":
 		os.Exit(certcmd.Run(args, os.Stderr))
 	case "version":
-		fmt.Println("agent-sign", version)
+		fmt.Println("agent-sign", fullVersion())
 	default:
 		usage()
 	}
@@ -108,7 +114,7 @@ func parseAgentMode(s string) (os.FileMode, error) {
 	return 0, fmt.Errorf("-agent-mode must be 0600 or 0660, not %q", s)
 }
 
-func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
+func serve(cfgPath, stateDir, runDir, updateState string, agentMode os.FileMode) error {
 	logger := log.New(os.Stderr, "", 0)
 	// Every file and socket the daemon makes starts private. The agent socket
 	// is opened to its group below.
@@ -152,6 +158,8 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	s.Version, s.Commit = version, commit
+	s.UpdateState, s.UpdateRequest = updateState, filepath.Join(runDir, "update-request")
 	if cfg.APNs != nil {
 		key, err := apns.LoadKey(cfg.APNs.KeyFile)
 		if err != nil {
@@ -188,7 +196,7 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 	go func() { errc <- s.ServeAgent(agentL) }()
 	go func() { errc <- s.ServeControl(ctlL) }()
 	go func() { errc <- hs.Serve(s.LimitListener(httpL)) }()
-	logger.Printf("agent-sign %s: relay %s rk=%s, agent %s, http %s", version, cfg.Name, s.RK(), agentL.Addr(), httpL.Addr())
+	logger.Printf("agent-sign %s: relay %s rk=%s, agent %s, http %s", fullVersion(), cfg.Name, s.RK(), agentL.Addr(), httpL.Addr())
 
 	select {
 	case <-ctx.Done():
@@ -277,8 +285,11 @@ func control(sock, line string) error {
 		if r.Pending == nil {
 			return errors.New("the daemon sent no status")
 		}
-		// agent-sign-update compares the whole output. Print nothing more here.
-		fmt.Printf("pending %d\n", *r.Pending)
+		// agent-sign-update and install.sh read the first line. Do not change it.
+		fmt.Printf("pending %d\nversion %s\n", *r.Pending, r.Version)
+		if r.Update != nil {
+			fmt.Println(updateLine(*r.Update))
+		}
 		return nil
 	case line == "health":
 		if r.Problems == nil {
@@ -306,6 +317,21 @@ func control(sock, line string) error {
 	return nil
 }
 
+// updateLine says what the updater does.
+func updateLine(u server.UpdateInfo) string {
+	line := "updates " + u.Mode
+	if u.Mode == "on" {
+		line += ", " + u.State
+	}
+	if u.Target != "" {
+		line += " " + u.Target
+	}
+	if u.Error != "" {
+		line += ": " + u.Error
+	}
+	return line
+}
+
 // printDevices writes the paired devices as a table.
 func printDevices(w io.Writer, ds []server.DeviceInfo) {
 	if len(ds) == 0 {
@@ -313,20 +339,25 @@ func printDevices(w io.Writer, ds []server.DeviceInfo) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "DEVICE\tKEYS\tPUSH\tPAIRED\tTRANSPORT KEY")
+	fmt.Fprintln(tw, "DEVICE\tKEYS\tPUSH\tPAIRED\tVERSION\tLAST CALL\tTRANSPORT KEY")
 	for _, d := range ds {
 		push := "no"
 		if d.Push {
 			push = "yes"
 		}
-		paired := time.Unix(d.Paired, 0).UTC().Format("2006-01-02 15:04Z")
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", strconv.Quote(d.Device), strings.Join(d.Keys, ","), push, paired, d.TransportFP)
+		seen := "-"
+		if d.Seen != 0 {
+			seen = minute(d.Seen)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", strconv.Quote(d.Device), strings.Join(d.Keys, ","), push, minute(d.Paired), cmp.Or(d.Version, "-"), seen, d.TransportFP)
 	}
 	tw.Flush()
 	for _, d := range ds {
 		if d.PushOK != nil && !*d.PushOK {
-			at := time.Unix(d.PushAt, 0).UTC().Format("2006-01-02 15:04Z")
-			fmt.Fprintf(w, "The last push to %s failed at %s: %s\n", strconv.Quote(d.Device), at, d.PushError)
+			fmt.Fprintf(w, "The last push to %s failed at %s: %s\n", strconv.Quote(d.Device), minute(d.PushAt), d.PushError)
 		}
 	}
 }
+
+// minute writes a Unix time, in UTC.
+func minute(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04Z") }

@@ -39,7 +39,8 @@ func (r *relayProc) command(args ...string) *exec.Cmd {
 }
 
 func (r *relayProc) serveArgs(state, run string) []string {
-	return []string{"serve", "-config", r.cfg, "-state", state, "-run", run, "-agent-mode", "0660"}
+	return []string{"serve", "-config", r.cfg, "-state", state, "-run", run, "-agent-mode", "0660",
+		"-update-state", filepath.Join(filepath.Dir(r.cfg), "status.json")}
 }
 
 // start runs the daemon and waits until it answers.
@@ -54,7 +55,7 @@ func (r *relayProc) start() (*exec.Cmd, *bytes.Buffer) {
 	r.t.Cleanup(func() { c.Process.Kill(); c.Wait() })
 	for i := 0; i < 500; i++ {
 		if out, err := r.command("status", "-run", r.run).Output(); err == nil {
-			if string(out) != "pending 0\n" {
+			if string(out) != "pending 0\nversion dev+dev\nupdates off\n" {
 				r.t.Fatalf("status: %q", out)
 			}
 			return c, &log
@@ -132,6 +133,13 @@ func TestServeProcess(t *testing.T) {
 	if out, err := r.command("health", "-run", r.run).Output(); err != nil || string(out) != "ok\n" {
 		t.Fatalf("health: %v %q", err, out)
 	}
+
+	// The updater's state shows after the line that install.sh reads.
+	os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"mode":"on","state":"failed","target":"abc","error":"no Go"}`), 0o644)
+	if out, err := r.command("status", "-run", r.run).Output(); err != nil || string(out) != "pending 0\nversion dev+dev\nupdates on, failed abc: no Go\n" {
+		t.Fatalf("status with an updater: %v %q", err, out)
+	}
+	os.Remove(filepath.Join(dir, "status.json"))
 
 	// A second daemon must refuse, and leave the first one's sockets alone: with the same
 	// folders, with one of them, and with only the port in common.

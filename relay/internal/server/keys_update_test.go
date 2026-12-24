@@ -162,6 +162,7 @@ func TestUpdateKeysRefusals(t *testing.T) {
 	b := newSigner(t, "desk", "yk-git")
 	h.mustPair(a)
 	h.mustPair(b)
+	h.pendingAs(a) // the first call stores the version
 	path := filepath.Join(h.s.stateDir, "pairing.json")
 	before, _ := os.ReadFile(path)
 	unchanged := func(what string) {
