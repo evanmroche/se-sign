@@ -64,6 +64,7 @@ type Server struct {
 	// escalateAfter is how long a sign-any request waits on the device the owner is at
 	// before the other devices get their push.
 	escalateAfter time.Duration
+	sweepEvery    time.Duration
 
 	// Log gets one line per request. Never data or payload.
 	Log *log.Logger
@@ -91,7 +92,7 @@ type Server struct {
 	presence   map[*Device]presence  // last presence report per paired device
 	pushes     map[string]*pushState // last push result per device name
 	unsaved    bool                  // pairing.json does not hold the current devices
-	blocked    map[string]bool       // names of removed devices that pairing.json still holds
+	blocked    map[string]bool       // removed devices whose unpair reported a failed save, until the owner repeats it
 
 	refusals refusalLimiter
 }
@@ -134,6 +135,7 @@ func New(cfg Config, stateDir string, logger *log.Logger) (*Server, error) {
 		agentMaxUID:   maxAgentConnsUID,
 		agentIdle:     agentIdle,
 		escalateAfter: 15 * time.Second,
+		sweepEvery:    time.Minute,
 		Log:           logger,
 		Now:           time.Now,
 		devices:       ds,
@@ -149,15 +151,24 @@ func New(cfg Config, stateDir string, logger *log.Logger) (*Server, error) {
 	if newKey {
 		logger.Printf("made a new relay key, rk=%s", s.rk)
 	}
+	noName := false
 	for _, d := range ds {
 		if d.Relay == "" {
 			d.Relay = cfg.Name // an older relay did not store it
+			noName = true
+		}
+		if d.PushOff != nil && d.APNsToken == "" {
+			s.pushes[d.Device] = &pushState{at: time.Unix(d.PushOff.At, 0), reason: d.PushOff.Reason}
 		}
 		for _, c := range d.Calls {
 			if n, err := base64.RawURLEncoding.DecodeString(c.Nonce); err == nil && len(n) == 16 {
 				s.nonces[[16]byte(n)] = time.Unix(c.Time, 0).Add(nonceKeep)
 			}
 		}
+	}
+	if noName {
+		// Save the name now. After a rename the next start could not know the old one.
+		s.applyLocked(ds)
 	}
 	for _, p := range append(cfg.Warnings(), s.renamedLocked()...) {
 		logger.Printf("warning: %s", p)
@@ -226,7 +237,6 @@ func (s *Server) saveLocked(next []*Device) error {
 	}
 	if err == nil {
 		s.unsaved = false
-		clear(s.blocked)
 	}
 	return err
 }
@@ -302,9 +312,9 @@ func (s *Server) sweepLocked(now time.Time) {
 	s.prunePresenceLocked()
 }
 
-// RunSweeper calls Sweep every minute until ctx ends. It also repeats a failed save.
+// RunSweeper calls Sweep every sweepEvery (a minute) until ctx ends. It also repeats a failed save.
 func (s *Server) RunSweeper(ctx context.Context) {
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(s.sweepEvery)
 	defer t.Stop()
 	for {
 		select {

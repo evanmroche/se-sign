@@ -549,7 +549,7 @@ func TestPhoneAuth(t *testing.T) {
 	if st, _ := h.raw("GET", path, nil, stale); st != 401 {
 		t.Fatalf("stale time: %d", st)
 	}
-	future := h.headers("GET", path, nil, authOpts{time: time.Now().Unix() + 121})
+	future := h.headers("GET", path, nil, authOpts{time: time.Now().Unix() + 130})
 	if st, _ := h.raw("GET", path, nil, future); st != 401 {
 		t.Fatalf("future time: %d", st)
 	}

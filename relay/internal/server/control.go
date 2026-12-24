@@ -183,12 +183,19 @@ func (s *Server) UnpairDevice(name string) error {
 			gone = append(gone, d)
 		}
 	}
-	// A device whose removal was not saved is only in the file. Save again.
+	// An earlier unpair removed the device but could not save that. Save again, unless the
+	// sweeper did so in the meantime.
 	if len(gone) == 0 && !s.blocked[name] {
 		return errors.New("no paired device has that name")
 	}
 	s.code = nil
-	err := s.removeLocked(gone)
+	var err error
+	if len(gone) > 0 || s.unsaved {
+		err = s.removeLocked(gone)
+	}
+	if err == nil {
+		delete(s.blocked, name)
+	}
 	s.Log.Printf("unpaired device=%q", name)
 	return err
 }
@@ -267,7 +274,7 @@ func (s *Server) Problems() []string {
 		}
 		at := p.at.UTC().Format("2006-01-02 15:04Z")
 		if d.APNsToken == "" {
-			out = append(out, fmt.Sprintf("push to device %q is off since %s: %s. Open the app on the device", d.Device, at, p.reason))
+			out = append(out, fmt.Sprintf("push to device %q is off since %s: %s. Open the app on the device. If this line stays, check the apns block in the config, then pair the device again", d.Device, at, p.reason))
 		} else {
 			out = append(out, fmt.Sprintf("the last push to device %q failed at %s: %s", d.Device, at, p.reason))
 		}
@@ -276,7 +283,8 @@ func (s *Server) Problems() []string {
 	return append(out, s.cfg.Warnings()...)
 }
 
-// pushState is the last push result of one device. It lives in memory only.
+// pushState is the last push result of one device. It lives in memory only, but
+// Device.PushOff keeps a failure that ended push.
 type pushState struct {
 	at     time.Time
 	reason string // "" after a success
@@ -320,6 +328,7 @@ func (s *Server) notePush(device string, err error) {
 	if errors.Is(err, apns.ErrUnregistered) && d.APNsToken != "" {
 		nd := *d
 		nd.APNsToken = ""
+		nd.PushOff = &pushOff{At: p.at.Unix(), Reason: p.reason}
 		next := s.swappedLocked(d, &nd)
 		s.applyLocked(next)
 		s.publishLocked(next, d, &nd)

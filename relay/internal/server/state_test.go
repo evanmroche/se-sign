@@ -255,8 +255,15 @@ func TestPushHealth(t *testing.T) {
 
 func TestPushUnregisteredDropsTheToken(t *testing.T) {
 	h, phone, _ := pickSetup(t)
+	notes := make(chan string, 4)
+	h.s.Notify = func(m string) { notes <- m }
 	dead := fmt.Errorf("apns: status 410: %w", apns.ErrUnregistered)
 	h.s.notePush("iphone", dead)
+	select {
+	case <-notes:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no alert for a dropped token")
+	}
 	i := h.s.Devices()[0]
 	if i.Push || i.PushOK == nil || *i.PushOK || i.PushError == "" {
 		t.Fatalf("device: %+v", i)

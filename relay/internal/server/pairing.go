@@ -41,6 +41,8 @@ type Device struct {
 	// Calls holds the nonces of the last calls that changed this entry, so that
 	// a restart does not let one of them work again.
 	Calls []appliedCall `json:"calls,omitempty"`
+	// PushOff says why the relay dropped the push token. A new token clears it.
+	PushOff *pushOff `json:"push_off,omitempty"`
 
 	transport *ecdsa.PublicKey
 	tkRaw     []byte      // the 65-byte X9.63 point
@@ -51,6 +53,12 @@ type Device struct {
 type appliedCall struct {
 	Nonce string `json:"nonce"` // b64url
 	Time  int64  `json:"time"`  // the SE-Sign-Time of the call
+}
+
+// pushOff is the push failure that made the relay drop a token.
+type pushOff struct {
+	At     int64  `json:"at"`
+	Reason string `json:"reason"`
 }
 
 // maxCalls caps Calls. The oldest goes first.

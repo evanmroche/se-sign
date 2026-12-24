@@ -394,9 +394,9 @@ func TestMigrateOldPairing(t *testing.T) {
 	if res := waitResult(t, ch); res.err != nil || loginPub.Verify(data, res.sig) != nil {
 		t.Fatalf("sign after migration: %v", res.err)
 	}
-	// Loading alone does not rewrite the file. The next save writes the new format.
-	if b, _ := os.ReadFile(path); !bytes.Equal(b, old) {
-		t.Fatal("load rewrote pairing.json")
+	// The first start writes the new format, because it adds the relay's name.
+	if ds, err := loadDevices(path); err != nil || len(ds) != 1 || ds[0].Relay != "test-relay" || ds[0].APNsToken != "abcd" || len(ds[0].Keys) != 2 || ds[0].Paired != 1797465600 {
+		t.Fatalf("saved at the first start: %+v %v", ds, err)
 	}
 	if st, _ := h.do("POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"development"}`)); st != 200 {
 		t.Fatal("token update refused")

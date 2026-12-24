@@ -459,6 +459,10 @@ func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
 	}
 	nd := *cur
 	nd.APNsToken, nd.APNsEnv = token, env
+	changed := token != cur.APNsToken || env != cur.APNsEnv
+	if changed {
+		nd.PushOff = nil
+	}
 	nd.addCall(from.nonce, from.time, s.Now())
 	next := s.swappedLocked(cur, &nd)
 	if err := s.saveLocked(next); err != nil {
@@ -466,7 +470,7 @@ func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
 		return http.StatusInternalServerError, errorBody{Error: "cannot save the token"}
 	}
 	s.publishLocked(next, cur, &nd)
-	if token != cur.APNsToken || env != cur.APNsEnv {
+	if changed {
 		// The last result was about the old token.
 		delete(s.pushes, nd.Device)
 	}
