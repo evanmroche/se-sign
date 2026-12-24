@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             return
         }
         Banners.remove(rid: rid, rk: relay.rk) {
-            Banners.sweepExpired { completionHandler(.newData) }
+            // The notification center answers on a thread of its own, and UIKit wants the main thread.
+            Banners.sweepExpired { DispatchQueue.main.async { completionHandler(.newData) } }
         }
     }
 
