@@ -4,6 +4,7 @@ package phone
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"net/http"
 	"os"
@@ -23,6 +24,8 @@ var (
 	vm     = prefix + "-build-vm"
 	server = prefix + "-server"
 	vmIP   = subnet + ".20"
+	// The user on the server: root, or the normal user of contrib/host/60-se-sign.conf.
+	sshUser = cmp.Or(os.Getenv("SESIGN_E2E_USER"), "root")
 )
 
 const agentSock = "/run/se-sign/agent.sock"
@@ -134,8 +137,8 @@ func approveLogin(t *testing.T, p *Phone, r Request) {
 	t.Helper()
 	sig, user, host, err := p.SignLogin(r)
 	check(t, err)
-	if user != "root" {
-		t.Fatalf("login as %q, want root", user)
+	if user != sshUser {
+		t.Fatalf("login as %q, want %s", user, sshUser)
 	}
 	// The host key in the request is the key of the real server.
 	keys := must(t, "", "exec", server, "sh", "-c", "cat /etc/ssh/ssh_host_*_key.pub")
@@ -165,6 +168,7 @@ func TestE2E(t *testing.T) {
 		{"GitSignature", testGitSignature},
 		{"PerLoginKeyCap", testPerLoginKeyCap},
 		{"OtherUsersAreRefused", testOtherUsersAreRefused},
+		{"OwnKeysAreIgnored", testOwnKeysAreIgnored},
 		{"RemoveDevice", testRemoveDevice}, // last: it ends the pairing
 	} {
 		if !t.Run(part.name, func(t *testing.T) { part.run(t, p) }) {
@@ -191,9 +195,13 @@ func pair(t *testing.T, p *Phone) {
 
 	const opts = "no-agent-forwarding,no-port-forwarding,no-X11-forwarding"
 	from := `from="` + vmIP + `",`
-	put(t, server, "/root/.ssh/authorized_keys", from+opts+" "+p.Line("login")+"\n"+
+	file, mode := "/root/.ssh/authorized_keys", "600"
+	if sshUser != "root" {
+		file, mode = "/etc/ssh/se-sign_authorized_keys", "644"
+	}
+	put(t, server, file, from+opts+" "+p.Line("login")+"\n"+
 		`cert-authority,principals="se-sign-`+relay.Name+`",`+from+opts+" "+p.Line("ssh-ca")+"\n")
-	must(t, "", "exec", server, "chmod", "600", "/root/.ssh/authorized_keys")
+	must(t, "", "exec", server, "chmod", mode, file)
 	put(t, server, "/etc/se-sign/ca.fp", ssh.FingerprintSHA256(p.Public("ssh-ca"))+"\n")
 	put(t, vm, "/etc/se-sign/login.pub", p.Line("login")+"\n")
 }
@@ -468,6 +476,24 @@ func testOtherUsersAreRefused(t *testing.T, _ *Phone) {
 		t.Fatalf("a user outside the group lists the keys:\n%s", res.out)
 	}
 	contains(t, strings.ToLower(res.out), "permission denied")
+}
+
+// testOwnKeysAreIgnored checks that a session of the normal user cannot give itself access that
+// lasts: a key in ~/.ssh/authorized_keys opens nothing.
+func testOwnKeysAreIgnored(t *testing.T, _ *Phone) {
+	if sshUser == "root" {
+		return // root can change every file on the server
+	}
+	const key = "/run/user/1000/own"
+	must(t, "", asAgent("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)...)
+	pub := must(t, "", asAgent("cat", key+".pub")...)
+	must(t, pub, "exec", "-i", "-u", sshUser, server, "sh", "-c",
+		"umask 077; mkdir -p ~/.ssh && cat > ~/.ssh/authorized_keys && test -s /home/"+sshUser+"/.ssh/authorized_keys")
+	res := <-start(t, "", asAgent("ssh", "-F", "/etc/ssh/ssh_config", "-o", "ControlPath=none", "-o", "IdentityFile="+key, "server", "true")...)
+	if res.code == 0 {
+		t.Fatal("a key that the user added itself logs in")
+	}
+	contains(t, res.out, "Permission denied")
 }
 
 // testRemoveDevice removes the phone with its own signed call.

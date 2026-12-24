@@ -13,6 +13,8 @@
 #   SESIGN_E2E_PREFIX   start of every name    (default: sesign)
 #   SESIGN_E2E_SUBNET   the first three bytes  (default: 10.77.0)
 #   SESIGN_E2E_PORT     the relay's port on 127.0.0.1 (default: 17443)
+# For test: SESIGN_E2E_USER is the user on the server, root (default) or deploy, the normal user of
+# contrib/host/60-se-sign.conf.
 # The base images are not pinned on purpose: a new sshd log format must fail this test.
 set -euo pipefail
 # The images keep the modes of the files made here. ssh refuses a config that a group can write.
@@ -23,6 +25,8 @@ case "$mode" in up|down|test) ;; *) echo "usage: e2e/run.sh [up|down|test]" >&2;
 PREFIX=${SESIGN_E2E_PREFIX:-sesign}
 SUBNET=${SESIGN_E2E_SUBNET:-10.77.0}
 PORT=${SESIGN_E2E_PORT:-17443}
+SSH_USER=${SESIGN_E2E_USER:-root}
+case "$SSH_USER" in root|deploy) ;; *) echo "SESIGN_E2E_USER must be root or deploy" >&2; exit 2 ;; esac
 if [ "$mode" = test ]; then
   PREFIX=sesign-ci-$$-$RANDOM
   PORT=   # Docker picks a free one
@@ -62,14 +66,15 @@ mkdir "$build/vm" "$build/server"
 install -m 0755 start-vm ../contrib/vm/se-sign-unlock ../contrib/vm/se-sign-lock "$build/vm/"
 install -m 0644 Dockerfile.vm config.json "$build/vm/"
 install -m 0644 ../contrib/vm/unlock.conf.example "$build/vm/unlock.conf"
-sed "s/^\([[:space:]]*\)HostName .*/\1HostName $SERVER_IP/" ../contrib/vm/50-se-sign.conf > "$build/vm/50-se-sign.conf"
+sed -e "s/^\([[:space:]]*\)HostName .*/\1HostName $SERVER_IP/" -e "s/^\([[:space:]]*\)User .*/\1User $SSH_USER/" ../contrib/vm/50-se-sign.conf > "$build/vm/50-se-sign.conf"
 # The server: the cap, set for this relay machine.
 install -m 0755 start-server journalctl-shim ../contrib/host/se-sign-session-cap "$build/server/"
-install -m 0644 Dockerfile.host "$build/server/"
-sed -e "s/^SRC=.*/SRC=$VM_IP/" -e "s/^RELAY_NAME=.*/RELAY_NAME=build-vm/" ../contrib/host/session-cap.conf.example > "$build/server/session-cap.conf"
+install -m 0644 Dockerfile.host ../contrib/host/60-se-sign.conf "$build/server/"
+sed -e "s/^SRC=.*/SRC=$VM_IP/" -e "s/^RELAY_NAME=.*/RELAY_NAME=build-vm/" -e "s/^USER=.*/USER=$SSH_USER/" ../contrib/host/session-cap.conf.example > "$build/server/session-cap.conf"
 docker build -q -t "$PREFIX-e2e-server" -f "$build/server/Dockerfile.host" "$build/server" >/dev/null
 docker build -q -t "$PREFIX-e2e-vm" -f "$build/vm/Dockerfile.vm" "$build/vm" >/dev/null
-docker run -d --name "$PREFIX-server" --hostname server --network "$NET" --ip "$SERVER_IP" "$PREFIX-e2e-server" >/dev/null
+# As root on a real server has: the cap must see the processes of a normal user's connection.
+docker run -d --name "$PREFIX-server" --cap-add SYS_PTRACE --hostname server --network "$NET" --ip "$SERVER_IP" "$PREFIX-e2e-server" >/dev/null
 docker run -d --name "$PREFIX-build-vm" --hostname build-vm --network "$NET" --ip "$VM_IP" -p "127.0.0.1:$PORT:7443" "$PREFIX-e2e-vm" >/dev/null
 # The relay machine pins the server's host key, as contrib/README.md describes. This also waits
 # until sshd and the relay are up.
@@ -98,7 +103,7 @@ if grep -rq --include='*.go' --exclude='*_test.go' 'se-sign-phone-v2' ../relay/i
 once_max=0
 if grep -rq 'ONCE_MAX' ../contrib/host; then once_max=1; fi
 export SESIGN_E2E_PREFIX=$PREFIX SESIGN_E2E_SUBNET=$SUBNET SESIGN_E2E_URL=http://$address
-export SESIGN_E2E_AUTH=$auth SESIGN_E2E_ONCE_MAX=$once_max
+export SESIGN_E2E_USER=$SSH_USER SESIGN_E2E_AUTH=$auth SESIGN_E2E_ONCE_MAX=$once_max
 if ! (cd phone && go test -tags e2e -count=1 -v -run '^TestE2E$' .); then
   echo "== the relay's log" >&2; docker logs "$PREFIX-build-vm" >&2 || true
   echo "== sshd's log" >&2; docker exec "$PREFIX-server" cat /var/log/sshd.log >&2 || true
