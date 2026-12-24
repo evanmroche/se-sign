@@ -7,15 +7,33 @@
 #   app/build.sh package <dir>   signed build of the tree that this script is in, at low priority.
 #                                It writes <dir>/AgentSign.app. The desk's updater uses it.
 #   app/build.sh deploy <app>    install a built AgentSign.app on $AGENT_SIGN_DEVICE
-# Extra arguments go to xcodebuild, for example: app/build.sh build -configuration Release
+# For TestFlight and the App Store:
+#   app/build.sh archive <dir>   signed for the App Store. It writes <dir>/AgentSign.ipa and
+#                                <dir>/build.json when the app passes check-app.sh. It uploads nothing.
+#   app/build.sh archive-check   the same build, unsigned, with the values in build.env.example (CI)
+#   app/build.sh check <app or ipa> [--unsigned]   run check-app.sh with the settings
+#   app/build.sh upload <ipa>    check the package, then send it to App Store Connect. A person types
+#                                the build number at a terminal, or $AGENT_SIGN_UPLOAD_SHA256 has the hash
+#                                of the file. The key: $AGENT_SIGN_ASC_KEY_ID, $AGENT_SIGN_ASC_ISSUER, and
+#                                AuthKey_<key ID>.p8 in $API_PRIVATE_KEYS_DIR. It prints {"delivery_id":"..."}.
+# The build number is <commits>.<rebuild>. $AGENT_SIGN_BUILD sets it for a tree with no history, and
+# $AGENT_SIGN_REBUILD sets the part after the period.
+# Extra arguments of build, install, sim, and package go to xcodebuild, for example:
+#   app/build.sh build -configuration Release
 # Settings: ~/.config/agent-sign/build.env, or the file in $AGENT_SIGN_BUILD_ENV. See build.env.example.
-# It asks no questions. After a failure, the last line of stderr is "build.sh: <reason>". Exit codes:
+# Only an upload at a terminal asks a question. After a failure, the last line of stderr is "build.sh: <reason>". Exit codes:
 #   2   wrong arguments                   20  the build failed
 #   10  no full Xcode                     21  the app is not an Agent Sign app with a good signature
 #   11  no XcodeGen                       30  the iPhone is away
 #   12  no build.env, or a bad value      31  the iPhone is locked
 #   13  build.env names no iPhone         32  Developer Mode is off on the iPhone
 #   14  no identity to sign with          33  the install on the iPhone failed
+#   15  no Apple Distribution identity    40  no consent for the upload, or no upload key
+#   16  a profile is missing or bad       41  Apple refused the key
+#   17  Xcode is older than 26            42  Apple already has this build number
+#   18  no release version, or no         43  Apple refused the package
+#       build number                      44  no answer from Apple. Try again with the same file
+#   22  the app failed its check          45  an agreement in App Store Connect waits for the owner
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,18 +42,32 @@ cmd=${1:-build}
 [ $# -gt 0 ] && shift
 target=""
 case "$cmd" in
-  build|install|sim) ;;
-  package|deploy)
+  build|install|sim|archive-check) ;;
+  package|deploy|archive|check|upload)
     [ -n "${1:-}" ] || die 2 "$cmd needs a path"
     target=$1
     shift
     case "$target" in /*) ;; *) target=$PWD/$target ;; esac ;;
-  -h|--help|help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  *) die 2 "unknown command '$cmd' (use build, install, sim, package, or deploy)" ;;
+  -h|--help|help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) die 2 "unknown command '$cmd' (use build, install, sim, package, deploy, archive, archive-check, check, or upload)" ;;
 esac
-[ "$cmd" != deploy ] || [ $# = 0 ] || die 2 "deploy takes one app"
+case "$cmd" in
+  deploy) [ $# = 0 ] || die 2 "deploy takes one app" ;;
+  archive|upload) [ $# = 0 ] || die 2 "$cmd takes one path" ;;
+  archive-check) [ $# = 0 ] || die 2 "archive-check takes no arguments" ;;
+  check) [ $# = 0 ] || [ "$*" = --unsigned ] || die 2 "check takes one path and --unsigned" ;;
+esac
+# An upload needs a person or the desk, so it never runs in CI.
+[ "$cmd" != upload ] || [ -z "${CI+x}" ] || die 40 "no upload in CI"
+
+tmp=""
+trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 envfile=${AGENT_SIGN_BUILD_ENV:-$HOME/.config/agent-sign/build.env}
+[ "$cmd" != archive-check ] || envfile="$here/build.env.example"
 if [ ! -f "$envfile" ]; then
   if [ "$cmd" = sim ]; then
     echo "build.sh: no $envfile, so the simulator build uses build.env.example"
@@ -51,7 +83,10 @@ MSG
 fi
 
 # Read KEY=value lines. The file is parsed, not sourced, and only AGENT_SIGN_* keys count.
+profiles="AGENT_SIGN_PROFILE_APP AGENT_SIGN_PROFILE_SERVICE AGENT_SIGN_PROFILE_CONTENT"
 unset AGENT_SIGN_TEAM_ID AGENT_SIGN_BUNDLE_ID AGENT_SIGN_APP_GROUP AGENT_SIGN_KEY_PREFIX AGENT_SIGN_URL_SCHEME AGENT_SIGN_DEVICE
+# XcodeGen leaves ${NAME} in the project when NAME is not set, so these are at least empty.
+for v in AGENT_SIGN_APPLE_ID $profiles; do export "$v="; done
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
@@ -62,6 +97,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   key=$(printf '%s' "$key" | tr -d '[:space:]')
   case "$key" in
     AGENT_SIGN_TEAM_ID|AGENT_SIGN_BUNDLE_ID|AGENT_SIGN_APP_GROUP|AGENT_SIGN_KEY_PREFIX|AGENT_SIGN_URL_SCHEME|AGENT_SIGN_DEVICE) ;;
+    AGENT_SIGN_APPLE_ID|AGENT_SIGN_PROFILE_APP|AGENT_SIGN_PROFILE_SERVICE|AGENT_SIGN_PROFILE_CONTENT) ;;
     *) die 12 "$envfile line $n: unknown key '$key'" ;;
   esac
   [ "$line" != "$key" ] || die 12 "$envfile line $n: expected KEY=value"
@@ -88,11 +124,121 @@ done
 [[ "$AGENT_SIGN_URL_SCHEME" =~ ^[a-z][a-z0-9+.-]*$ ]] || die 12 "AGENT_SIGN_URL_SCHEME '$AGENT_SIGN_URL_SCHEME' is not a URL scheme"
 export AGENT_SIGN_TEAM_ID AGENT_SIGN_BUNDLE_ID AGENT_SIGN_APP_GROUP AGENT_SIGN_KEY_PREFIX AGENT_SIGN_URL_SCHEME
 
+# check_app <app or ipa> [--unsigned]: stops when it fails. Then $info has the versions, as JSON.
+check_app() {
+  if ! info=$("$here/check-app.sh" "$@" 2>"$tmp/problems"); then
+    cat "$tmp/problems" >&2
+    die 22 "the check failed: $(sed -n '1s/^check-app.sh: //p' "$tmp/problems")"
+  fi
+}
+case "$cmd" in archive|archive-check|check|upload) tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-sign.XXXXXX") ;; esac
+if [ "$cmd" = check ]; then
+  check_app "$target" "$@"
+  echo "$info"
+  exit 0
+fi
+
+if [ "$cmd" = upload ]; then
+  key_id=${AGENT_SIGN_ASC_KEY_ID:-} issuer=${AGENT_SIGN_ASC_ISSUER:-} want=${AGENT_SIGN_UPLOAD_SHA256:-}
+  [ -n "$want" ] || { [ -t 0 ] && [ -t 2 ]; } || die 40 "no consent. Run the upload at a terminal, or from Agent Sign Desk"
+  [[ "$key_id" =~ ^[A-Za-z0-9]+$ && "$issuer" =~ ^[A-Fa-f0-9-]+$ && "${API_PRIVATE_KEYS_DIR:-}" == /* ]] ||
+    die 40 "no upload key. Set AGENT_SIGN_ASC_KEY_ID, AGENT_SIGN_ASC_ISSUER, and API_PRIVATE_KEYS_DIR"
+  [ -r "$API_PRIVATE_KEYS_DIR/AuthKey_$key_id.p8" ] || die 40 "no upload key for the key ID"
+  [[ "$AGENT_SIGN_APPLE_ID" =~ ^[0-9]+$ ]] || die 12 "AGENT_SIGN_APPLE_ID in $envfile must be the number of the app in App Store Connect"
+  # Everything from here on is about this copy, so nobody can change the file after the check.
+  ipa=$tmp/AgentSign.ipa
+  cp "$target" "$ipa" || die 22 "cannot read $target"
+  hash=$(shasum -a 256 "$ipa" | cut -d ' ' -f 1)
+  [ -z "$want" ] || [ "$want" = "$hash" ] || die 40 "the package is not the one that has consent"
+  check_app "$ipa"
+  fields=$(python3 -I -c 'import json, sys
+d = json.loads(sys.argv[1])
+print(d["version"], d["build"], d["commit"])' "$info")
+  read -r version build commit <<<"$fields"
+  if [ -z "$want" ]; then
+    printf 'Agent Sign %s (%s), commit %s\nThis sends the app to Apple. Type the build number to go on: ' "$version" "$build" "$commit" >&2
+    read -r answer || answer=""
+    [ "$answer" = "$build" ] || die 40 "no consent. Nothing was sent"
+  fi
+  echo "build.sh: sends Agent Sign $version ($build) to App Store Connect" >&2
+  # altool looks for a key in the current folder first.
+  cd "$tmp"
+  export API_PRIVATE_KEYS_DIR
+  xcrun altool --upload-package "$ipa" --platform ios --apple-id "$AGENT_SIGN_APPLE_ID" --bundle-id "$AGENT_SIGN_BUNDLE_ID" \
+    --bundle-version "$build" --bundle-short-version-string "$version" \
+    --api-key "$key_id" --api-issuer "$issuer" --output-format json </dev/null >"$tmp/altool" 2>&1 || true
+  # altool can exit with 0 after a failure, so only its JSON counts. The first line of the result is
+  # the exit code. The second is the delivery ID or the reason, without the key, its folder, or the issuer.
+  python3 -I - "$tmp/altool" "$API_PRIVATE_KEYS_DIR" "$key_id" "$issuer" >"$tmp/result" <<'PY'
+import json, re, sys
+path, folder, key_id, issuer = sys.argv[1:]
+text = open(path, errors="replace").read()
+answer = {}
+for m in re.finditer(r"^\{", text, re.M):  # log lines can stand before the JSON
+    try:
+        d = json.JSONDecoder().raw_decode(text, m.start())[0]
+    except ValueError:
+        continue
+    if "product-errors" in d or "success-message" in d:
+        answer = d
+errors = answer.get("product-errors")
+if answer and not errors:
+    print(0)
+    print((answer.get("details") or {}).get("delivery-uuid", ""))
+    sys.exit()
+
+def flat(e):
+    info = e.get("user-info") or e.get("userInfo") or {}
+    own = [str(e.get("code")), e.get("message"), info.get("NSLocalizedFailureReason"), info.get("NSUnderlyingError")]
+    own += ["%s=%s" % (k, info.get(k)) for k in ("code", "iris-code", "status")]
+    return " ".join(str(s) for s in own if s) + " " + " ".join(flat(u) for u in e.get("underlying-errors") or [])
+
+rules = [
+    (45, r"AGREEMENTS_MISSING|CONTRACT_NOT_VALID|required contracts"),
+    (42, r"ATTRIBUTE\.INVALID\.DUPLICATE.*bundle version|bundle version.*ATTRIBUTE\.INVALID\.DUPLICATE|Redundant Binary Upload"),
+    (41, r"-19209\b|[Uu]nable to authenticate|NOT_AUTHORIZED|status=40[13]\b|FORBIDDEN|private key|AuthKey"),
+    (44, r"NSURLErrorDomain|^-(1001|1003|1004|1005|1009)\b|^5\d\d\b|status code: 5\d\d|status=5\d\d\b|timed out|offline|connection was lost"),
+]
+whole = " ".join((" ".join(flat(e) for e in errors or []) or text).split())
+print(next((code for code, rule in rules if re.search(rule, whole)), 43))
+first = (errors or [{"message": "altool gave no result"}])[0]
+info = first.get("user-info") or first.get("userInfo") or {}
+reason = " ".join(("%s. %s" % (first.get("message"), info.get("NSLocalizedFailureReason") or "")).split())
+try:
+    secrets = open("%s/AuthKey_%s.p8" % (folder, key_id)).read().split("\n")
+except OSError:
+    secrets = []
+for s in secrets + [folder, issuer, key_id]:
+    if s:
+        reason = reason.replace(s, "...")
+print(reason[:400])
+PY
+  { read -r code; read -r text; } <"$tmp/result"
+  case "$code" in
+    0) echo "{\"delivery_id\":\"$text\"}"; exit 0 ;;
+    41) die 41 "Apple refused the key: $text" ;;
+    42) die 42 "Apple already has the build number $build: $text" ;;
+    44) die 44 "Apple could not be reached. Try again with the same file: $text" ;;
+    45) die 45 "an agreement in App Store Connect waits for the owner: $text" ;;
+    *) die 43 "Apple refused the package: $text" ;;
+  esac
+fi
+
 # --- Preconditions, the same for each command that needs them.
 case "$(xcode-select -p 2>/dev/null || true)" in
   ''|*CommandLineTools*) die 10 "no full Xcode is selected. Install Xcode, then run: sudo xcode-select -s /Applications/Xcode.app" ;;
 esac
-xcodebuild -version >/dev/null 2>&1 || die 10 "xcodebuild does not run. Open Xcode one time"
+xcode=$(xcodebuild -version 2>/dev/null) || die 10 "xcodebuild does not run. Open Xcode one time"
+xcode=$(sed -n -e '1s/^Xcode //p' -e 's/^Build version \(.*\)/(\1)/p' <<<"$xcode" | tr '\n' ' ' | sed 's/ $//')
+case "$cmd" in
+  archive|archive-check)
+    echo "build.sh: Xcode $xcode"
+    major=${xcode%%[!0-9]*}
+    if [ "${major:-0}" -lt 26 ]; then
+      [ "$cmd" = archive-check ] || die 17 "Apple takes no app from Xcode $xcode. Install Xcode 26 or later"
+      echo "build.sh: warning: Apple takes no app from this Xcode. An upload needs Xcode 26 or later"
+    fi ;;
+esac
 case "$cmd" in
   install|package|deploy) [ -n "${AGENT_SIGN_DEVICE:-}" ] || die 13 "set AGENT_SIGN_DEVICE in $envfile (xcrun devicectl list devices)" ;;
 esac
@@ -156,10 +302,38 @@ if [ "$cmd" = package ]; then
   security find-identity -v -p codesigning 2>/dev/null | grep -E '"(Apple Development|iPhone Developer)' >/dev/null ||
     die 14 "this Mac has no Apple Development identity. Open Xcode, Settings, Accounts, and sign in"
 fi
+if [ "$cmd" = archive ]; then
+  security find-identity -v -p codesigning 2>/dev/null | grep -F '"Apple Distribution: ' | grep -F "($AGENT_SIGN_TEAM_ID)" >/dev/null ||
+    die 15 "this Mac has no Apple Distribution identity for the team $AGENT_SIGN_TEAM_ID"
+  "$here/check-app.sh" --profiles 2>"$tmp/problems" || {
+    cat "$tmp/problems" >&2
+    die 16 "$(sed -n '1s/^check-app.sh: //p' "$tmp/problems")"
+  }
+fi
 echo "build.sh: team $AGENT_SIGN_TEAM_ID, bundle $AGENT_SIGN_BUNDLE_ID, group $AGENT_SIGN_APP_GROUP, key prefix $AGENT_SIGN_KEY_PREFIX"
 version=$("$here/../relay/deploy/version.sh")
 { read -r release; read -r commit; read -r number; } <<<"$version"
-echo "build.sh: release $release, commit $commit"
+# The build number: the count of commits, and the number of the rebuild. A shallow clone has no count.
+root=$(cd "$here/.." && pwd -P)
+[ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" = "$root" ] && checkout=1 || checkout=""
+build=${AGENT_SIGN_BUILD:-}
+if [ -z "$build" ] && [ -n "$checkout" ] && [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ]; then
+  build=$(git -C "$root" rev-list --count HEAD).0
+fi
+[ -z "$build" ] || [ -z "${AGENT_SIGN_REBUILD:-}" ] || build=${build%.*}.$AGENT_SIGN_REBUILD
+[[ -z "$build" || "$build" =~ ^[1-9][0-9]{0,8}\.[0-9]{1,4}$ ]] || die 18 "the build number '$build' is not <commits>.<rebuild>"
+if [ "$cmd" = archive ]; then
+  [ "$number" != 0.0.0 ] || die 18 "the release '$release' is not a version for the App Store"
+  [ "$commit" != dev ] || die 18 "the source has changes, or its commit is not known"
+  # version.sh does not look at new files, but XcodeGen adds them to the app.
+  if [ -n "$checkout" ] && { [ "$commit" != "$(git -C "$root" rev-parse HEAD)" ] || [ -n "$(git -C "$root" status --porcelain)" ]; }; then
+    die 18 "the source has changes or new files (git status)"
+  fi
+  [ -n "$build" ] || die 18 "this source has no history for a build number. Use a full clone, or set AGENT_SIGN_BUILD"
+fi
+build=${build:-1}
+built=$(date +%s)
+echo "build.sh: release $release, build $build, commit $commit"
 cd "$here"
 xcodegen generate --quiet || die 20 "xcodegen failed"
 
@@ -171,12 +345,21 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   [ "${args[$i]}" = -configuration ] && [ $((i + 1)) -lt ${#args[@]} ] && conf=${args[$((i + 1))]}
 done
 app="$dd/Build/Products/$conf-iphoneos/AgentSign.app"
+settings=(MARKETING_VERSION="$number" CURRENT_PROJECT_VERSION="$build" AGENT_SIGN_RELEASE="$release"
+  AGENT_SIGN_COMMIT="$commit" AGENT_SIGN_BUILT="$built")
 # xcb <destination> [arguments]: one build, with the version of this tree.
 xcb() {
   local destination=$1
   shift
   "${low[@]}" xcodebuild -project AgentSign.xcodeproj -scheme AgentSign -derivedDataPath "$dd" -destination "$destination" \
-    MARKETING_VERSION="$number" AGENT_SIGN_RELEASE="$release" AGENT_SIGN_COMMIT="$commit" "$@" build </dev/null ||
+    "${settings[@]}" "$@" build </dev/null ||
+    die 20 "the build failed"
+}
+# make_archive [arguments]: the archive for the App Store, from a clean build. It never changes the
+# developer account, so it has no -allowProvisioningUpdates.
+make_archive() {
+  "${low[@]}" xcodebuild archive -project AgentSign.xcodeproj -scheme AgentSign -configuration Store -derivedDataPath "$tmp/dd" \
+    -destination 'generic/platform=iOS' -archivePath "$tmp/AgentSign.xcarchive" "${settings[@]}" "$@" </dev/null ||
     die 20 "the build failed"
 }
 low=(env)
@@ -201,6 +384,43 @@ case "$cmd" in
       die 20 "could not write $target/AgentSign.app"
     fi
     echo "built: $target/AgentSign.app"
+    ;;
+  archive-check)
+    make_archive CODE_SIGNING_ALLOWED=NO
+    check_app "$tmp/AgentSign.xcarchive/Products/Applications/AgentSign.app" --unsigned
+    echo "$info"
+    ;;
+  archive)
+    low=(nice -n 10)
+    make_archive
+    python3 -I -c 'import os, plistlib, sys
+bundle = os.environ["AGENT_SIGN_BUNDLE_ID"]
+profiles = {bundle + end: os.environ["AGENT_SIGN_PROFILE_" + name] for end, name in (("", "APP"), (".service", "SERVICE"), (".content", "CONTENT"))}
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"method": "app-store-connect", "destination": "export", "teamID": os.environ["AGENT_SIGN_TEAM_ID"],
+                   "signingStyle": "manual", "signingCertificate": "Apple Distribution", "provisioningProfiles": profiles,
+                   "manageAppVersionAndBuildNumber": False, "uploadSymbols": True, "testFlightInternalTestingOnly": False}, f)' "$tmp/export.plist"
+    "${low[@]}" xcodebuild -exportArchive -archivePath "$tmp/AgentSign.xcarchive" -exportOptionsPlist "$tmp/export.plist" \
+      -exportPath "$tmp/out" </dev/null || die 20 "the export failed"
+    ipa=$tmp/out/AgentSign.ipa
+    [ -f "$ipa" ] || die 20 "the export wrote no AgentSign.ipa"
+    check_app "$ipa"
+    python3 -I -c 'import hashlib, json, sys
+info, ipa, built, xcode, out = sys.argv[1:]
+digest = hashlib.sha256()
+with open(ipa, "rb") as f:
+    for part in iter(lambda: f.read(1 << 20), b""):
+        digest.update(part)
+with open(out, "w") as f:
+    json.dump(dict(json.loads(info), sha256=digest.hexdigest(), built=int(built), xcode=xcode), f)
+    f.write("\n")' "$info" "$ipa" "$built" "$xcode" "$tmp/build.json"
+    # build.json goes last: when it is there, it is about the package beside it.
+    if ! mkdir -p "$target" || ! rm -f "$target/build.json" || ! cp "$ipa" "$target/AgentSign.ipa.new" ||
+      ! mv "$target/AgentSign.ipa.new" "$target/AgentSign.ipa" || ! cp "$tmp/build.json" "$target/build.json.new" ||
+      ! mv "$target/build.json.new" "$target/build.json"; then
+      die 20 "could not write $target/AgentSign.ipa"
+    fi
+    echo "built: $target/AgentSign.ipa"
     ;;
   install)
     xcb "platform=iOS,id=$AGENT_SIGN_DEVICE" -allowProvisioningUpdates "$@"

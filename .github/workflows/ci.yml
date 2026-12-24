@@ -243,6 +243,8 @@ jobs:
       - name: Build the iPhone app for the simulator, unsigned
         # No dotfile in CI, so build.sh uses the values in app/build.env.example.
         run: app/build.sh sim | tail -n 60
+      - name: Archive the iPhone app as for the App Store, unsigned
+        run: app/build.sh archive-check | tail -n 80
 
   check:
     if: always()

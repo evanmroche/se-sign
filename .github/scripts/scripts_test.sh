@@ -78,5 +78,9 @@ jobs=$(sed -n '/^jobs:/,$s/^  \([a-z0-9-]*\):$/\1/p' "$here/../workflows/ci.yml"
 needs=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' "$here/../workflows/ci.yml" | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')
 want 0 "" "the check job needs every job: $jobs" [ -n "$jobs" -a "$jobs" = "$needs" ]
 
+# CI builds the app for the App Store unsigned, and it never has a key or an upload.
+want 1 "" "no workflow uploads the app or has a secret" \
+  grep -nE 'altool|build\.sh upload|\.p8|secrets\.' "$here"/../workflows/*.yml
+
 [ "$fails" = 0 ] || exit 1
 echo PASS
