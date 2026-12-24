@@ -661,7 +661,7 @@ type target struct {
 	k *pairedKey
 }
 
-// findTargets returns the device that holds the key find picks, as a one-item list, or nil.
+// findTargetsLocked returns the device that holds the key find picks, as a one-item list, or nil.
 func (s *Server) findTargetsLocked(find func(*Device) *pairedKey) []target {
 	// Key names and blobs are unique across devices, so at most one matches.
 	for _, d := range s.devices {
@@ -672,15 +672,31 @@ func (s *Server) findTargetsLocked(find func(*Device) *pairedKey) []target {
 	return nil
 }
 
+// currentTargetsLocked returns ts with the current entry of each device, or nil when a device
+// or its key is gone. A save of a token or a mark makes a new entry for the same device.
+func (s *Server) currentTargetsLocked(ts []target) []target {
+	out := make([]target, len(ts))
+	for i, t := range ts {
+		d := s.currentDeviceLocked(t.d.tkRaw)
+		if d == nil {
+			return nil
+		}
+		k := d.findName(t.k.name)
+		if k == nil || !bytes.Equal(k.blob, t.k.blob) {
+			return nil
+		}
+		out[i] = target{d, k}
+	}
+	return out
+}
+
 // submit asks for one signature (or certificate) from the paired key that find picks.
 func (s *Server) submit(st *agentConn, find func(*Device) *pairedKey, data []byte, flags uint32, cert bool) ([]byte, bool) {
 	s.mu.Lock()
 	ts := s.findTargetsLocked(find)
+	none := len(s.devices) == 0
 	s.mu.Unlock()
 	if len(ts) == 0 {
-		s.mu.Lock()
-		none := len(s.devices) == 0
-		s.mu.Unlock()
 		if none {
 			s.refuse(st, "not paired")
 		} else {
@@ -697,64 +713,96 @@ func (s *Server) submit(st *agentConn, find func(*Device) *pairedKey, data []byt
 // with the key that made it. made is false when no request was made (a refusal). ok is false
 // on any refusal, denial, expiry, or failure.
 func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint32, cert bool) (sig []byte, key *pairedKey, made, ok bool) {
-	start := s.Now()
-	c := st.caller
-	if st.badBind != "" {
-		s.refuse(st, "session bind refused before: "+st.badBind)
-		return nil, nil, false, false
-	}
-
 	s.mu.Lock()
-	if s.agent.stopping {
-		s.mu.Unlock()
-		s.refuse(st, "relay stopped")
-		return nil, nil, false, false
-	}
-	if len(s.devices) == 0 {
-		s.mu.Unlock()
-		s.refuse(st, "not paired")
-		return nil, nil, false, false
-	}
-	// The targets must still be paired: the list was made outside the lock.
-	for _, t := range ts {
-		if !s.hasDeviceLocked(t.d) {
-			s.mu.Unlock()
-			s.refuse(st, "unknown key")
-			return nil, nil, false, false
-		}
-	}
-	// One pending request per connection.
-	if st.pending {
-		s.mu.Unlock()
-		s.refuse(st, "connection busy")
-		return nil, nil, false, false
-	}
-	// At most 3 pending requests per uid.
-	if s.pendingForUIDLocked(c.UID) >= maxPendingPerUID {
-		s.mu.Unlock()
-		s.refuse(st, "too many pending for uid")
-		return nil, nil, false, false
-	}
-	// At most rate.max requests per window in total, and half of that per uid. A group counts once.
-	if why := s.rateAllowLocked(start, c.UID); why != "" {
+	start := s.Now()
+	ts, why := s.admitGroupLocked(st, ts, start)
+	if why != "" {
 		s.mu.Unlock()
 		s.refuse(st, why)
 		return nil, nil, false, false
 	}
+	g := s.newGroupLocked(st, ts, data, flags, cert, start)
+	pushes := s.planPushesLocked(ts, g, start)
+	ids := make([]string, 0, len(g.members))
+	for _, r := range g.members {
+		ids = append(ids, r.ID)
+	}
+	st.pending, st.made, st.approved = true, strings.Join(ids, ","), false
+	s.agent.work.Add(1 + len(pushes)) // replied and pushRequest take these off again
+	s.mu.Unlock()
+
+	pushCtx, endPushes := context.WithCancelCause(context.Background())
+	for _, p := range pushes {
+		n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: g.members[0].Expires}
+		go s.pushRequest(pushCtx, g, p, n)
+	}
+	s.waitGroup(st, g)
+
+	s.mu.Lock()
+	state, devices, keyName := g.outcomeLocked()
+	for i, r := range g.members {
+		if r == g.winner {
+			sig, key = r.sig, ts[i].k
+		}
+	}
+	st.pending = false
+	st.approved = key != nil
+	s.mu.Unlock()
+	// Stop an alert push that is still on its way.
+	if state == StateExpired {
+		endPushes(errPushExpired)
+	} else {
+		endPushes(errPushEnded)
+	}
+
+	c := st.caller
+	s.Log.Printf("request id=%s key=%s device=%q user=%s uid=%d pid=%d exe=%q result=%s ms=%d",
+		st.made, keyName, devices, c.User, c.UID, c.PID, c.Exe, state, s.Now().Sub(start).Milliseconds())
+	return sig, key, true, key != nil
+}
+
+// admitGroupLocked checks whether the client may make a request for ts now. It returns the
+// targets with the current entries of their devices, or why it refuses the request.
+func (s *Server) admitGroupLocked(st *agentConn, ts []target, now time.Time) ([]target, string) {
+	if st.badBind != "" {
+		return nil, "session bind refused before: " + st.badBind
+	}
+	if s.agent.stopping {
+		return nil, "relay stopped"
+	}
+	if len(s.devices) == 0 {
+		return nil, "not paired"
+	}
+	// The targets must still be paired: the list was made before this lock.
+	if ts = s.currentTargetsLocked(ts); ts == nil {
+		return nil, "unknown key"
+	}
+	// One pending request per connection.
+	if st.pending {
+		return nil, "connection busy"
+	}
+	// At most 3 pending requests per uid.
+	if s.pendingForUIDLocked(st.caller.UID) >= maxPendingPerUID {
+		return nil, "too many pending for uid"
+	}
+	// At most rate.max requests per window in total, and half of that per uid. A group counts once.
+	return ts, s.rateAllowLocked(now, st.caller.UID)
+}
+
+// newGroupLocked makes one pending request per target. members[i] is the request for ts[i].
+func (s *Server) newGroupLocked(st *agentConn, ts []target, data []byte, flags uint32, cert bool, start time.Time) *reqGroup {
+	c := st.caller
 	expires := start.Add(s.Timeout)
 	g := &reqGroup{done: make(chan struct{})}
 	// Any key can sign an sshsig blob, so look up a payload for every key.
 	// A certificate request never carries a payload.
 	var payload, remote *string
 	if h := sshsigHash(data); h != nil && !cert {
-		var key [sha512.Size]byte
-		copy(key[:], h)
-		if e, ok := s.payloads[c.UID][key]; ok && start.Before(e.expires) {
+		if e, ok := s.payloads[c.UID][[sha512.Size]byte(h)]; ok && start.Before(e.expires) {
 			v := base64.StdEncoding.EncodeToString(e.data)
 			payload = &v
 			if e.remote != "" {
-				r := e.remote
-				remote = &r
+				remote = &e.remote
 			}
 		}
 	}
@@ -791,18 +839,24 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 			tk:    t.d.tkRaw,
 			data:  append([]byte(nil), data...),
 			cert:  cert,
-			done:  make(chan struct{}),
 			group: g,
 		}
 		g.members = append(g.members, r)
 		s.reqs[r.ID] = r
 	}
-	st.pending = true
-	// A device whose owner is at it right now goes first. The others get their push after
-	// escalateAfter, unless the group has ended by then. With nobody active, all go at once.
+	return g
+}
+
+// planPushesLocked returns the alert pushes of a new group. A device whose owner is at it right
+// now goes first. The others get their push after escalateAfter, unless the group has ended by
+// then. With nobody active, all go at once.
+func (s *Server) planPushesLocked(ts []target, g *reqGroup, now time.Time) []pushTo {
+	if s.Push == nil {
+		return nil
+	}
 	anyActive := false
 	for _, t := range ts {
-		if s.activeLocked(t.d, t.k.name, start) {
+		if s.activeLocked(t.d, t.k.name, now) {
 			anyActive = true
 		}
 	}
@@ -812,73 +866,33 @@ func (s *Server) submitGroup(st *agentConn, ts []target, data []byte, flags uint
 			continue
 		}
 		var delay time.Duration
-		if anyActive && len(ts) > 1 && !s.activeLocked(t.d, t.k.name, start) {
+		if anyActive && !s.activeLocked(t.d, t.k.name, now) {
 			delay = s.escalateAfter
 		}
 		pushes = append(pushes, pushTo{t.d.Device, t.d.APNsEnv, t.d.APNsToken, g.members[i].ID, delay})
 	}
-	if s.Push == nil {
-		pushes = nil
-	}
-	ids := make([]string, 0, len(g.members))
-	for _, r := range g.members {
-		ids = append(ids, r.ID)
-	}
-	st.made, st.approved = strings.Join(ids, ","), false
-	s.agent.work.Add(1 + len(pushes)) // replied and pushRequest take these off again
-	s.mu.Unlock()
+	return pushes
+}
 
-	pushCtx, endPushes := context.WithCancelCause(context.Background())
-	for _, p := range pushes {
-		n := apns.Notification{ID: p.id, RK: s.rk, RelayName: s.cfg.Name, Expires: g.members[0].Expires}
-		go s.pushRequest(pushCtx, g, p, n)
+// outcomeLocked describes the end of the group for the journal: its state, and the device and
+// key that approved it, or else every device asked and the first key.
+func (g *reqGroup) outcomeLocked() (state, devices, key string) {
+	if w := g.winner; w != nil {
+		return StateApproved, w.Device, w.Key
 	}
-	s.waitGroup(st, g)
-
-	s.mu.Lock()
-	w := g.winner
-	state := StateExpired
-	devs := []string{}
+	m := g.members[0]
+	state = m.State
+	if m.State != StateExpired && m.Result != nil {
+		state += "(" + *m.Result + ")"
+	}
+	names := make([]string, 0, len(g.members))
 	for _, r := range g.members {
-		devs = append(devs, r.Device)
+		names = append(names, r.Device)
 		if r.State == StateDenied {
 			state = StateDenied
 		}
 	}
-	if w != nil {
-		sig, state = w.sig, StateApproved
-		for _, t := range ts {
-			if t.d.Device == w.Device {
-				key = t.k
-			}
-		}
-	} else if m := g.members[0]; m.State != StateExpired && state != StateDenied {
-		state = m.State
-		if m.Result != nil {
-			state += "(" + *m.Result + ")"
-		}
-	}
-	st.pending = false
-	st.approved = w != nil
-	s.mu.Unlock()
-	// Stop an alert push that is still on its way.
-	if state == StateExpired {
-		endPushes(errPushExpired)
-	} else {
-		endPushes(errPushEnded)
-	}
-
-	who := strings.Join(devs, ",")
-	keyName := g.members[0].Key
-	if w != nil {
-		who, keyName = w.Device, w.Key
-	}
-	s.Log.Printf("request id=%s key=%s device=%q user=%s uid=%d pid=%d exe=%q result=%s ms=%d",
-		st.made, keyName, who, c.User, c.UID, c.PID, c.Exe, state, s.Now().Sub(start).Milliseconds())
-	if w == nil {
-		return nil, nil, true, false
-	}
-	return sig, key, true, true
+	return state, strings.Join(names, ","), m.Key
 }
 
 // waitGroup waits until the group ends. It ends the group itself when the time is over or

@@ -69,9 +69,8 @@ type request struct {
 	data  []byte
 	sig   []byte // the signature blob, or the certificate blob when cert is set
 	cert  bool   // a cert@se-sign.evanmroche.com request: data is the key to certify
-	done  chan struct{}
 	ended time.Time
-	group *reqGroup
+	group *reqGroup // never nil
 }
 
 // reqGroup is the set of requests one client waits on: one per device asked. The first
@@ -102,7 +101,6 @@ func (s *Server) finishLocked(r *request, state, result string, sig []byte) {
 	}
 	r.sig = sig
 	r.ended = s.Now()
-	close(r.done)
 	s.groupUpdateLocked(r)
 }
 
@@ -110,7 +108,7 @@ func (s *Server) finishLocked(r *request, state, result string, sig []byte) {
 // still pending. The other members end as failed, with the reason.
 func (s *Server) groupUpdateLocked(r *request) {
 	g := r.group
-	if g == nil || g.closed {
+	if g.closed {
 		return
 	}
 	switch r.State {
@@ -203,20 +201,12 @@ func (s *Server) pendingLocked(d *Device) []Request {
 func (s *Server) pendingForUIDLocked(uid uint32) int {
 	s.expireLocked(s.Now())
 	groups := map[*reqGroup]bool{}
-	n := 0
 	for _, r := range s.reqs {
-		if r.State != StatePending || r.uid != uid {
-			continue
-		}
-		if r.group != nil {
-			if groups[r.group] {
-				continue
-			}
+		if r.State == StatePending && r.uid == uid {
 			groups[r.group] = true
 		}
-		n++
 	}
-	return n
+	return len(groups)
 }
 
 // rateEntry is one request the rate limit counted.

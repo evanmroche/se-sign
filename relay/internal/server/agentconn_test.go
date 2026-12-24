@@ -586,6 +586,43 @@ func TestNewTokenSurvivesALateResult(t *testing.T) {
 	}
 }
 
+// A token, a key set, or an auth mark can be saved while a request is made. The device is the
+// same one, so the request goes on.
+func TestRequestSurvivesASavedEntry(t *testing.T) {
+	h, phone, _ := pickSetup(t)
+	h.s.Timeout = 10 * time.Millisecond
+	ts, why := h.s.anyTargets("yk-git,git")
+	if why != "" || len(ts) != 2 {
+		t.Fatalf("%d targets, %q", len(ts), why)
+	}
+	if st, _ := h.doAs(phone, "POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"development"}`)); st != 200 {
+		t.Fatal("token")
+	}
+	ask := func() bool {
+		st := &agentConn{gone: make(chan struct{})}
+		_, _, made, _ := h.s.submitGroup(st, ts, []byte("x"), 0, false)
+		h.s.replied(st, nil)
+		return made
+	}
+	if !ask() {
+		t.Fatalf("refused:\n%s", h.logs.String())
+	}
+	// The same key name with another key is not the key that the client asked for.
+	phone.keys["git"] = p256(t)
+	if st, _ := h.updateKeys(phone); st != 200 {
+		t.Fatal("keys")
+	}
+	if ask() {
+		t.Fatal("a request for a replaced key was made")
+	}
+	if err := h.s.UnpairDevice("iphone"); err != nil {
+		t.Fatal(err)
+	}
+	if ask() {
+		t.Fatal("a request for an unpaired device was made")
+	}
+}
+
 func TestShutdownEndsPendingRequests(t *testing.T) {
 	h := newHarness(t, nil)
 	fp := &fakePusher{ch: make(chan string, 16)}
