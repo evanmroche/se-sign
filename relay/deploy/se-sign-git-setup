@@ -2,15 +2,28 @@
 # Sets git, for the user who runs it, to sign with the phone's git key through SE Sign when asked
 # (git commit -S). Signing stays off by default: git signs only when asked.
 #   se-sign-git-setup            set it up in the global git config
-#   se-sign-git-setup --undo     remove the settings
+#   se-sign-git-setup --undo     put back the settings that it changed
 #   se-sign-git-setup --env      print shell lines that set the same for one process tree only
 #                                (for agents on a Mac whose global config signs with a YubiKey)
+# To write --env to a file, write a new file and move it: ... --env > F.new && mv F.new F
+# A plain "> F" leaves F empty when this script fails.
+# The first setup saves the old git settings in ~/.local/state/se-sign/git-setup.saved for --undo.
 # When the relay lists both the YubiKey's yk-git and the phone's git key, it also sets
 # se-sign.prefer to yk-git,git, so se-sign-git signs with the YubiKey while the desk is active
 # and with the phone otherwise.
 # SE_SIGN_SOCK and SE_SIGN_GIT override the socket and the se-sign-git path.
-# Only POSIX sh, git, ssh-add, grep, and head. It works on Linux and macOS.
+# Only POSIX sh, git, ssh-add, grep, sed, and head. It works on Linux and macOS.
 set -eu
+usage() { sed -n '2,/^set -eu/{/^#/s/^# \{0,1\}//p;}' "$0"; }
+mode=setup
+if [ $# -gt 1 ]; then usage >&2; exit 2; fi
+case "${1-}" in
+  '') [ $# = 0 ] || { usage >&2; exit 2; } ;;
+  --undo) mode=undo ;;
+  --env) mode='env' ;;
+  -h|--help) usage; exit 0 ;;
+  *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+esac
 case "$(uname -s)" in
   Darwin) def_sock="$HOME/.local/state/se-sign/run/agent.sock" ;;
   *) def_sock=/run/se-sign/agent.sock ;;
@@ -25,15 +38,79 @@ elif [ -x "$HOME/.local/bin/se-sign-git" ]; then
 else
   PROG=$(command -v se-sign-git || true)
 fi
-if [ "${1:-}" = "--undo" ]; then
-  git config --global --unset gpg.format || true
-  git config --global --unset gpg.ssh.program || true
-  git config --global --unset user.signingkey || true
-  git config --global --unset se-sign.prefer || true
+
+state=$HOME/.local/state/se-sign
+saved=$state/git-setup.saved
+cur() { git config --global --get "$1" || true; }
+# True for a value that SE Sign writes: the wrapper as the program, the phone's key as the key.
+our_prog() { case "$1" in '') return 1 ;; "$PROG"|se-sign-git|*/se-sign-git) return 0 ;; *) return 1 ;; esac; }
+our_key() { case "$1" in "key::"*" iphone-se-sign-git") return 0 ;; *) return 1 ;; esac; }
+
+# save_old keeps the settings from before the setup, once: a second setup must not save our own.
+# With our key in place and no saved file, an older version did the setup, and the old settings
+# are gone.
+save_old() {
+  if our_key "$(cur user.signingkey)"; then return; fi
+  mkdir -p "$state"
+  chmod 0700 "$state"
+  for k in gpg.format gpg.ssh.program user.signingkey se-sign.prefer; do
+    v=$(cur "$k")
+    [ -z "$v" ] || printf '%s=%s\n' "$k" "$v"
+  done > "$saved.tmp"
+  mv -f "$saved.tmp" "$saved"
+}
+# put_back KEY sets KEY to its saved value, or removes it when there is none.
+put_back() {
+  v=""
+  [ ! -e "$saved" ] || v=$(sed -n "s/^$1=//p" "$saved")
+  if [ -n "$v" ]; then
+    git config --global "$1" "$v" && return
+  else
+    [ -n "$(cur "$1")" ] || return 0
+    git config --global --unset "$1" && return
+  fi
+  echo "could not put back $1. Look at: git config --global --get-all $1" >&2
+  failed=1
+}
+if [ "$mode" = undo ]; then
+  failed=0
+  prog=no key=no
+  if our_prog "$(cur gpg.ssh.program)"; then prog=yes; fi
+  if our_key "$(cur user.signingkey)"; then key=yes; fi
+  # "se-sign-mac on" sets the program too. With no setup by this script, that is the route's.
+  if [ "$key" = no ] && [ ! -e "$saved" ] && [ -e "$state/route.on" ]; then prog=no; fi
+  if [ "$prog$key" = nono ]; then
+    rm -f "$saved"
+    echo "Nothing to undo: the global git config does not sign through SE Sign."
+    exit 0
+  fi
+  # A setting that somebody changed after the setup stays.
+  if [ "$(cur gpg.format)" = ssh ]; then put_back gpg.format; fi
+  if [ "$prog" = yes ]; then put_back gpg.ssh.program; fi
+  if [ "$key" = yes ]; then put_back user.signingkey; fi
+  put_back se-sign.prefer
+  [ "$failed" = 0 ] || exit 1
+  rm -f "$saved"
   echo "removed"; exit 0
 fi
 [ -n "$PROG" ] && [ -x "$PROG" ] || { echo "No se-sign-git found. Set SE_SIGN_GIT." >&2; exit 1; }
-keys=$(SSH_AUTH_SOCK=$SOCK ssh-add -L 2>/dev/null || true)
+
+# Tell apart no access, no relay, and no key: each one has another fix.
+no_access() {
+  echo "No access to the relay socket $SOCK." >&2
+  if [ "$(uname -s)" != Darwin ]; then
+    echo "This user must be in the group se-sign. A new group counts only after a new login: log in again, or restart the service that runs the agent." >&2
+  fi
+  exit 1
+}
+sockdir=$(dirname "$SOCK")
+if [ -d "$sockdir" ] && [ ! -x "$sockdir" ]; then no_access; fi
+[ -S "$SOCK" ] || { echo "No relay socket at $SOCK. Is the relay running?" >&2; exit 1; }
+if [ ! -r "$SOCK" ] || [ ! -w "$SOCK" ]; then no_access; fi
+rc=0
+keys=$(SSH_AUTH_SOCK=$SOCK ssh-add -L 2>&1) || rc=$?
+# 1 = the relay answered with no keys.
+[ "$rc" -le 1 ] || { echo "The relay at $SOCK does not answer: $keys" >&2; exit 1; }
 key=$(printf '%s\n' "$keys" | grep ' iphone-se-sign-git$' | head -1 || true)
 [ -n "$key" ] || { echo "The relay at $SOCK lists no iphone-se-sign-git key. Pair the phone first." >&2; exit 1; }
 # The YubiKey's git key comes from the desk signer, with the comment yubikey-yk-git.
@@ -41,7 +118,7 @@ prefer=
 if printf '%s\n' "$keys" | grep -q ' yubikey-yk-git$'; then
   prefer=yk-git,git
 fi
-if [ "${1:-}" = "--env" ]; then
+if [ "$mode" = env ]; then
   # GIT_CONFIG_* outranks every git config file (git 2.31 and later).
   # The key line holds no single quote, so single quotes are safe here.
   echo "export SSH_AUTH_SOCK='$SOCK'"
@@ -58,6 +135,7 @@ if [ "${1:-}" = "--env" ]; then
   fi
   exit 0
 fi
+save_old
 git config --global gpg.format ssh
 git config --global gpg.ssh.program "$PROG"
 git config --global user.signingkey "key::$key"
