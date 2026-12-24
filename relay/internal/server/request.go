@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -224,12 +225,15 @@ type rateEntry struct {
 	uid uint32
 }
 
+// inRateWindow reports whether t is less than one rate window away from now. It uses the wall
+// clock, because the monotonic clock stops while the machine sleeps. Counting the distance both
+// ways ends an entry that a clock set back left far in the future.
+func (s *Server) inRateWindow(t, now time.Time) bool {
+	return now.Round(0).Sub(t.Round(0)).Abs() < s.rateWindow
+}
+
 func (s *Server) pruneRate(now time.Time) {
-	cut := 0
-	for cut < len(s.rateLog) && now.Sub(s.rateLog[cut].t) >= s.rateWindow {
-		cut++
-	}
-	s.rateLog = s.rateLog[cut:]
+	s.rateLog = slices.DeleteFunc(s.rateLog, func(e rateEntry) bool { return !s.inRateWindow(e.t, now) })
 }
 
 // rateMaxUID is the per-uid cap: half of rate.max, at least 1.
@@ -257,7 +261,7 @@ func (s *Server) rateAllowLocked(now time.Time, uid uint32) string {
 	}
 	// At most rate.max requests per window in total.
 	if len(s.rateLog) >= s.rateMax {
-		if s.Notify != nil && (s.lastNotice.IsZero() || now.Sub(s.lastNotice) >= s.rateWindow) {
+		if s.Notify != nil && !s.inRateWindow(s.lastNotice, now) {
 			s.lastNotice = now
 			go s.Notify("SE Sign on " + s.cfg.Name + ": more than the allowed requests in the window. The relay refuses new requests.")
 		}
@@ -275,7 +279,7 @@ func (s *Server) noticeUIDLocked(now time.Time, uid uint32) {
 		return
 	}
 	for u, t := range s.agent.uidNotice {
-		if now.Sub(t) >= s.rateWindow {
+		if !s.inRateWindow(t, now) {
 			delete(s.agent.uidNotice, u)
 		}
 	}

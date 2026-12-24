@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/crypto/ssh"
 
@@ -345,6 +346,54 @@ func TestWaitingClientSeesWallClockExpiry(t *testing.T) {
 	if waitResult(t, ch).err == nil {
 		t.Fatal("the client got a signature")
 	}
+}
+
+// A Mac relay sleeps. The window of the rate limit ends in that time too, and so does the
+// quiet time after a notice.
+func TestRateWindowCountsSleep(t *testing.T) {
+	h := newHarness(t, nil)
+	notes := make(chan string, 4)
+	h.s.Notify = func(m string) { notes <- m }
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	fill := func(when string, now time.Time) {
+		t.Helper()
+		for i := 0; i < h.s.rateMaxUID(); i++ {
+			if why := h.s.rateAllowLocked(now, 1); why != "" {
+				t.Fatalf("%s, request %d: %s", when, i+1, why)
+			}
+		}
+		if h.s.rateAllowLocked(now, 1) == "" {
+			t.Fatalf("%s: no limit", when)
+		}
+		select {
+		case <-notes:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: no notice", when)
+		}
+	}
+	fill("before", time.Now())
+	fill("after a sleep", afterSleep(t, 8*time.Hour))
+	// The clock was wrong and goes back.
+	fill("after the clock went back", time.Now())
+	// A small step back must not empty the window.
+	if h.s.rateAllowLocked(time.Now().Add(-time.Second), 1) == "" {
+		t.Fatal("a small step back ended the limit")
+	}
+}
+
+// afterSleep is the time on a machine that slept for d: the wall time is ahead by d and the
+// monotonic reading is not. Only the runtime can make such a time, so this writes the seconds
+// in the wall word, which starts at bit 30.
+func afterSleep(t *testing.T, d time.Duration) time.Time {
+	t.Helper()
+	before := time.Now()
+	n := before
+	*(*uint64)(unsafe.Pointer(&n)) += uint64(d/time.Second) << 30
+	if n.Sub(before) != 0 || n.Round(0).Sub(before.Round(0)) != d {
+		t.Skip("the layout of time.Time changed")
+	}
+	return n
 }
 
 func TestRateNoticePerUID(t *testing.T) {
