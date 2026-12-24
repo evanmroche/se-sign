@@ -369,10 +369,11 @@ final class PhoneDeliveryTests: XCTestCase {
         r.parts.append(.init(id: "desk", name: "Agent Sign Desk", kind: .desk, state: .current))
         XCTAssertEqual(Plan.overall(r, automatic: true), "Everything is up to date (1.5.0)")
         // A relay that went back, and one that did not install it.
-        for (text, want) in [("the relay at b did not stay up. Rolled back.", Plan.Reason.wentBack), ("no space", .failed)] {
+        for (text, want) in [("the relay at \(new) did not stay up. Rolled back.", Plan.Reason.wentBack), ("no space", .failed)] {
             r = .init()
-            let u = RelayStatus.Update(mode: "on", state: "failed", target: new, error: text, checked: 1)
-            _ = Plan.step(&r, target: t, seen: [.init(id: "rk", name: "vm", kind: .relay, standing: .behind, update: u)], automatic: true, running: [], now: now)
+            for u in [RelayStatus.Update(mode: "on", state: "idle"), .init(mode: "on", state: "failed", target: new, error: text, checked: 1)] {
+                _ = Plan.step(&r, target: t, seen: [.init(id: "rk", name: "vm", kind: .relay, standing: .behind, update: u)], automatic: true, running: [], now: now)
+            }
             XCTAssertEqual(self.part.reason, want)
         }
     }
@@ -413,7 +414,7 @@ final class PhoneDeliveryTests: XCTestCase {
 
         let paths = AppleConnect.paths(up, app: "123"), away = Plan.Outcome.waiting("Cannot reach Apple", .noAnswer)
         for (given, want) in [([(404, ""), (200, #"{"data":[]}"#)], Plan.Outcome.processing), ([(404, ""), (404, "")], .processing), ([], away), ([(429, "")], away), ([(503, "")], away),
-                              ([(401, "")], .inTestFlight(nil)), ([(403, "")], .inTestFlight(nil)), ([(200, "junk")], .processing)] {
+                              ([(401, "")], .cannotAsk), ([(403, "")], .cannotAsk), ([(200, "junk")], .processing)] {
             answers = given
             let got = await a.ask(paths, token: "T")
             XCTAssertEqual(got, want, "\(given)")

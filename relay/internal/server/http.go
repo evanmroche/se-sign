@@ -378,7 +378,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string,
 		Paired:       now.Unix(),
 		Relay:        s.cfg.Name,
 	}
-	if err := nd.check(); err != nil {
+	if err := nd.checkNew(); err != nil {
 		s.fail(w, path, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -553,7 +553,7 @@ func (s *Server) handleKeys(w http.ResponseWriter, path string, from phoneCall, 
 	// A published Device never changes, so work on a copy.
 	parsed := *from.dev
 	parsed.Keys = b.Keys
-	if err := parsed.check(); err != nil {
+	if err := parsed.checkNew(); err != nil {
 		s.fail(w, path, http.StatusBadRequest, err.Error())
 		return
 	}

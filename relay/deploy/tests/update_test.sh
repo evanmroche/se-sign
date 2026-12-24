@@ -229,6 +229,48 @@ test_enable() {
   fi
 }
 
+# The desk shows "enable <commit>", with no source.
+test_enable_keeps_the_source() {
+  local s=$R/etc/agent-sign/update/source
+  git -C "$T/repo.git" branch stable "$A"
+  upd enable "$A" --branch stable > "$T/out" 2>&1 || fail "enable --branch"
+  has "Source: stable of $T/repo.git"
+  upd enable "$A" > "$T/out" 2>&1 || fail "enable with the commit only"
+  has "Source: stable of $T/repo.git"
+  upd disable > "$T/out" 2>&1
+  upd enable "$A" > "$T/out" 2>&1 || fail "enable after disable"
+  eq "$(tr '\n' ' ' < "$s")" "repo=$T/repo.git branch=stable " source
+  upd enable "$A" --branch main > "$T/out" 2>&1 || fail "enable --branch main"
+  eq "$(tr '\n' ' ' < "$s")" "repo=$T/repo.git branch=main " source
+  # The first time: the public repo. The stub of git keeps the test off the network.
+  rm "$s"
+  mkdir "$T/stubs"
+  printf '#!/bin/bash\nexit 1\n' > "$T/stubs/git"; chmod 755 "$T/stubs/git"
+  if PATH=$T/stubs:$PATH upd enable "$A" > "$T/out" 2>&1; then fail "enable with no git"; fi
+  has "fetch main from https://github.com/"
+}
+
+# All users can read the source, so it must not hold a password.
+test_enable_refuses_a_secret() {
+  local u before
+  before=$(cat "$R/etc/agent-sign/update/source")
+  rm "$T/sandbox-ran"
+  for u in https://me:s3cret@example.invalid/x.git https://s3cret@example.invalid/x.git ssh://me:s3cret@example.invalid/x.git; do
+    if upd enable "$A" --repo "$u" > "$T/out" 2>&1; then fail "enable took $u"; fi
+    has "holds a password or a token"
+    ! grep -q s3cret "$T/out" || fail "the output has the secret"
+  done
+  [ ! -e "$T/sandbox-ran" ] || fail "a refused URL reached the sandbox"
+  eq "$(cat "$R/etc/agent-sign/update/source")" "$before" source
+  # These hold no secret. The stub of git fails, so nothing is fetched.
+  mkdir "$T/stubs"
+  printf '#!/bin/bash\nexit 1\n' > "$T/stubs/git"; chmod 755 "$T/stubs/git"
+  for u in ssh://git@example.invalid/x.git git@example.invalid:x.git https://example.invalid/a@b:c.git; do
+    if PATH=$T/stubs:$PATH upd enable "$A" --repo "$u" > "$T/out" 2>&1; then fail "the stub of git"; fi
+    has "fetch main from $u"
+  done
+}
+
 test_up_to_date() {
   check; eq $rc 0 rc; has "up to date at $A"
   status; has "ok: up to date"; has "Installed commit: $A"

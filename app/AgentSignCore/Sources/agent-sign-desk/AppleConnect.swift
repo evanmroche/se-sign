@@ -68,7 +68,7 @@ struct AppleConnect {
                 if e.status == 429 || e.status >= 500 { return .waiting("Cannot reach Apple", .noAnswer) }
                 // This key may not read: the iPhone says when it has the version.
                 UpdateWorker.log("App Store Connect gives no answer about the upload (HTTP \(e.status))")
-                return .inTestFlight(nil)
+                return .cannotAsk
             } catch { return .waiting("Cannot reach Apple", .noAnswer) }
         }
         return .processing

@@ -5,7 +5,8 @@ import XCTest
 @testable import agent_sign_desk
 
 private let c0 = String(repeating: "a", count: 40), c1 = String(repeating: "b", count: 40), c2 = String(repeating: "c", count: 40)
-private let releases = [c0: "1.4.0", c1: "1.5.0", c2: "1.6.0"]
+private let c3 = String(repeating: "d", count: 40)
+private let releases = [c0: "1.4.0", c1: "1.5.0", c2: "1.6.0", c3: "1.7.0"]
 
 /// Relays, a Mac, and an iPhone that behave like the real ones, with a clock that the test moves.
 @MainActor
@@ -120,8 +121,15 @@ private final class Worker: FleetWorker {
 
     func deskVersion() async -> String { "\(releases[running]!)+\(running)" }
     func crashed(_ t: FleetPlan.Target) -> Bool { deskCrashes }
-    func standing(_ k: FleetPlan.Kind, commit: String, _ t: FleetPlan.Target) async -> FleetPlan.Standing { commit < t.commit ? .behind : .current }
-    func check() async { look() }
+    /// The clone has what the last check of this desk brought.
+    func standing(_ k: FleetPlan.Kind, commit: String, _ t: FleetPlan.Target) async -> FleetPlan.Standing {
+        commit > max(t.commit, target?.commit ?? "") ? .unknown : commit < t.commit ? .behind : .current
+    }
+    var checks = 0
+    func check() async {
+        checks += 1
+        if problem == nil { look() }
+    }
     func requests() -> [FleetPlan.Request] {
         defer { asked = [] }
         return asked
@@ -273,7 +281,7 @@ final class FleetStateTests: XCTestCase {
 
     func testRelayThatRolledBack() async {
         begin()
-        w.relays["vm"]!.result = "the new relay did not answer"
+        w.relays["vm"]!.result = "the relay at \(c1) did not stay up. Rolled back. \(c1) is skipped until a newer release."
         await run(86400 / 2)
         XCTAssertEqual(state("rk-vm"), .failed)
         XCTAssertEqual(w.relays["vm"]!.asks, 1, "not again for the same release")
@@ -283,6 +291,52 @@ final class FleetStateTests: XCTestCase {
         XCTAssertTrue(f.retry("vm"))
         await run(1200) { allDone }
         XCTAssertTrue(allDone, f.overall)
+    }
+
+    /// The module proxy is away for an hour: the desk tries again by itself.
+    func testRelayThatCannotBuildForAWhile() async {
+        begin()
+        w.relays["vm"]!.result = "could not get the Go toolchain or the modules for \(c1). The next check tries again."
+        await run(3600)
+        XCTAssertEqual(state("rk-vm"), .failed)
+        XCTAssertTrue((3...5).contains(w.relays["vm"]!.asks), "\(w.relays["vm"]!.asks)")
+        w.relays["vm"]!.result = "ok"
+        await run(3600) { allDone }
+        XCTAssertTrue(allDone, f.overall)
+    }
+
+    /// The timer of a relay finds a release before the desk does.
+    func testRelayThatIsNewerThanTheDesk() async {
+        for automatic in [true, false] {
+            begin(automatic: automatic)
+            for r in w.relays.values { r.commit = c1 }
+            (w.desk, w.phone) = (c1, c1)
+            boot(automatic: automatic)
+            await run(120)
+            XCTAssertTrue(allDone, f.overall)
+            // No answer from the source at first.
+            d.problem = "x"
+            (w.newest, w.relays["vm"]!.commit) = (c2, c2)
+            let checks = d.checks, lines = w.log.count
+            await run(1500)
+            XCTAssertEqual(d.checks - checks, 3, "one in 10 minutes")
+            XCTAssertEqual(part("rk-vm").detail, "Checking for a newer release")
+            XCTAssertEqual(w.relays["vm"]!.asks, 0)
+            d.problem = nil
+            await run(660)
+            XCTAssertEqual(f.rollout.target?.commit, c2)
+            XCTAssertEqual(state("rk-vm"), .current)
+            XCTAssertEqual(w.relays["vm"]!.asks, 0)
+            XCTAssertFalse(w.log[lines...].contains { $0.contains("vm ") && $0.contains("failed") })
+        }
+        // A commit that no check brings starts one check only.
+        begin()
+        w.desk = c1
+        boot()
+        (w.relays["vm"]!.commit, w.relays["vm"]!.result) = (c3, "x")
+        await run(3 * 3600)
+        XCTAssertEqual(d.checks, 1)
+        XCTAssertGreaterThan(w.relays["vm"]!.asks, 0, "then it is a relay that is behind")
     }
 
     func testRelayAwayThenBack() async {
@@ -679,6 +733,41 @@ final class FleetStateTests: XCTestCase {
         installFromTestFlight()
         await run(120)
         XCTAssertTrue(allDone, f.overall)
+    }
+
+    /// With Touch ID for each upload, nobody can ask Apple after some minutes. Apple can refuse the build then.
+    func testNobodyCanAskApple() async {
+        for automatic in [true, false] {
+            beginTestFlight(ask, automatic: automatic)
+            w.answer = .cannotAsk
+            f.updateAll()
+            await run(300)
+            f.sendPhone()
+            await run(300)
+            XCTAssertEqual(state("iphone"), .waiting)
+            XCTAssertEqual(part("iphone").reason, .sent)
+            XCTAssertTrue(FleetPlan.words(part("iphone")).contains("1.5.0 was sent to Apple. When TestFlight shows it"))
+            await run(2 * 86400)
+            XCTAssertTrue(part("iphone").next!.contains("choose Retry"))
+            f.updateAll()
+            await run(3600)
+            XCTAssertEqual(d.actions.filter { $0 == .archivePhone }.count, 1, "Update everything builds no second one")
+            // Retry builds it again, also when the first try fails.
+            d.result = { $0 == .archivePhone ? .failed("x", next: nil) : nil }
+            f.retry("iphone")
+            await run(20)
+            XCTAssertEqual(state("iphone"), .failed)
+            d.result = { _ in nil }
+            f.retry("iphone")
+            await run(600)
+            XCTAssertEqual(part("iphone").reason, .ready)
+            f.sendPhone()
+            await run(300)
+            XCTAssertEqual(w.apple.keys.sorted(), ["2.0", "2.1"])
+            installFromTestFlight()
+            await run(120)
+            XCTAssertTrue(allDone, f.overall)
+        }
     }
 
     func testAppleDoesNotFinish() async {

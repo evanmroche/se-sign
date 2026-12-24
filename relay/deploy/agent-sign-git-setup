@@ -131,7 +131,9 @@ rc=0
 keys=$(SSH_AUTH_SOCK=$SOCK ssh-add -L 2>&1) || rc=$?
 # 1 = the relay answered with no keys.
 [ "$rc" -le 1 ] || { echo "The relay at $SOCK does not answer: $keys" >&2; exit 1; }
-key=$(printf '%s\n' "$keys" | grep ' iphone-agent-sign-git$' | head -1 || true)
+# A paired device writes its key's comment. Take only a line with exactly this comment, because
+# the line goes into a file that a shell runs.
+key=$(printf '%s\n' "$keys" | LC_ALL=C grep '^ecdsa-sha2-nistp256 [A-Za-z0-9+/=]* iphone-agent-sign-git$' | head -1 || true)
 [ -n "$key" ] || { echo "The relay at $SOCK lists no iphone-agent-sign-git key. Pair the phone first." >&2; exit 1; }
 # The YubiKey's git key comes from the desk signer, with the comment yubikey-yk-git.
 prefer=
@@ -140,7 +142,7 @@ if printf '%s\n' "$keys" | grep -q ' yubikey-yk-git$'; then
 fi
 if [ "$mode" = env ]; then
   # GIT_CONFIG_* outranks every git config file (git 2.31 and later).
-  # The key line holds no single quote, so single quotes are safe here.
+  # The grep above lets no single quote into the key line, so single quotes are safe here.
   echo "export SSH_AUTH_SOCK='$SOCK'"
   if [ -n "$prefer" ]; then
     echo "export GIT_CONFIG_COUNT=4"

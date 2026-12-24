@@ -978,6 +978,14 @@ final class UpdateWorkerTests: XCTestCase {
         let t = FleetPlan.Target(commit: ids[1], release: "1.5.0")
         XCTAssertEqual(d.target, t)
         XCTAssertNil(d.problem)
+        // A click while a check runs looks again after that check.
+        let first = u.lastChecked
+        let timer = Task { await u.check(automatic: true) }
+        while u.phase != .checking { await Task.yield() }
+        await d.check()
+        XCTAssertNotEqual(u.phase, .checking)
+        XCTAssertNotEqual(u.lastChecked, first)
+        _ = await timer.value
         let version = await d.deskVersion()
         XCTAssertEqual(ReleaseVersion(version)?.commit, ids[0])
         let standing = await d.standing(.relay, commit: ids[0], t)
@@ -998,7 +1006,7 @@ final class UpdateWorkerTests: XCTestCase {
         // In the mode `ask`, with no token, there is no question to Apple.
         let up = FleetPlan.Upload(commit: ids[1], release: "1.5.0", number: "2.0", sha256: "", started: Date(), sent: Date())
         let asked = await d.run(.askApple(up), t) { _ in true }
-        XCTAssertEqual(asked, .inTestFlight(nil))
+        XCTAssertEqual(asked, .cannotAsk)
         let gone = await d.run(.ask("rk"), t) { _ in true }
         XCTAssertEqual(gone, .failed("this Mac is no longer paired with it", next: nil))
         // The tree has no install.sh: the build of the desk fails, and the installed app stays.

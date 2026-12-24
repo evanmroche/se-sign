@@ -8,8 +8,8 @@ Report a security problem in private: see [SECURITY.md](SECURITY.md).
 - For a larger change, open an issue first.
 - Read [docs/design.md](docs/design.md). It is the contract between the relay and the devices. When
   you change what goes over the wire, change that file in the same pull request.
-- Keep old versions in mind. An upgrade must not need a new pairing, and stored files must load from
-  the old format. New fields are optional.
+- Keep the release before in mind. An update must not need a new pairing, and a new relay must accept
+  the apps of that release. New fields are optional, and stored files without them must load.
 - Do not put personal data in the repo: no real host names, addresses, team IDs, device IDs, or
   keys. Use `example.com`, `10.0.0.x`, and the names that the docs use.
 
@@ -35,16 +35,19 @@ job passes. A pull request from a fork can wait until the owner allows the run.
 | Static checks | `staticcheck ./...` and `govulncheck ./...` in `relay/` | The versions in `ci.yml` |
 | Fuzz tests | `.github/scripts/fuzz.sh 20s` | Go |
 | Shell scripts | `.github/scripts/shellcheck.sh` | shellcheck, the version in `ci.yml` |
+| Workflow files | `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` | Go |
 | Shell tests | `.github/scripts/shell-tests.sh` | bash |
 | The keys that sign updates | `.github/scripts/allowed-signers.sh` | git, ssh-keygen |
 | Login, certificate, and git signature, end to end | `e2e/run.sh test` | Docker and Go |
 | Swift tests | `cd app/AgentSignCore && swift test` | A Mac |
 | Apps | `app/desk/check.sh` | A Mac with Xcode and XcodeGen |
+| The iPhone app as for the App Store, unsigned | `app/build.sh archive-check` | A Mac with Xcode and XcodeGen |
+| APIs that need a reason in the privacy manifest | `app/check-app.sh --source` | python3 |
 
 Tests need no signing key of yours and no running relay. Unset `SSH_AUTH_SOCK` when it points at a
 real relay.
 
-These tests run only when you ask for them, because they need Docker:
+These tests need Docker. CI runs them, and the shell tests above skip them:
 
 ```sh
 contrib/tests/containers.sh                                        # the cap and the unlock helper on two distributions
@@ -61,8 +64,10 @@ AGENT_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh    # the
 - A check refuses data that it does not fully understand. Text that the relay's machine chose is
   labeled as its claim.
 - Do not write request data, payloads, PINs, or tokens to a log.
+- A new API from Apple's list of APIs that need a reason also needs that reason in the
+  `PrivacyInfo.xcprivacy` of `app/App/`, `app/Service/`, and `app/Content/`.
 - Add a line to "Next release" in [CHANGELOG.md](CHANGELOG.md) when a user or an operator can notice
-  the change. Do not describe how to attack an older version.
+  the change. Do not describe how to attack an earlier release.
 - Write docs, messages, and commit messages in short, plain sentences: active voice, one idea in
   each sentence, at most 25 words.
 - One topic for each commit. The subject says what the commit does:
@@ -91,11 +96,13 @@ This is not a release, so nothing installs it.
 
 ### Make a release
 
-The updaters install the newest commit of `main` only when its subject starts with
-`Agent Sign release: ` and a trusted key signed it.
+A release is a signed, newest commit of `main` with the subject `Agent Sign release: <version>`. The
+version is 1 to 3 numbers with periods, higher than the last one, for example `1.4.0`. A text can follow
+it. Every part reports this version. [docs/operations.md](docs/operations.md#what-gets-installed) says
+what the updaters check.
 
-1. In `CHANGELOG.md`, put the date in the heading: `## Release of 2026-01-31`. Add a new, empty
-   `## Next release` above it.
+1. In `CHANGELOG.md`, put the version and the date in the heading: `## 1.4.0, 2026-01-31`. Add a new,
+   empty `## Next release` above it.
 2. Push the commits to a branch, not to `main`:
 
    ```sh
@@ -107,8 +114,8 @@ The updaters install the newest commit of `main` only when its subject starts wi
    before you approve:
 
    ```sh
-   git commit --allow-empty -S -m "Agent Sign release: clearer cards and safer updates"
-   .github/scripts/allowed-signers.sh --tip
+   git commit --allow-empty -S -m "Agent Sign release: 1.4.0"
+   .github/scripts/allowed-signers.sh --tip      # checks the signature and the version
    git push origin HEAD:refs/heads/release-next
    ```
 
@@ -121,10 +128,10 @@ The updaters install the newest commit of `main` only when its subject starts wi
    git merge-base --is-ancestor origin/main HEAD && git push origin HEAD:main
    ```
 
-7. On one relay, run `sudo agent-sign-update now`, then `sudo agent-sign health`. When it is good, let the
-   others update.
-8. Push no other commit to `main` until every relay and desk has the release. A newer commit that is
-   not a release hides it.
+7. On one relay, run `sudo agent-sign-update now`, then `sudo agent-sign health`. When it is good, run
+   `agent-sign-desk update now` on the Mac for the other parts.
+8. Push no other commit to `main` until every part has the release. A newer commit that is not a release
+   hides it.
 
 A key that this release removes from `allowed_signers` cannot sign it. See "Replace a key" in
 [docs/operations.md](docs/operations.md#replace-a-key).

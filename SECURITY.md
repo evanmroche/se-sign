@@ -7,10 +7,9 @@ vulnerability"). Do not open a public issue for a security problem.
 
 ## Supported versions
 
-Only the newest release gets fixes. A release is a commit on `main` with a subject that starts with
-`Agent Sign release: `. Update the relays, the desk, and the phone when a new one comes out.
-[CHANGELOG.md](CHANGELOG.md) lists the changes, and
-[docs/operations.md](docs/operations.md#upgrade-from-the-version-before) has the steps.
+Only the newest release gets fixes. Update the relays, the desk, and the phone when a new one comes out.
+[CHANGELOG.md](CHANGELOG.md) lists the changes, and [docs/operations.md](docs/operations.md#update) has
+the steps.
 
 ## What Agent Sign protects
 
@@ -24,13 +23,22 @@ Only the newest release gets fixes. A release is a commit on `main` with a subje
   calling program, the folder, the repo's remote) is labeled as the server's claim.
 - **The link between phone and relay.** The phone pins the relay's Ed25519 key at pairing and drops
   any response the relay did not sign. A Secure Enclave transport key signs every phone call: the
-  relay's ID, the method, the path, a time, a nonce, and a hash of the body. So a call works once,
-  at one relay, for about 2 minutes.
+  relay's ID, the method, the path, a time, a nonce, the app's version, and a hash of the body. So a
+  call works once, at one relay, for about 2 minutes.
+- **The pairing.** The relay's signed answer names the exact call that it took. So a proxy that swaps
+  the keys on the way does not get past the device. The relay can still hold the wrong keys then, until
+  you run `agent-sign unpair`.
+- **Your notifications.** Apple sees a fixed text, the time, the push address, and the app's bundle ID.
+  It does not see the relay's name or the request ID, once the app has given the relay a notification
+  key. The app does that when you open it.
 - **Time limits.** The SSH server refuses new logins with a certificate after the time that you
   picked. With the session cap from `contrib/`, it also ends open sessions then. This holds for a
   target user with no root rights. See below for root.
 - **Updates.** The relay and the desk install only a release that a key in their own pinned list
-  signed. The list changes only through such a release, or by your hand.
+  signed. The list changes only through such a release, or by your hand. A paired device, or a relay
+  that somebody took over, can only ask the updater for a check. It cannot name a release, turn updates
+  on, or clear the tries of a failed release. The versions that parts report are for display and
+  planning only.
 
 ## What it does not protect
 
@@ -64,8 +72,15 @@ Only the newest release gets fixes. A release is a commit on `main` with a subje
 - **The build on a Linux server.** With automatic updates, a user with no rights builds the relay
   there. Root later runs that program, for example with `sudo agent-sign pair`. So the Go toolchain on
   the server is trusted.
-- **Your Apple developer team.** Any app signed by the same team can claim the app's keychain
-  group. Do not let untrusted code be signed with the team that builds Agent Sign.
+- **A user in the relay's group can hold back updates.** An update never fails a pending request. So
+  requests without a break stop it. `agent-sign-update status` says so after a day.
+- **Your Apple account is a second trust root.** Any app signed by the same team can claim the app's
+  keychain group. Whoever can sign and upload as your team can replace the app on your phone, and that
+  app decides what a card shows. The phone does not check the signature of the release. Do not let
+  untrusted code be signed with the team that builds Agent Sign.
+- **The upload key for TestFlight.** The Mac's Secure Enclave seals it, and each upload needs Touch ID.
+  During an upload the open key is in a private folder for Apple's tool, and a program that runs as you
+  can copy it. The checks of `app/build.sh upload` stop an accident, not such a program.
 - **A local process on your Mac.** With `agent-sign-mac on`, every ssh login asks first, and so does
   every git signature when `gpg.format` is `ssh`. A program that runs as you can still talk to the
   macOS ssh-agent directly. The route gives you sight and a veto over normal use, not a wall against
@@ -78,7 +93,8 @@ Only the newest release gets fixes. A release is a commit on `main` with a subje
 ## What the owner must do
 
 - Keep a second way in to each server.
-- Treat a backup of `relay.key` and `pairing.json` as a secret.
+- Treat a backup of `relay.key` and `pairing.json` as a secret. Whoever has `pairing.json` can read and
+  make the sealed notifications, but cannot approve or sign.
 - After a loss, unpair the device and remove its keys from every place that trusts them.
 - On GitHub, block force pushes to `main`, and require the CI job `check`.
 

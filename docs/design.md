@@ -1,8 +1,8 @@
 # Agent Sign: system design and protocol
 
-Status: version 1, with request authentication v2. This file is the contract between the relay
-(`relay/`, Go), the iPhone app, and Agent Sign Desk (`app/`, Swift). Change it first, then the code
-on both sides. To install and run Agent Sign, read [operations.md](operations.md).
+This file is the contract between the relay (`relay/`, Go), the iPhone app, and Agent Sign Desk
+(`app/`, Swift). It describes protocol 1. Change it first, then the code on both sides. To install
+and run Agent Sign, read [operations.md](operations.md).
 
 ## Overview
 
@@ -10,16 +10,16 @@ on both sides. To install and run Agent Sign, read [operations.md](operations.md
 agent on a server (ssh, git, an unlock helper)
    |  SSH_AUTH_SOCK=/run/agent-sign/agent.sock          (ssh-agent protocol)
    v
-agent-sign relay on the VM  ----- APNs push: request ID only ----->  iPhone
-   ^                                                                |
-   |  HTTPS through a reverse proxy (private network)                 |
-   +---- GET /v1/requests/{id}, POST /v1/requests/{id}/answer <-----+
+agent-sign relay on the VM  ----- APNs push: sealed request ID ----->  iPhone
+   ^                                                                    |
+   |  HTTPS through a reverse proxy (private network)                   |
+   +---- GET /v1/requests/{id}, POST /v1/requests/{id}/answer <---------+
 ```
 
 1. A client (`ssh`, `ssh-keygen -Y sign`) asks the relay's agent socket for a signature.
-2. The relay stores a request and sends an APNs push that holds the request ID only.
-3. The notification service extension fetches the request, checks the relay's signature on it,
-   runs the checks, and writes the banner text.
+2. The relay stores a request and sends an APNs push. It holds the request ID, sealed for the phone.
+3. The notification service extension opens the push, fetches the request, and checks the relay's
+   signature on it. It then runs the checks and writes the banner text.
 4. The owner presses and holds the banner. The content extension fetches the request again,
    runs the checks again, and shows the card.
 5. **Approve** signs with the Face ID key in the content extension and posts the signature.
@@ -54,6 +54,10 @@ A change of the Face ID enrolment makes the three signing keys unusable. iOS del
 the owner removes the passcode. The app does not detect a new enrolment, and it never replaces a
 key by itself. The owner taps **Replace all keys**, then installs the new public keys everywhere.
 The transport key stays, so the relays still know the phone and get the new public keys.
+
+The app also makes one **notification key** for each relay: 32 random bytes that seal the relay's
+pushes to this phone (see "Push"). It is in the same keychain group, readable after the first unlock,
+on this device only.
 
 To replace a key, the app first makes a trial key with the same settings. It deletes the old key
 only when that worked.
@@ -106,7 +110,7 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 {
   "code": "<b64url>",
   "device": "iPhone",
-  "apns_token": "<hex>",
+  "apns_token": "",
   "apns_env": "development",
   "transport_key": "<b64 X9.63 uncompressed P-256 point, 65 bytes>",
   "keys": {
@@ -120,11 +124,30 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 - `keys` maps a key name to its `authorized_keys` line. Names are 1 to 32 characters of
   `a-z`, `0-9`, and `-`. The relay accepts any names, from 1 to 16 keys, and does not give them a
   meaning: the phone decides what each key may sign (see "Adding a method").
-- `apns_env` is `development` (Debug builds) or `production` (Release builds, TestFlight).
+- A comment has at most 64 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, `@`, and `-`. The comment
+  `iphone-agent-sign-<name>` is only for the key with that name, and `iphone-agent-sign-ca` is only for
+  `ssh-ca`. The relay answers `400` to any other comment. People and scripts find a key by its comment.
+- `apns_token` is empty from the app and the desk. The app sends its address later with
+  `POST /v1/token`, when it knows how the relay sends pushes.
+- `apns_env` is `production` for a build from TestFlight or the App Store, and `development` for a
+  build from Xcode (Debug and Release). The desk sends `development`.
 - A relay holds up to 4 devices. "Several signer devices" says when a pairing replaces a device,
   and when it gets `409`.
-- The response is `{"relay": "<name>", "rk": "<rk>"}`, signed like every relay response. The app
-  compares `rk` with the key in the link.
+- The response is signed like every relay response:
+
+  ```json
+  {"relay": "<name>", "rk": "<rk>", "body_sha256": "<hex>", "protocol": 1, "push": {"mode": "direct", ...}}
+  ```
+
+  `push` is the object in "The status of a relay".
+- The device compares `rk` with the key in the link.
+- `body_sha256` is the SHA-256 of the body that the relay took. The device compares it with the body
+  that it sent, because a proxy could put its own keys in an unsigned call. When it is missing or
+  different, the device keeps no pairing. The owner then runs `sudo agent-sign unpair`, which removes
+  every device, and pairs each one again. After any other pairing error, look at
+  `sudo agent-sign devices`.
+- A device keeps a pairing with a relay that has a higher `protocol`, and tells the owner to update
+  the app.
 - `agent-sign unpair` removes every device. The agent then lists no keys.
 
 ## Relay responses
@@ -143,56 +166,46 @@ Errors are JSON too: `{"error": "<text>"}` with a 4xx or 5xx status, and they ar
 
 - The signature does not cover the HTTP status. So a success needs a 2xx status, a body with the
   form of a success, and no `error` in it.
+- Clients ignore a field that they do not know, and accept state texts that they do not know.
 - Any other path gets a `404` `{"error":"not found"}` with no signature. This includes a request
   ID that is not 22 base64url characters. So the relay never signs text that a caller chose.
 - The app follows no redirect. An answer may have at most 4 MiB, or 32 MiB for `GET /v1/requests`.
 
 ## Phone authentication
 
-Every call except `POST /v1/pair` carries three headers:
+Every call except `POST /v1/pair` carries four headers:
 
 ```
-Agent-Sign-Time:  <Unix seconds>
-Agent-Sign-Nonce: <b64url 16 random bytes>
-Agent-Sign-Auth:  <b64 DER ECDSA P-256 SHA-256 signature by the transport key>
+Agent-Sign-Time:    <Unix seconds>
+Agent-Sign-Nonce:   <b64url 16 random bytes>
+Agent-Sign-Version: <version of the app>
+Agent-Sign-Auth:    <b64 DER ECDSA P-256 SHA-256 signature by the transport key>
 ```
 
-The signed bytes (version 2) are:
+The signed bytes are:
 
 ```
-agent-sign-phone-v2\n<rk>\n<METHOD>\n<path>\n<time>\n<nonce>\n<hex SHA-256 of the body>
+agent-sign-phone-v1\n<rk>\n<METHOD>\n<path>\n<time>\n<nonce>\n<version>\n<hex SHA-256 of the body>
 ```
 
-`rk` binds the call to one relay. The body is empty for `GET` and `DELETE`, so its hash is the
-SHA-256 of zero bytes. There is no version header.
+- `rk` binds the call to one relay.
+- The version is `<release>+<commit, 40 lowercase hex>`, or `<release>+dev` for a build with no known
+  commit. It has at most 80 characters of `A-Z`, `a-z`, `0-9`, `.`, `+`, and `-`. The relay shows it
+  and never decides by it.
+- The body is empty for `GET` and `DELETE`, so its hash is the SHA-256 of zero bytes.
 
 The relay accepts a time within 120 seconds of its clock. It refuses a nonce that it saw in the
 last 10 minutes. It keeps the nonces in memory, and the nonces of applied `/v1/keys` and
 `/v1/token` calls also in `pairing.json`, so they count after a restart too.
 
-On a failure the relay answers `401` `{"error":"unauthorized"}`. When a paired device signed the
-call but the clocks differ too much, the answer names the cause and the relay's time:
+On a failure, also for a missing or bad header, the relay answers `401`
+`{"error":"unauthorized","protocol":1}`. A device that meets a higher `protocol` there shows
+`<relay> is newer than this app`. When a paired device signed the call but the clocks differ too
+much, the answer names the cause and the relay's time:
 
 ```json
 {"error": "unauthorized: the clocks of this device and the relay differ by more than 2 minutes", "time": 1797465600}
 ```
-
-### Version 1
-
-Version 1 has the same headers. Its text starts with `agent-sign-phone-v1\n<METHOD>` and has no
-`rk`. It exists only so that the parts can be updated one at a time.
-
-- **Relay:** it tries version 2 first, then version 1. The first good version 2 call of a device
-  marks that device in `pairing.json` (`"auth": 2`). The relay then refuses version 1 from it. A
-  pairing that replaces the device starts again without the mark.
-- **App and desk:** they send version 2 first. After a signed `401` they try version 1 once. When
-  that works, they send version 1 first for 10 minutes. The time is in memory only.
-- **The mark on the device:** the first version 2 success sets `authV2Since` in the stored relay.
-  A version 2 success more than 1 hour later sets `authV2`. A version 1 success before that clears
-  `authV2Since`. A device never sends version 1 to a marked relay. A new pairing has no mark.
-
-The hour gives an update of the relay time to roll back. "Going back to an earlier version" in
-`operations.md` says what the marks mean for the owner.
 
 ## API
 
@@ -200,11 +213,13 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 
 | Method and path | Body | Response |
 |-----------------|------|----------|
-| `POST /v1/pair` | pairing body above | `{"relay","rk"}` |
-| `POST /v1/token` | `{"apns_token","apns_env"}` | `{"ok": true}` |
+| `POST /v1/pair` | pairing body above | `{"relay","rk","body_sha256","protocol","push"}` |
+| `POST /v1/token` | `{"apns_token","apns_env","notify_key"?,"app"?}`, see "The push address" | `{"ok": true}` |
 | `POST /v1/keys` | `{"keys": {"<name>": "<authorized_keys line>", ...}}` | `{"ok": true, "keys": ["<name>", ...]}`, sorted |
 | `POST /v1/presence` | `{"active": true\|false, "keys": ["<name>", ...]}` | `{"ok": true}` |
 | `DELETE /v1/device` | none | `{"ok": true}` |
+| `GET /v1/status` | none | see "The status of a relay" |
+| `POST /v1/update` | none | the same object, see "Updates" |
 | `GET /v1/requests` | none | `{"requests": [Request, ...]}`, pending ones only, oldest first |
 | `GET /v1/requests/{id}` | none | `Request`, in any state, kept 10 minutes after it ends |
 | `POST /v1/requests/{id}/answer` | `{"approve": true, "signature": "<b64 signature blob>"}` or `{"approve": false}` | `Request` with its new state |
@@ -220,18 +235,76 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 - A time in the past counts: at or after `expires`, an answer gets `409`, also when the machine
   slept until then.
 
+### The push address
+
+The app sends `POST /v1/token` after a pairing, and again when a value changed or when the relay
+reports `no_address`.
+
+| Field | What |
+|-------|------|
+| `apns_token` | The hex token from iOS. Empty: this phone wants no banners from this relay. |
+| `apns_env` | `development` or `production` |
+| `notify_key` | The notification key, b64 of 32 bytes. Without it, the relay forgets the key and sends open pushes. |
+| `app` | `{"channel","build","ends"}`, for display and planning only. Without it, the relay keeps the last report. |
+
+- `channel` is `xcode`, `testflight`, or `appstore`. `build` matches `^[1-9][0-9]{0,8}(\.[0-9]{1,4})?$`.
+  `ends` is the Unix time when iOS stops the app, or 0. The app leaves it out when it does not know it.
+- A bad `notify_key` gets `400`. The relay leaves out a bad `app` and logs it.
+- `409` answers a token with a `notify_key` when the config has no `apns` block.
+- The app gives a token only to a relay with `push.mode` `direct` and the app's own bundle ID as
+  `topic`. Any other relay gets an empty token. While iOS has given the app no token, the app sends
+  nothing.
+- At most 16 relays get a notification key.
+- The app asks Apple for its channel only while it is on the screen and a relay is paired. So a relay
+  can get the address first, and `app` in a second call.
+
+### The status of a relay
+
+Any paired device can ask. The answer is for display and planning only.
+
+```json
+{
+  "version": "1.4.0", "commit": "<40 hex, or dev>", "os": "linux", "started": 1797465600, "protocol": 1,
+  "update": {"mode": "on", "state": "idle", "target": "", "error": "", "checked": 1797465600},
+  "pending": 0,
+  "devices": [
+    {"device": "iPhone", "version": "1.4.0+<commit>", "seen": 1797465600,
+     "channel": "testflight", "build": "1234.0", "ends": 1805241600}
+  ],
+  "push": {"mode": "direct", "topic": "com.example.agentsign", "state": "ok", "error": ""}
+}
+```
+
+- `pending` counts the open requests of all devices.
+- `seen` is the last call of the device. When it is before `started`, it comes from `pairing.json`, and
+  the device can have called later than that. 0 means no call yet.
+- `channel`, `build`, and `ends` are there only after an `app` report.
+- `update.mode` is `on`, `off`, or `local` (the desk on the same Mac installs this relay).
+- `update.state` is `idle`, `checking`, `building`, `waiting`, `installing`, `failed`, or `not_release`.
+  `target` is the commit that it is about. `error` is one line of at most 200 characters.
+- When the relay cannot use the state of its updater, `mode` is `off` and `error` is `the relay cannot
+  read the state of the updater`. That does not mean that updates are off.
+- `push` is for the device that asks. Without an `apns` block it is
+  `{"mode":"off","state":"off","error":""}`.
+
+| `push.state` | When |
+|--------------|------|
+| `ok` | The relay has the address and the notification key |
+| `no_address` | No token, no notification key, or Apple said that the token is dead |
+| `failing` | The last push failed, or the APNs key for this phone's environment did not load |
+
 ### Errors
 
 | Status | When |
 |--------|------|
-| `400` | A bad body, a bad key set, a bad signature, or a bad certificate |
+| `400` | A bad body, a body where none belongs, a bad key set, a bad signature, or a bad certificate |
 | `401` | `bad pairing code` (wrong, used, or over 10 minutes old), or a call that "Phone authentication" refuses |
 | `403` | The source address is not in `allow_from` |
 | `404` | No such request for this device, or a path that does not exist |
 | `405` | A method that the path does not have |
 | `409` | See below |
 | `413` | A body over 64 KiB |
-| `500` | The relay could not save `pairing.json`. For `DELETE /v1/device`, the device is blocked all the same. |
+| `500` | The relay could not save `pairing.json`. For `DELETE /v1/device`, the device is blocked all the same. For `POST /v1/update`, see "Updates". |
 
 The `409` cases:
 
@@ -240,6 +313,9 @@ The `409` cases:
 | `POST /v1/pair` | `device name <x> is taken by another device. Unpair it first, or pair under another name.` | Unpair the old device, or use another name |
 | `POST /v1/pair`, `POST /v1/keys` | `key name <x> is held by another device`, `key <x> is held by another device` | Delete the key on one device, or use another label |
 | `POST /v1/pair` | `the relay holds 4 devices already` | Unpair one |
+| `POST /v1/token` | `this relay sends no banners: its config has no apns block` | Set up push, or use the relay without it |
+| `POST /v1/update` | `automatic updates are off on this server. Turn them on there: sudo agent-sign-update enable <commit>` | Run that on the server |
+| `POST /v1/update` | `Agent Sign Desk on this Mac updates this relay` | Update it from that desk |
 | `answer` | The `Request` in its current state | Nothing. The request has ended. |
 
 A pairing code stays usable after a `409`, and nothing changes.
@@ -406,13 +482,13 @@ state per connection.
 
 | Message | Answer |
 |---------|--------|
-| `REQUEST_IDENTITIES` | Every paired key, sorted by name, with the comment from its line. None if not paired. |
+| `REQUEST_IDENTITIES` | Every paired key, sorted by name, with the comment from its line. A stored comment that breaks the rule in "Relay identity and pairing" shows as `key-<name>`. None if not paired. |
 | `SIGN_REQUEST` for a paired key | Waits for the device (`timeout_seconds`), then the signature or `FAILURE` |
 | `SIGN_REQUEST` for another key | `FAILURE` |
 | extension `session-bind@openssh.com` | The relay verifies the bind signature, stores the bind on the connection, `SUCCESS`. A bad bind: `FAILURE`. |
 | extension `payload@agent-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
 | extension `cert@agent-sign.evanmroche.com` | One certificate from one key. See "Method `ssh-ca`". |
-| extensions `pick@`, `sign-any@`, and `cert-any@agent-sign.evanmroche.com` | See "Picking the signer by presence" and "Signing with whichever device answers first" |
+| extensions `sign-any@` and `cert-any@agent-sign.evanmroche.com` | See "Signing with whichever device answers first" |
 | anything else (add, remove, lock, other extensions) | `FAILURE` |
 
 - After any refused `session-bind`, the connection gets no signature and no certificate, and later
@@ -450,7 +526,7 @@ and `chain` still have values.
 | Payloads | 16 per uid. The oldest goes first. |
 | Candidate names in one list | 8 |
 | HTTP connections | 256 per source address, 4096 in total, 32 for sources that `allow_from` refuses |
-| Journal lines for refusals, connections, and picks | 10 per uid in 10 seconds, then one line with the number left out |
+| Journal lines for refusals and connections | 10 per uid in 10 seconds, then one line with the number left out |
 | Journal lines for refused HTTP calls | One a minute for each reason |
 
 The first refusal by the total limit in a window sends one ntfy message. So does the first refusal
@@ -462,9 +538,13 @@ of each uid by its own limit.
 
 1. It reads the one file to sign and sends it to `$SSH_AUTH_SOCK` with the
    `payload@agent-sign.evanmroche.com` extension. If that fails, it exits 1 and signs nothing.
-2. With `agent-sign.prefer` (or `$AGENT_SIGN_PREFER`) set, it sends `sign-any` and writes the signature
-   file itself. See "Signing with whichever device answers first".
-3. With no preference, it runs `/usr/bin/ssh-keygen` with the same arguments.
+2. With `$AGENT_SIGN_PREFER` or git's `agent-sign.prefer` set, it sends `sign-any`. It checks the
+   signature against the returned key, and writes the armored `FILE.sig` as `ssh-keygen` does.
+3. With no preference, it runs `/usr/bin/ssh-keygen` with the same arguments. It does so too when the
+   relay answers `FAILURE` to `sign-any`, because then no device was asked.
+
+When a device was asked and nobody approved (`EXTENSION_FAILURE`), it exits 1. So the owner is not
+asked a second time.
 
 `-Y sign` takes `-n <namespace>`, one file, and the options `-f`, `-O`, `-U`, `-q`, and `-v`. The
 file must not be the key file. With stdin, several files, no `-n`, or another option, the wrapper
@@ -480,42 +560,91 @@ in them. A relay that refuses the remote gets the payload alone.
 
 The relay sends to `api.push.apple.com` (production) or `api.sandbox.push.apple.com`
 (development), as `apns_env` says, over HTTP/2 with a token from the `.p8` key (ES256 JWT). It
-renews the token every 50 minutes of wall-clock time, so time asleep counts.
+renews the token every 50 minutes of wall-clock time, so time asleep counts. One key serves both
+environments, unless the config has `apns.sandbox` for `development`.
 
 ```
 apns-topic: <bundle id>
 apns-push-type: alert
 apns-priority: 10
 apns-expiration: <request expires>
-apns-collapse-id: <request id>
+apns-collapse-id: <the first 32 characters of b64url(SHA-256(blob))>
 ```
 
 ```json
 {
   "aps": {
-    "alert": {"title": "Agent Sign", "body": "New request from build-vm"},
+    "alert": {"title": "Agent Sign", "body": "A request is waiting. Open Agent Sign."},
     "sound": "default",
     "mutable-content": 1,
     "interruption-level": "time-sensitive",
     "category": "SIGN_REQUEST",
     "thread-id": "agent-sign"
   },
-  "rid": "<request id>",
-  "rk": "<rk>"
+  "b": "<b64 blob>"
 }
 ```
 
 Without an APNs key, the relay still works: the request waits in the app's list.
 
+### The blob
+
+Apple sees only the fixed text and the blob. The blob is AES-256-GCM with the notification key:
+`nonce (12) || ciphertext || tag (16)`, with the additional data `agent-sign-push-blob-v1`. The text
+is JSON that spaces fill to 128 bytes, so each blob has 156 bytes:
+
+```json
+{"v": 1, "op": "new", "rid": "<request id>", "rk": "<rk>", "exp": 1797465660}
+```
+
+`op` is `new`, or `end` for a clear push. `exp` is when the request expires. The Go and Swift tests
+share the vectors in `relay/internal/pushwire/testdata/blob.json`.
+
+**The open form** is for a phone that has given the relay no notification key. This is so before the
+owner opens a new install of the app. The alert says `New request from <relay>`. The push has `rid`, `rk`,
+and `exp` in place of `b`, and the collapse ID is the request ID. Apple then sees these values.
+
+### On the phone
+
+- One function (`PushWire.open`) reads each push. When `b` is there, only `b` counts. A blob counts
+  only when its `rk` belongs to the key that opened it.
+- The service extension writes `rid`, `rk`, and `exp` into the banner in place of `b`. So the card, a
+  tap, and the cleanup need no key.
+- Nothing in a push is proof. The card comes only from the signed answer of the pinned relay.
+
+| Push | Banner |
+|------|--------|
+| No key opens it, or its relay is not paired | `Not from a paired relay. Ignored.`, with no sound and no card |
+| `exp` in a sealed push is in the past | `This request has ended.` |
+| No request in it | `A push with no request in it.` |
+| The keychain or the relay list cannot be read | The fixed text. This is so after a restart, until the first unlock. |
+
+A new pairing makes a new notification key. The phone keeps the key before it until 24 hours after
+the relay took the new one, for pushes that are on their way.
+
+### Tries and errors
+
 - Each push gets up to 3 tries of 5 seconds each. The relay tries again after a network error or a
-  5xx answer. It tries once more after a `429`, and obeys `Retry-After` when it fits.
-- When APNs refuses the token as expired or invalid, the relay makes a new one and tries again.
+  5xx answer. It tries once more after a `429`, and obeys `Retry-After` when it fits. All tries make
+  one banner.
+- When APNs refuses the JWT as expired or invalid, the relay makes a new one and tries again.
 - A `410`, or a `400` with `BadDeviceToken` or `DeviceTokenNotForTopic`, means that the device
-  token is dead. The relay drops it and reports push as off. The app sends a new token when iOS
-  gives it one, and at each pairing.
-- The alert push stops when the request ends. The clear push goes out after the alert push is over.
+  token is dead. The relay drops it and reports `no_address`. The app then sends its address again, at
+  most once in 10 minutes.
 - An ntfy message goes out when push to a device fails 3 times in a row, or when Apple refuses its
   token. `agent-sign health` and `agent-sign devices` show the last error.
+
+### Clearing banners
+
+- When a request ends for any reason, each device that got an alert for it gets a background push:
+  `apns-push-type: background`, priority 5, kept for 10 minutes. Its body is
+  `{"aps":{"content-available":1},"b":"<blob with op end>"}`. The open form has
+  `"clear":"<rid>","rk":"<rk>"` in place of `b`, and the collapse ID `<rid>-clear`.
+- The alert push stops when the request ends. The clear push goes out after the alert push is over. A
+  device that got no alert gets no clear push.
+- The app removes the delivered banner of that request. iOS may delay or drop background pushes. So
+  the app (when it comes to the front) and the service extension (on each new push) also remove
+  every banner whose `exp` has passed.
 
 ## The relay's files
 
@@ -528,13 +657,16 @@ Without an APNs key, the relay still works: the request waits in the app's list.
 | `device`, `apns_token`, `apns_env`, `transport_key`, `keys` | As in the pairing body |
 | `paired` | When the device paired, Unix time |
 | `relay` | The relay's name at that time |
-| `auth` | `2` after the first version 2 call |
-| `calls` | The nonces of the last applied `/v1/keys` and `/v1/token` calls |
+| `version`, `seen` | The last version that the device sent, and when it first sent that one. The time of the last call is only in memory. |
+| `calls` | The nonces of the last applied `/v1/keys` and `/v1/token` calls, 64 at most |
 | `push_off` | Why and when the relay dropped the push token |
+| `notify_key` | The notification key, a secret |
+| `no_banners` | The device sent an empty token |
+| `app` | The last `app` report |
 
-The last four fields are optional. A file from an older relay loads with no new pairing, also the
-format with one device. An older relay ignores the fields that it does not know. The first start
-after an update can write the file again, to store the relay's name.
+The fields from `relay` on are optional. A file without them loads, and so does the format with one
+device in place of the list. A relay ignores the fields that it does not know, and drops them when it
+writes the file.
 
 The relay writes the file in one rename. When it cannot save the removal of a device, it blocks the
 device at once and tries to save again each minute.
@@ -550,15 +682,63 @@ answers with one JSON line:
 
 | Line | Answer |
 |------|--------|
-| `pair` | `{"ok":true,"link":"agentsign://pair?..."}` |
+| `pair` | `{"ok":true,"link":"agentsign://pair?...","rk":"<rk>"}` |
 | `unpair`, `unpair <device>` | `{"ok":true}` |
-| `devices` | `{"ok":true,"devices":[{"device","transport_fp","keys","push","paired","push_ok","push_at","push_error"}]}` |
-| `status` | `{"ok":true,"pending":0}` |
+| `devices` | `{"ok":true,"devices":[{"device","transport_fp","keys","push","paired","version","seen","seen_saved","push_ok","push_at","push_error"}]}` |
+| `status` | `{"ok":true,"pending":0,"version":"<release>+<commit>","update":{...}}`, with `update` as in "The status of a relay" |
 | `health` | `{"ok":true,"problems":["<text>", ...]}` |
 | any error | `{"ok":false,"error":"<text>"}` |
 
-The three `push_` fields after `paired` are there only after a push. The updater reads the output
-`pending N` of `agent-sign status`, so that output must not change.
+The three `push_` fields are there only after a push. `seen_saved` is there, and true, when `seen` comes
+from `pairing.json`. The updaters and install scripts read the first line of `agent-sign status`, so it
+must stay `pending N`.
+
+## Updates
+
+A release is a signed commit. [operations.md](operations.md#what-gets-installed) has the rules.
+Every part checks a release again before it builds or installs it. The desk sends no code, URL,
+branch, or commit to a relay.
+
+### The updater of a Linux relay
+
+- `POST /v1/update` asks for a check now. The relay has no right to install anything. It writes
+  `/run/agent-sign/update-request`, and a systemd path unit starts the updater.
+- The relay starts the updater at most once in 10 minutes. A call within that time gets `200` with the
+  present state, and starts nothing. `agent-sign-update-request.service` holds the same limit as root.
+- A request that comes during a check starts one more check after it.
+- A device cannot turn updates on, name a release, or clear the tries of a failed release.
+- `500` `the relay cannot read the state of the updater. Run on the server: sudo agent-sign-update now`,
+  or `the relay could not start the updater`.
+
+| File | Written by | Read by |
+|------|------------|---------|
+| `/run/agent-sign/update-request` | The relay. The unit removes it as the user `agent-sign`. | Nobody. Its presence is the message. Root never opens it, because the relay's user controls the folder. |
+| `/run/agent-sign-update/status.json` | The updater, as root, in one rename | The relay. It is the `update` object. No file means that updates are off. |
+
+The updater puts no URL and no path in `error`. The relay reports a state that it does not know as
+`checking`. `agent-sign.service` keeps `/run/agent-sign` over a restart, so a request is not lost in an
+update.
+
+### The order of the desk
+
+The desk keeps every part on the newest release that it has verified: the Linux relays together, then
+the relay on its own Mac, then itself, then the iPhone app.
+
+- A part is up to date when it runs the release or a newer commit. It is also up to date when nothing
+  that it is built from changed since its commit.
+- A part that fails or is away does not stop the others. When no relay gives a signed answer, the desk
+  and the iPhone wait.
+- A Linux relay is done when it reports the release and answers for 60 seconds. It has 45 minutes.
+- An open request, an open card, or a key change goes first. After 45 minutes the other parts go on.
+- The versions that other parts report decide only what to show and what to ask. They never skip a
+  check and never start a step back.
+- `rollout.json` holds the state, so an update goes on after a restart, a sleep, or a crash. Each step
+  can run twice without harm. A file without the optional fields loads.
+- The iPhone app is built only from the verified source. For TestFlight, the desk saves the build
+  number and the hash before the upload. It sends nothing when it cannot save them, or when a newer
+  release came during Touch ID.
+- The desk's client for App Store Connect can only read, and only `/v1/apps/{id}`, `/v1/builds`, and
+  `/v1/buildUploads/{id}`.
 
 ## Adding a method
 
@@ -684,8 +864,7 @@ made, and its key ID ends in ` once`.
 writes the certificate. It waits 75 seconds, and `sign-any` in the git wrapper waits 90. That is why
 `timeout_seconds` must be from 10 to 70. With a comma list (`-key yk-ca,ssh-ca`) it sends
 `cert-any@agent-sign.evanmroche.com`: every device that holds a candidate gets the request, and the
-first approval wins. An older relay without `cert-any` gets a pick and a request to the picked key.
-The unlock helper (`contrib/vm/agent-sign-unlock`) makes an ephemeral Ed25519 key in the user's runtime
+first approval wins. The unlock helper (`contrib/vm/agent-sign-unlock`) makes an ephemeral Ed25519 key in the user's runtime
 directory and gets a certificate for it. It opens the master with it, then deletes the private key.
 The master's timer ends at `valid_before`. The helper opens one master for each host at a time. A
 second call waits for the first.
@@ -693,7 +872,7 @@ second call waits for the first.
 Git signing does not use certificates. `git` verifies with the commit's own timestamp, which
 the signer controls, so a certificate window would not limit when a signature was made.
 
-## Several signer devices (`2026-12-16`)
+## Several signer devices
 
 A relay can pair more than one signer device: the iPhone, and the owner's Mac with its
 YubiKey (`agent-sign-desk`). Each device holds its own named keys. A request goes only to the
@@ -708,9 +887,6 @@ device that holds the requested key.
   transport key and all its signing keys again, needs `agent-sign unpair <device>` first.
 - Key names and key blobs must be unique across devices. A pairing that reuses one of another
   device gets `409`. So does a fifth device.
-- `agent-sign devices` lists the paired devices (name, transport key fingerprint, key names, push,
-  and pairing time). `agent-sign unpair` with no argument removes every device.
-  `agent-sign unpair <device>` removes that one.
 
 ### Requests
 
@@ -720,7 +896,6 @@ device that holds the requested key.
 - The phone authentication headers name no device: the relay finds the device by the transport
   key that verifies the signature. `GET /v1/requests` returns only that device's pending
   requests. `GET /v1/requests/{id}` and `answer` on another device's request answer `404`.
-- The Request object gains `"device": "<device name>"`.
 
 ### The desk signer (`agent-sign-desk`, macOS)
 
@@ -762,11 +937,10 @@ device that holds the requested key.
 - For `yk-ca` the desk builds the certificate as the phone does (table above), for the time picked
   on the card. The ssh-agent signs its bytes with the 9d key. See "One time".
 
-## Picking the signer by presence (`2026-12-16`)
+## Picking the signer by presence
 
-A git signature can go to whichever device the owner is at: the YubiKey at the desk when the
-owner is at the Mac, the phone otherwise. The Mac's own Secure Enclave keys stay available but are
-never picked by default.
+The desk tells each relay whether the owner is at the Mac. The relay uses this to choose which devices
+it asks, and when each one gets its push. See "Signing with whichever device answers first".
 
 ### Presence
 
@@ -782,28 +956,15 @@ never picked by default.
   answers `400` only for a malformed report, a name that comes twice, or more than 16 names.
 - The relay keeps the last report per device, with its own receive time. A report older than 20
   seconds counts as inactive. A new pairing, an unpair, and a new key drop the report. A push token
-  update keeps it. The phone never reports, and counts as the fallback.
+  update keeps it. The phone never reports.
 
-### The pick
+## Signing with whichever device answers first
 
-- Agent extension `pick@agent-sign.evanmroche.com`. Contents: `string` with candidate key names in
-  order, comma-separated (for example `yk-git,git`). The relay answers `SUCCESS` followed by
-  `string key name`, `string public key blob` for the first candidate whose device is active
-  and lists that key. If none is, it answers with the **last** candidate (the fallback). Unknown
-  names are skipped. No valid candidate: `FAILURE`.
-- A pick makes no request and needs no device. The journal gets one `pick` line.
-- A pick is the fallback for a relay without `sign-any` or `cert-any`. The git wrapper then writes
-  the picked key to a `0600` temp file and runs `ssh-keygen` with it. If the pick fails, it signs
-  with `user.signingkey`.
-- `agent-sign-git-setup` sets `agent-sign.prefer` to `yk-git,git` when the relay lists both keys.
-- Every candidate must be a GitHub signing key, and an `allowed_signers` line wherever
-  signatures are verified. Register `yk-git` (the YubiKey's PIV 9c key) both ways too.
-
-## Signing with whichever device answers first (`2026-12-16`)
-
-The pick above guesses where the owner is. A git signature goes to every device at once instead,
-and the first answer decides. Any of the keys may sign, because the sshsig blob does not
-name the key, and every candidate is a GitHub signing key.
+A git signature can go to every device at once, and the first answer decides. Any of the keys may
+sign, because the sshsig blob does not name the key. So every candidate must be a signing key on
+GitHub, and in `allowed_signers` wherever signatures are verified. `agent-sign-git-setup` sets
+`agent-sign.prefer` to `yk-git,git` when the relay lists both keys. "The git wrapper" says what the
+client does.
 
 ### The request
 
@@ -827,20 +988,12 @@ name the key, and every candidate is a GitHub signing key.
   key names (`yk-ca,ssh-ca`), `string public key blob`. The reply is `SUCCESS`, `string key name`,
   `string certificate blob`. The failures are the same as for `sign-any`.
 
-### Push
+### When each device gets its push
 
 - When the owner is at one of the devices asked (a fresh active presence report that lists its key),
   the other devices wait. They get their push after 15 seconds, and only if the request is still
   open. So the phone stays quiet while the owner approves at the Mac, and buzzes if the owner walks
   away. With no active device, every push goes at once.
-
-### The git wrapper
-
-- With `agent-sign.prefer` set, `agent-sign-git` builds the sshsig blob from the file and `-n` namespace,
-  and sends `sign-any`. It checks the signature against the returned key and writes the armored
-  `FILE.sig` itself, as `ssh-keygen -Y sign` does. It does not run `ssh-keygen`.
-- `FAILURE` (an older relay) falls back to the pick and `ssh-keygen`. `EXTENSION_FAILURE` (denied
-  or expired) exits 1, so the owner is not asked a second time.
 
 ### The desk
 
@@ -865,18 +1018,7 @@ name the key, and every candidate is a GitHub signing key.
   never suggested. Trust saves the pin in `pins.json` and checks the request again.
 - Return approves and Esc denies. The key still needs a YubiKey touch or Touch ID afterwards.
 
-## Clearing banners (`2026-12-16`)
-
-- The alert push carries `exp`, when the request expires.
-- When a request ends for any reason, the relay sends each device that got an alert for it a
-  background push (`apns-push-type: background`, priority 5,
-  `{"aps":{"content-available":1},"clear":"<rid>","rk":"<rk>"}`). A device that got no alert
-  gets no clear push.
-- The app removes the delivered banner of that request. iOS may delay or drop background pushes. So
-  the app (when it comes to the front) and the service extension (on each new push) also remove
-  every banner whose `exp` has passed.
-
-## Loading the YubiKey from the desk (`2026-12-16`)
+## Loading the YubiKey from the desk
 
 - The desk counts the YubiKey keys as available while a Yubico USB device (vendor `0x1050`) is
   plugged in. The ssh-agent does not have to hold them. After 2 failed PIN tries it does not.
@@ -895,7 +1037,7 @@ name the key, and every candidate is a GitHub signing key.
 - The library is `/usr/local/lib/libykcs11.dylib` (the macOS ssh-agent refuses one under
   `/opt/homebrew`), or `$AGENT_SIGN_PKCS11`.
 
-## Adding and deleting keys (`2026-12-17`)
+## Adding and deleting keys
 
 The owner can add and delete single keys on the iPhone and on the desk. The device does not pair
 again.
@@ -942,7 +1084,7 @@ The name of a key tells its kind. The checks find the kind from the name.
   setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
   asks for the PIN.
 
-## Offline fallback (`2026-12-19`)
+## Offline fallback
 
 A desk that pairs with a relay on the same Mac must still sign when the Mac has no internet.
 The ts.net URL can fail then: Tailscale loses its peer list when it restarts offline. Some

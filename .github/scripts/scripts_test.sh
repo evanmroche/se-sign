@@ -46,6 +46,10 @@ chmod +x ./*_test.sh
 want 0 "1 passed, 1 with skips" "shell-tests.sh counts skips" "$here/shell-tests.sh"
 printf '#!/bin/sh\necho "the reason"; exit 3\n' > a_test.sh
 want 1 "the reason" "shell-tests.sh prints a failure" "$here/shell-tests.sh"
+# shellcheck disable=SC2016
+printf '#!/bin/bash\nfor s in HUP INT TERM; do (trap "exit 7" $s; kill -$s $BASHPID; exit 0); [ $? = 7 ] || { echo "no trap for $s"; exit 1; }; done\n' > a_test.sh
+want 0 "1 passed" "shell-tests.sh gives a test its signals back" \
+  bash -c 'trap "" HUP INT TERM; exec "$1"' sh "$here/shell-tests.sh"
 printf '#!/bin/sh\n' > a_test.sh
 chmod -x a_test.sh
 want 1 "not executable" "shell-tests.sh refuses a test that it cannot run" "$here/shell-tests.sh"
@@ -69,6 +73,13 @@ signed() { git -c gpg.format=ssh -c user.signingkey="$T/key" commit -q --allow-e
 echo "owner namespaces=\"git\" $(cat "$T/key.pub")" > allowed_signers
 git add . && signed one
 want 0 "signed by a key in allowed_signers" "allowed-signers.sh accepts a signed tip" "$here/allowed-signers.sh" --tip
+signed "Agent Sign release: 1.4.0 clearer cards"
+want 0 "1.4.0 clearer cards" "allowed-signers.sh --tip accepts a release with a version" "$here/allowed-signers.sh" --tip
+for subject in "clearer cards" "v1.4.0" "1.4.0-rc1"; do
+  signed "Agent Sign release: $subject"
+  want 1 "the release has no version" "allowed-signers.sh --tip refuses the release '$subject'" "$here/allowed-signers.sh" --tip
+done
+signed one
 git commit -q --allow-empty -m two
 want 0 " one" "allowed-signers.sh accepts a signed commit in the history" "$here/allowed-signers.sh"
 want 1 "the newest commit has no signature" "allowed-signers.sh --tip refuses an unsigned tip" "$here/allowed-signers.sh" --tip
