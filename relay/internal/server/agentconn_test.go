@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
 	"net"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/se-sign/relay/internal/caller"
 	"github.com/evanmroche/se-sign/relay/internal/sshwire"
 )
 
@@ -117,14 +117,31 @@ func TestEarlyMessageIsKept(t *testing.T) {
 }
 
 func TestApprovedReplyNotDelivered(t *testing.T) {
-	logs := &syncBuf{}
-	s := &Server{Log: log.New(logs, "", 0)}
-	st := &agentConn{made: "abc", approved: true}
-	s.agent.work.Add(1)
-	s.replied(st, syscall.EPIPE)
-	s.agent.work.Wait()
-	if !strings.Contains(logs.String(), "id=abc approved, but the client did not get the reply") || st.made != "" {
-		t.Fatalf("log %q", logs.String())
+	for _, approve := range []bool{true, false} {
+		h := newHarness(t, nil)
+		h.pair()
+		c := dialAgent(t, h.sock)
+		data := []byte("lost")
+		sendFrame(t, c, signMsg(h.loginPub, data))
+		r := h.waitPending(1)[0]
+		// The relay cannot write to c any more, but it still sees an open connection.
+		if err := c.(*net.UnixConn).CloseRead(); err != nil {
+			t.Fatal(err)
+		}
+		sig := ""
+		if approve {
+			sig = sigBlob(t, h.login, data)
+		}
+		if st, b := h.answer(r.ID, approve, sig); st != 200 {
+			t.Fatalf("answer: %d %s", st, b)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		h.s.Shutdown(ctx)
+		cancel()
+		line := "request id=" + r.ID + " approved, but the client did not get the reply: "
+		if got := strings.Contains(h.logs.String(), line); got != approve {
+			t.Errorf("approve %v: line %v:\n%s", approve, got, h.logs.String())
+		}
 	}
 }
 
@@ -162,6 +179,51 @@ func TestOwnCapComesBeforeTotalCap(t *testing.T) {
 	}
 	if why := h.s.addConn(2); why != "" {
 		t.Fatalf("other uid: %s", why)
+	}
+}
+
+// A connection over a cap is closed before the slower look at the caller's process.
+func TestCapsComeBeforeTheCallerLookup(t *testing.T) {
+	for name, limit := range map[string]func(*Server){
+		"uid":   func(s *Server) { s.agentMaxUID = 1 },
+		"total": func(s *Server) { s.agentMax = 1 },
+	} {
+		h := newHarness(t, nil)
+		var looks atomic.Int32
+		h.s.mu.Lock()
+		limit(h.s)
+		h.s.agent.lookup = func(c *net.UnixConn) (caller.Info, error) {
+			looks.Add(1)
+			return caller.Get(c)
+		}
+		h.s.mu.Unlock()
+		if !answers(dialAgent(t, h.sock)) {
+			t.Fatalf("%s: no answer", name)
+		}
+		for i := 0; i < 3; i++ {
+			if !closedByRelay(dialAgent(t, h.sock)) {
+				t.Fatalf("%s: connection over the cap was not closed", name)
+			}
+		}
+		if n := looks.Load(); n != 1 {
+			t.Errorf("%s: %d lookups, want 1", name, n)
+		}
+	}
+}
+
+func TestRefusedRequestLinesAreLimited(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	other, _ := ssh.NewPublicKey(&p256(t).PublicKey)
+	c := dialAgent(t, h.sock)
+	for i := 0; i < logBurst+5; i++ {
+		sendFrame(t, c, signMsg(other, []byte("x")))
+		if b := recvFrame(t, c); !bytes.Equal(b, failure) {
+			t.Fatalf("reply %x", b)
+		}
+	}
+	if n := strings.Count(h.logs.String(), "result=refused(unknown key)"); n != logBurst {
+		t.Fatalf("%d lines, want %d", n, logBurst)
 	}
 }
 

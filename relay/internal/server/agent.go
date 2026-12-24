@@ -77,7 +77,7 @@ const (
 )
 
 // agentState is the part of Server that only the agent socket uses. The zero value is
-// ready to use. Server.mu guards everything but work.
+// ready to use. Server.mu guards everything but work and lookup.
 type agentState struct {
 	stopping  bool                 // Shutdown started: make no new requests
 	logged    map[uint32]int       // refusal lines per uid in the current logWindow
@@ -85,6 +85,8 @@ type agentState struct {
 	// work counts the requests whose reply is not written yet, and the push goroutines.
 	// Add to it only with mu held and stopping false.
 	work sync.WaitGroup
+	// lookup replaces caller.Get in a test. nil means caller.Get. Set it before the first connection.
+	lookup func(*net.UnixConn) (caller.Info, error)
 }
 
 // agentConn is the state the relay keeps per agent connection.
@@ -168,7 +170,11 @@ func (s *Server) handleAgentConn(nc net.Conn) {
 		return
 	}
 	defer s.dropConn(uid)
-	info, err := caller.Get(uc)
+	lookup := s.agent.lookup
+	if lookup == nil {
+		lookup = caller.Get
+	}
+	info, err := lookup(uc)
 	if err != nil {
 		s.logLimited(uid, "agent: no caller credentials: %v", err)
 		return
