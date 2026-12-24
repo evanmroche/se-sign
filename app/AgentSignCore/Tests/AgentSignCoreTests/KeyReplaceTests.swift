@@ -16,7 +16,8 @@ final class KeyReplaceTests: XCTestCase {
         Keys.createRandomKey = { [unowned self] q, e in
             var a = q as! [String: Any]
             guard var priv = a[kSecPrivateKeyAttrs as String] as? [String: Any], let t = tag(priv) else {
-                return SecKeyCreateRandomKey(q, e)
+                XCTFail("a key without a tag")
+                return nil
             }
             XCTAssertEqual(a.removeValue(forKey: kSecAttrTokenID as String) as? String, kSecAttrTokenIDSecureEnclave as String)
             XCTAssertNotNil(priv.removeValue(forKey: kSecAttrAccessControl as String))
@@ -60,7 +61,10 @@ final class KeyReplaceTests: XCTestCase {
 
         let make = Keys.createRandomKey
         defer { Keys.createRandomKey = make }
-        Keys.createRandomKey = { _, e in _ = make([:] as CFDictionary, e); return nil }
+        Keys.createRandomKey = { _, e in
+            e?.pointee = .passRetained(CFErrorCreate(nil, kCFErrorDomainOSStatus, Int(errSecInteractionNotAllowed), nil))
+            return nil
+        }
         XCTAssertThrowsError(try Keys.create(k))
         XCTAssertEqual(Keys.publicPoint(k), old)
 
