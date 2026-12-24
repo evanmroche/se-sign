@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"os"
@@ -508,5 +509,42 @@ func TestControlDevices(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.s.stateDir, "pairing.json")); !os.IsNotExist(err) {
 		t.Fatal("pairing.json still there")
+	}
+}
+
+// The signed answer to a pairing names the body that the relay took. So a device notices when a
+// proxy changed one key, and when a proxy answers with an older, signed answer.
+func TestPairAnswerNamesTheBody(t *testing.T) {
+	h := newHarness(t, nil)
+	phone := newSigner(t, "iphone", "login", "ssh-ca")
+	pair := func(change func(body []byte) []byte) (sent []byte, answer string) {
+		t.Helper()
+		key, code := h.newLink()
+		h.relayPub = key // raw checks the signature of the answer
+		sent = phone.body(code)
+		st, b := h.raw("POST", "/v1/pair", change(sent), nil)
+		var r map[string]string
+		if err := json.Unmarshal(b, &r); st != 200 || err != nil || r["rk"] != h.s.RK() || r["relay"] != "test-relay" {
+			t.Fatalf("pair: %d %s", st, b)
+		}
+		return sent, r["body_sha256"]
+	}
+	hexSum := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
+
+	sent, first := pair(func(b []byte) []byte { return b })
+	if first != hexSum(sent) {
+		t.Fatalf("answer %q for the body %s", first, sent)
+	}
+	// The same device and the same keys, with a new code: the older answer does not fit.
+	sent, second := pair(func(b []byte) []byte { return b })
+	if second != hexSum(sent) || second == first {
+		t.Fatalf("second answer %q, first %q", second, first)
+	}
+	other := newSigner(t, "iphone", "ssh-ca")
+	sent, got := pair(func(b []byte) []byte {
+		return bytes.Replace(b, []byte(authorizedLine(phone.pub("ssh-ca"), "")), []byte(authorizedLine(other.pub("ssh-ca"), "")), 1)
+	})
+	if got == "" || got == hexSum(sent) {
+		t.Fatalf("a changed key gives the answer %q", got)
 	}
 }

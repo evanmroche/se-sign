@@ -428,7 +428,10 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string,
 	s.prunePresenceLocked()
 	s.mu.Unlock()
 	s.Log.Printf("paired device=%q env=%s replaced=%d devices=%d", nd.Device, nd.APNsEnv, len(gone), len(next))
-	s.writeJSON(w, path, http.StatusOK, map[string]string{"relay": s.cfg.Name, "rk": s.rk})
+	// The signed answer names the exact body the relay took, with its one-time code. The device
+	// compares it with the body it sent, so a proxy cannot change a key on the way.
+	sum := sha256.Sum256(body)
+	s.writeJSON(w, path, http.StatusOK, map[string]string{"relay": s.cfg.Name, "rk": s.rk, "body_sha256": hex.EncodeToString(sum[:])})
 }
 
 // handleToken updates the push token of the device that signed the call.
