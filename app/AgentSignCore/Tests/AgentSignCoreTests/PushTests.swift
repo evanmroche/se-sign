@@ -3,11 +3,23 @@ import Foundation
 import XCTest
 @testable import AgentSignCore
 
+/// Defaults in memory. A real suite leaves a file in ~/Library/Preferences, also when it is empty.
+final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    override func object(forKey k: String) -> Any? { lock.withLock { values[k] } }
+    override func data(forKey k: String) -> Data? { object(forKey: k) as? Data }
+    override func string(forKey k: String) -> String? { object(forKey: k) as? String }
+    override func stringArray(forKey k: String) -> [String]? { object(forKey: k) as? [String] }
+    override func set(_ v: Any?, forKey k: String) { lock.withLock { values[k] = v } }
+    override func removeObject(forKey k: String) { lock.withLock { values[k] = nil } }
+}
+
 /// The push from the relay's sealed bytes to the relay it belongs to, the notification keys, and
 /// what the app tells each relay about its banners.
 final class PushTests: XCTestCase {
     let signer = FallbackTests.SoftSigner()
-    let suite = "agent-sign-test-\(UUID().uuidString)"
     let topic = "com.example.agentsign"
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let app = AppBuild(channel: "testflight", build: "1234.0", ends: 1_807_776_000)
@@ -21,7 +33,7 @@ final class PushTests: XCTestCase {
 
     override func setUpWithError() throws {
         RelayClient.resetRoutes()
-        Store.testDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        Store.testDefaults = try XCTUnwrap(MemoryDefaults(suiteName: nil))
         func account(_ q: CFDictionary) -> String { (q as! [String: Any])[kSecAttrAccount as String] as! String }
         Keys.copyMatching = { [unowned self] q, out in
             let d = q as! [String: Any]
@@ -55,7 +67,6 @@ final class PushTests: XCTestCase {
     }
 
     override func tearDown() {
-        Store.testDefaults?.removePersistentDomain(forName: suite)
         Store.testDefaults = nil
         Keys.copyMatching = SecItemCopyMatching
         Keys.addItem = SecItemAdd
