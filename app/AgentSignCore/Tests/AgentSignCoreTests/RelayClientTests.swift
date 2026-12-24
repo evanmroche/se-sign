@@ -422,7 +422,9 @@ final class RelayClientTests: XCTestCase {
         var once = true
         f.handler = { _ in defer { once = false }; return once ? .hangUp : nil }
         _ = try await c.pending()
-        XCTAssertEqual(f.calls.count, 2)
+        // On a Mac, URLSession sends a GET again by itself, with the used nonce. The relay refuses
+        // that copy, so only calls with a fresh nonce count.
+        XCTAssertEqual(f.calls.compactMap(\.version).count, 2)
         XCTAssertEqual(local.calls.count, 0)
         XCTAssertEqual(c.routes().map(\.1), [.main, .local])
     }
