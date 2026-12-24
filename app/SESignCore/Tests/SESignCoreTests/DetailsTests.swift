@@ -21,7 +21,8 @@ final class DetailsTests: XCTestCase {
             .init("", "Caller", "ssh < agent", .vmSays),
         ])
         let compact = v.visibleRows(showDetails: false).map(\.label)
-        XCTAssertEqual(compact, ["User", "Key", "Host", "Service", "Caller"])
+        // "User" is essential, so it does not use up one of the two other rows.
+        XCTAssertEqual(compact, ["User", "Key", "Session", "Host", "Service", "Caller"])
         XCTAssertTrue(v.hasDetails)
         XCTAssertEqual(v.visibleRows(showDetails: true).count, 7)
     }

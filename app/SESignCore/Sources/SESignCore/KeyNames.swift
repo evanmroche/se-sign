@@ -35,20 +35,23 @@ public enum KeyNames {
     public static let phonePrefix = ""
     public static let macPrefix = "mac-"
 
-    /// True when `name` passes the relay's rule.
+    /// True when `name` passes the relay's rule. It looks at bytes: as a Character, "1" with a
+    /// combining mark or a keycap also sorts between "0" and "9".
     public static func isValidRelayName(_ name: String) -> Bool {
-        !name.isEmpty && name.count <= maxLength && name.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+        (1...maxLength).contains(name.utf8.count) && name.unicodeScalars.allSatisfy { isLetterOrDigit($0) || $0 == "-" }
     }
+
+    private static func isLetterOrDigit(_ u: Unicode.Scalar) -> Bool { ("a"..."z").contains(u) || ("0"..."9").contains(u) }
 
     /// Makes a label safe for a name: lowercase, every run of other characters becomes one "-",
     /// no "-" at either end. "Work Laptop!" becomes "work-laptop". Empty when nothing is left.
     public static func slug(_ label: String) -> String {
         var out = ""
         var dash = false
-        for ch in label.lowercased() {
-            if ("a"..."z").contains(ch) || ("0"..."9").contains(ch) {
+        for u in label.lowercased().unicodeScalars {
+            if isLetterOrDigit(u) {
                 if dash && !out.isEmpty { out.append("-") }
-                out.append(ch)
+                out.unicodeScalars.append(u)
                 dash = false
             } else {
                 dash = true

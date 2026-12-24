@@ -31,6 +31,11 @@ public struct SSHReader {
         return v
     }
 
+    public mutating func uint64() throws -> UInt64 {
+        let high = UInt64(try uint32())
+        return high << 32 | UInt64(try uint32())
+    }
+
     public mutating func raw(_ n: Int) throws -> Data {
         guard n >= 0, remaining >= n else { throw WireError("short read: \(n) bytes") }
         defer { offset += n }
@@ -49,10 +54,9 @@ public struct SSHReader {
 
     /// An mpint as unsigned big-endian bytes with no leading zeros. Negative values are refused.
     public mutating func mpint() throws -> Data {
-        var d = [UInt8](try string())
+        let d = [UInt8](try string())
         if let first = d.first, first & 0x80 != 0 { throw WireError("negative mpint") }
-        while d.first == 0 { d.removeFirst() }
-        return Data(d)
+        return Data(d.drop(while: { $0 == 0 }))
     }
 }
 
@@ -85,8 +89,7 @@ public struct SSHWriter {
     /// Writes unsigned big-endian bytes as an mpint: no leading zeros, and a zero byte in front
     /// if the high bit is set.
     public mutating func mpint(_ unsigned: Data) {
-        var d = [UInt8](unsigned)
-        while d.first == 0 { d.removeFirst() }
+        var d = Array([UInt8](unsigned).drop(while: { $0 == 0 }))
         if let first = d.first, first & 0x80 != 0 { d.insert(0, at: 0) }
         string(Data(d))
     }

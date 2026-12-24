@@ -106,6 +106,22 @@ public struct CheckContext {
         self.hostPins = hostPins
         self.now = now
     }
+
+    /// True when a pinned host key already has this name. A second key under the same name can be
+    /// the same server (ed25519 and RSA), or another server that takes the name.
+    public func hostNameInUse(_ name: String) -> Bool {
+        hostPins.values.contains { $0.lowercased() == name.lowercased() }
+    }
+}
+
+extension SignRequest {
+    /// True when `id` has the form that every relay makes: 16 bytes as base64url, 22 characters.
+    /// The ID goes into a certificate's key ID, which the server's session cap reads, so any
+    /// other text is refused.
+    public var hasValidID: Bool {
+        guard id.utf8.count == 22, let b = Data(base64URL: id) else { return false }
+        return b.count == 16 && b.base64URL == id
+    }
 }
 
 /// One method: what one key may sign, and how the card shows it (design: "Adding a method").
@@ -174,6 +190,7 @@ public enum Checks {
                             relayName: relay.name)
         // The relay must be the one that signed the response.
         guard r.rk == relay.rk else { review.refuse("Request names another relay"); return review }
+        guard r.hasValidID else { review.refuse("Request ID is not valid"); return review }
         guard let data = Data(base64Encoded: r.data), let pk = Data(base64Encoded: r.publicKey) else {
             review.refuse("Request is not valid base64")
             return review
@@ -189,10 +206,11 @@ public enum Checks {
         if r.state != "pending" {
             // A sign-any request answered on another device ends as failed, with "approved on
             // <device>" or "denied on <device>". Say that, not "Failed".
-            if let res = r.result, res.hasPrefix("approved on ") || res.hasPrefix("denied on ") {
+            let result = r.result.map { ShownText.clean($0) }
+            if let res = result, res.hasPrefix("approved on ") || res.hasPrefix("denied on ") {
                 review.status = .finished(res.prefix(1).uppercased() + res.dropFirst())
             } else {
-                review.status = .finished(r.state.capitalized + (r.result.map { ": \($0)" } ?? ""))
+                review.status = .finished(ShownText.clean(r.state, max: 32).capitalized + (result.map { ": \($0)" } ?? ""))
             }
         } else if c.now.timeIntervalSince1970 >= Double(r.expires) {
             review.status = .finished("Expired")
@@ -207,65 +225,102 @@ public enum Checks {
         guard let c = r.caller else { return [] }
         var parts: [String] = []
         if let chain = c.chain, !chain.isEmpty {
-            parts.append(chain.prefix(3).joined(separator: " < ") + (chain.count > 3 ? " < ..." : ""))
+            parts.append(chain.prefix(3).map { ShownText.clean($0, max: 64) }.joined(separator: " < ") + (chain.count > 3 ? " < ..." : ""))
         }
-        if let u = c.user { parts.append("as \(u)") }
+        if let u = c.user { parts.append("as \(ShownText.clean(u, max: 64))") }
         guard !parts.isEmpty else { return [] }
         return [.init("terminal", "Caller", parts.joined(separator: ", "), .vmSays)]
     }
 }
 
 /// A git commit or tag object: header lines, a blank line, then the message.
+///
+/// The first header line decides the type, as it does for git: `tree` starts a commit, `object`
+/// starts a tag. Each type then has a fixed order of headers, the order git writes:
+/// - commit: `tree`, any number of `parent`, `author`, `committer`, then optional extra headers
+///   (`encoding`, `mergetag`, unknown ones), which the card warns about.
+/// - tag: `object`, `type`, `tag`, then an optional `tagger`, and nothing else.
+/// Any other order, a missing or repeated header, and a header of the other type are refused, so
+/// one object can never look like the other.
 public struct GitObject {
-    public var headers: [String: [String]] = [:]
-    public var subject = ""
-    public var bodyLines: [String] = []
-    public var isTag: Bool { headers["object"] != nil && headers["tree"] == nil }
+    public private(set) var headers: [String: [String]] = [:]
+    public private(set) var subject = ""
+    public private(set) var bodyLines: [String] = []
+    public private(set) var isTag = false
 
+    /// The headers with a fixed place. An extra header never has one of these names.
+    static let fixedHeaders: Set<String> = ["tree", "parent", "author", "committer", "object", "type", "tag", "tagger"]
+    /// The most different header names in one object. git writes fewer than ten.
+    static let maxHeaderNames = 64
+
+    /// Reads the lines as bytes, as git does: a combining mark after a space or a newline must
+    /// not change where a header starts or ends.
     public init?(_ data: Data) {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        let lines = text.components(separatedBy: "\n")
-        var i = 0
-        var lastKey: String?
-        while i < lines.count, !lines[i].isEmpty {
-            let line = lines[i]
-            if line.hasPrefix(" ") {
-                // A continuation line (mergetag, gpgsig). It belongs to the last header.
-                guard lastKey != nil else { return nil }
-            } else {
-                guard let sp = line.firstIndex(of: " ") else { return nil }
-                let k = String(line[..<sp])
-                headers[k, default: []].append(String(line[line.index(after: sp)...]))
-                lastKey = k
+        guard String(data: data, encoding: .utf8) != nil else { return nil }
+        let text = { (line: ArraySlice<UInt8>) in String(decoding: line, as: UTF8.self) }
+        let lines = [UInt8](data).split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        guard let end = lines.firstIndex(where: \.isEmpty) else { return nil }
+        var fields: [(name: String, value: String)] = []
+        for line in lines[..<end] {
+            if line.first == UInt8(ascii: " ") {
+                // A continuation line (mergetag, gpgsig). It belongs to the extra header before it.
+                guard let last = fields.last, !Self.fixedHeaders.contains(last.name) else { return nil }
+                continue
             }
-            i += 1
+            guard let sp = line.firstIndex(of: UInt8(ascii: " ")) else { return nil }
+            let name = text(line[..<sp]), value = text(line[(sp + 1)...])
+            fields.append((name, value))
+            headers[name, default: []].append(value)
+            guard headers.count <= Self.maxHeaderNames else { return nil }
         }
-        guard headers["tree"] != nil || headers["object"] != nil else { return nil }
-        let message = lines.dropFirst(i + 1)
-        let nonEmpty = message.drop(while: { $0.isEmpty })
-        subject = nonEmpty.first ?? ""
-        var rest = Array(nonEmpty.dropFirst())
-        while rest.first?.isEmpty == true { rest.removeFirst() }
-        while rest.last?.isEmpty == true { rest.removeLast() }
-        bodyLines = rest
+
+        var rest = fields[...]
+        func take(_ name: String) -> String? {
+            guard let f = rest.first, f.name == name, !f.value.isEmpty else { return nil }
+            rest.removeFirst()
+            return f.value
+        }
+        if fields.first?.name == "object" {
+            isTag = true
+            guard let object = take("object"), Self.isHash(object),
+                  let type = take("type"), ["commit", "tree", "blob", "tag"].contains(type),
+                  take("tag") != nil else { return nil }
+            _ = take("tagger")
+            guard rest.isEmpty else { return nil }
+        } else {
+            guard let tree = take("tree"), Self.isHash(tree) else { return nil }
+            while let parent = take("parent") {
+                guard Self.isHash(parent) else { return nil }
+            }
+            guard take("author") != nil, take("committer") != nil,
+                  !rest.contains(where: { Self.fixedHeaders.contains($0.name) }) else { return nil }
+        }
+
+        // Lines with only ASCII spaces count as blank, as they do for git. git keeps a line of
+        // other spaces (U+00A0, U+3000), so it stays here too. Slices only: removing lines from
+        // the front of an array one by one takes quadratic time.
+        let blank = { (line: ArraySlice<UInt8>) in line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D } }
+        let message = lines[(end + 1)...].drop(while: blank)
+        subject = message.first.map(text) ?? ""
+        var body = message.dropFirst().drop(while: blank)
+        while let last = body.last, blank(last) { body.removeLast() }
+        bodyLines = body.map(text)
+    }
+
+    /// A full object ID: SHA-1 or SHA-256, in lowercase hex.
+    static func isHash(_ s: String) -> Bool {
+        (s.utf8.count == 40 || s.utf8.count == 64)
+            && s.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains($0) }
     }
 
     /// "Alex Doe <a@x> 1797465600 -0800" -> "Alex Doe <a@x>". The date is the signer's own
-    /// claim, so the card leaves it out.
+    /// claim, so the card leaves it out. Text that does not end in a real date stays whole.
     public static func who(_ s: String) -> String {
-        let parts = s.split(separator: " ")
-        guard parts.count >= 3, TimeInterval(parts[parts.count - 2]) != nil else { return s }
+        let parts = s.split(separator: " ", omittingEmptySubsequences: false)
+        let digits = { (t: Substring) in !t.isEmpty && t.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) } }
+        guard parts.count >= 3, let zone = parts.last, zone.utf8.count == 5, zone.hasPrefix("+") || zone.hasPrefix("-"),
+              digits(zone.dropFirst()), digits(parts[parts.count - 2]) else { return s }
         return parts.dropLast(2).joined(separator: " ")
-    }
-
-    /// "Alex Doe <a@x> 1797465600 -0800" -> "Alex Doe <a@x>, 16 Dec 2026 13:00".
-    public static func person(_ s: String) -> String {
-        let parts = s.split(separator: " ")
-        guard parts.count >= 3, let t = TimeInterval(parts[parts.count - 2]) else { return s }
-        let who = parts.dropLast(2).joined(separator: " ")
-        let f = DateFormatter()
-        f.dateFormat = "d MMM yyyy HH:mm"
-        return "\(who), \(f.string(from: Date(timeIntervalSince1970: t)))"
     }
 }
 
