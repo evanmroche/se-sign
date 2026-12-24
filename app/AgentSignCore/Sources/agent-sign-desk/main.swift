@@ -47,7 +47,8 @@ setvbuf(stdout, nil, _IOLBF, 0)
 // launchd never rotates the LaunchAgent's log, and starts a desk that fails again and again.
 DeskLog.trim(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/agent-sign-desk.log").path)
 let args = Array(CommandLine.arguments.dropFirst())
-let store = DeskStore()
+/// Safe from any thread: it holds only the path of its folder, and each write takes the lock in it.
+nonisolated(unsafe) let store = DeskStore()
 RelayClient.appVersion = ReleaseVersion.app.text
 /// The ssh-agent that holds the YubiKey. In order: $AGENT_SIGN_DESK_AGENT, the macOS ssh-agent that
 /// launchd starts for the login session, then $SSH_AUTH_SOCK and launchctl's value. A relay
@@ -666,7 +667,7 @@ case "preview":
         ("desk-card-login-details.png", login, .ask, yk, true),
     ]
     for (name, v, mode, hint, details) in cards {
-        if let d = await DeskCardRenderer.png(v, mode: mode, hint: hint, showDetails: details) {
+        if let d = DeskCardRenderer.png(v, mode: mode, hint: hint, showDetails: details) {
             try? d.write(to: URL(fileURLWithPath: out).appendingPathComponent(name))
             print("wrote \(out)/\(name)")
         }
