@@ -146,7 +146,7 @@ final class DeskSafetyTests: XCTestCase {
     }
 
     /// The card for a login to a revoked host key: a red row, no name, and no "Trust as". Also for
-    /// a host that the owner trusted before.
+    /// a host that the owner trusted before, and for a host certificate around that key.
     func testTheCardWarnsAboutARevokedHostKey() async throws {
         let q = DeskQueueTests()
         try q.setUpWithError()
@@ -162,11 +162,17 @@ final class DeskSafetyTests: XCTestCase {
         w.string(session); w.byte(50); w.string("root"); w.string("ssh-connection"); w.string("publickey")
         w.byte(1); w.string("ecdsa-sha2-nistp256"); w.string(mine)
         let hostSig = SSHSignature.ecdsaP256Blob(raw: try host.signature(for: session).rawRepresentation)
-        func add(_ id: String) {
+        // A certificate for the same key, as the host can send it.
+        try (hostKey.line(comment: "h") + "\n").write(toFile: dir.path + "/h.pub", atomically: true, encoding: .utf8)
+        let made = ToolRunner.run("/bin/sh", ["-ec", "ssh-keygen -q -t ed25519 -N '' -f ca; ssh-keygen -q -s ca -I host -h -n server h.pub"],
+                                  env: ["PATH": "/usr/bin:/bin"], cwd: dir.path, timeout: 30)
+        XCTAssertEqual(made.code, 0, String(decoding: made.output, as: UTF8.self))
+        let cert = try String(contentsOfFile: dir.path + "/h-cert.pub", encoding: .utf8).split(separator: " ")[1]
+        func add(_ id: String, hostKey: String = hostBlob.base64EncodedString()) {
             q.add(id, to: a, key: "mac-login")
             FakeRelays.locked {
                 a.requests[rid(id)]?.data = w.data.base64EncodedString()
-                a.requests[rid(id)]?.binds = [.init(hostKey: hostBlob.base64EncodedString(), sessionID: session.base64EncodedString(),
+                a.requests[rid(id)]?.binds = [.init(hostKey: hostKey, sessionID: session.base64EncodedString(),
                                                signature: hostSig.base64EncodedString(), forwarding: false)]
             }
         }
@@ -185,13 +191,16 @@ final class DeskSafetyTests: XCTestCase {
         try q.store.savePins([hostKey.fingerprint: "server"])
         add("pinned")
         _ = await d.pollOnce()
-        XCTAssertEqual(q.owner.cardCount, 3)
-        for card in q.owner.cards.suffix(2) {
+        add("certified", hostKey: String(cert))
+        _ = await d.pollOnce()
+        XCTAssertEqual(q.owner.cardCount, 4)
+        XCTAssertTrue(q.owner.cards.last?.rows.contains { $0.label == "Host certificate" } == true)
+        for card in q.owner.cards.suffix(3) {
             XCTAssertTrue(card.visibleRows(showDetails: false).contains { $0.label == "Revoked" && $0.style == .danger }, "\(card.rows)")
             XCTAssertFalse(card.rows.contains { $0.label == "ssh knows" })
             XCTAssertNil(card.suggestedHostName)
         }
-        XCTAssertEqual(q.owner.trustOffered, [true, false, false])
+        XCTAssertEqual(q.owner.trustOffered, [true, false, false, false])
     }
 
     // MARK: Keys and relays

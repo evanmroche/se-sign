@@ -1452,10 +1452,11 @@ public final class DeskSigner: @unchecked Sendable {
             return Checks.review(r, relay: relay, context: c)
         }
         var review = check()
-        var prints = Set((r.binds ?? []).compactMap { Data(base64Encoded: $0.hostKey) }.flatMap {
-            [KnownHosts.fingerprint($0), (try? SSHPublicKey(blob: $0))?.fingerprint].compactMap { $0 }
+        // The key as the host sent it, and the plain key of a host certificate. A blob that SE Sign
+        // cannot read still has the first one.
+        let prints = Set((r.binds ?? []).compactMap { Data(base64Encoded: $0.hostKey) }.flatMap {
+            [KnownHosts.fingerprint($0), (try? SSHPublicKey.hostKey(blob: $0))?.key.fingerprint].compactMap { $0 }
         })
-        if let fp = review.unknownHostKey { prints.insert(fp) }
         if prints.contains(where: KnownHosts.isRevoked) {
             review.suggestedHostName = nil
             review.rows.insert(.init("exclamationmark.octagon.fill", "Revoked", "known_hosts on this Mac marks this host key as revoked", .danger),
