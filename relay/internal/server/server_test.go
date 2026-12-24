@@ -418,6 +418,8 @@ func TestSessionBindAndLogin(t *testing.T) {
 	if _, err := c.Extension(extSessionBind, []byte("junk")); err == nil {
 		t.Fatal("junk bind accepted")
 	}
+	// A refused bind spoils its connection (see TestRefusedBindStopsSignatures), so start again.
+	c = h.client()
 	resp, err := c.Extension(extSessionBind, bindContents(t, hostKey, sessID, sessID, true))
 	if err != nil || len(resp) != 1 || resp[0] != agentSuccess {
 		t.Fatalf("good bind: %v %v", resp, err)
@@ -841,8 +843,9 @@ func TestRateLimit(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
-	if notes != 1 {
-		t.Fatalf("ntfy messages: %d, want 1", notes)
+	// One for the first uid's own cap, and one for the total cap.
+	if notes != 2 {
+		t.Fatalf("ntfy messages: %d, want 2", notes)
 	}
 }
 

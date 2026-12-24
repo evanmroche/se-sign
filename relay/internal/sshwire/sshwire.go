@@ -65,7 +65,7 @@ func (r *Reader) String() []byte {
 
 // Raw reads exactly n bytes.
 func (r *Reader) Raw(n int) []byte {
-	if r.err != nil || n > len(r.b) {
+	if r.err != nil || n < 0 || n > len(r.b) {
 		r.err = ErrShort
 		return nil
 	}

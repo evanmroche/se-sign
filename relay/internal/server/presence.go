@@ -47,22 +47,32 @@ func (s *Server) handlePresence(w http.ResponseWriter, path string, dev *Device,
 		return
 	}
 	seen := map[string]bool{}
+	known := make([]string, 0, len(keys))
 	for _, k := range keys {
-		// Each name must be one of this device's own keys, once.
-		if dev.findName(k) == nil || seen[k] {
-			s.fail(w, path, http.StatusBadRequest, "unknown key name")
+		if seen[k] {
+			s.fail(w, path, http.StatusBadRequest, "duplicate key name")
 			return
 		}
 		seen[k] = true
+		// Ignore a name that is not one of this device's own keys. The device can have a key
+		// that this relay does not know yet, and the rest of the report still counts.
+		if dev.findName(k) != nil {
+			known = append(known, k)
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	// The device must still be paired. A re-pair makes a new device.
-	if !s.hasDeviceLocked(dev) {
+	s.mu.Lock()
+	paired := s.hasDeviceLocked(dev)
+	if paired {
+		// Wall clock: a report also ages while the machine sleeps.
+		s.presence[dev] = presence{active: *b.Active, keys: known, at: s.Now().Round(0)}
+	}
+	s.mu.Unlock()
+	// Write the answer without the lock, so a slow reader cannot hold up the relay.
+	if !paired {
 		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	s.presence[dev] = presence{active: *b.Active, keys: append([]string(nil), keys...), at: s.Now()}
 	s.writeJSON(w, path, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -131,7 +141,7 @@ func (s *Server) pick(st *agentConn, contents []byte) []byte {
 	c := st.caller
 	names, err := parsePickNames(contents)
 	if err != nil {
-		s.Log.Printf("pick user=%s uid=%d pid=%d exe=%q candidates=- chosen=- reason=%q", c.User, c.UID, c.PID, c.Exe, err.Error())
+		s.logLimited(c.UID, "pick user=%s uid=%d pid=%d exe=%q candidates=- chosen=- reason=%q", c.User, c.UID, c.PID, c.Exe, err.Error())
 		return failure
 	}
 	now := s.Now()
@@ -168,10 +178,10 @@ func (s *Server) pick(st *agentConn, contents []byte) []byte {
 
 	cands := strings.Join(names, ",")
 	if chosen == nil {
-		s.Log.Printf("pick user=%s uid=%d pid=%d exe=%q candidates=%s chosen=- reason=%q", c.User, c.UID, c.PID, c.Exe, cands, reason)
+		s.logLimited(c.UID, "pick user=%s uid=%d pid=%d exe=%q candidates=%s chosen=- reason=%q", c.User, c.UID, c.PID, c.Exe, cands, reason)
 		return failure
 	}
-	s.Log.Printf("pick user=%s uid=%d pid=%d exe=%q candidates=%s chosen=%s reason=%s", c.User, c.UID, c.PID, c.Exe, cands, name, reason)
+	s.logLimited(c.UID, "pick user=%s uid=%d pid=%d exe=%q candidates=%s chosen=%s reason=%s", c.User, c.UID, c.PID, c.Exe, cands, name, reason)
 	out := sshwire.AppendString([]byte{agentSuccess}, []byte(name))
 	return sshwire.AppendString(out, blob)
 }

@@ -90,8 +90,6 @@ func TestPresenceValidation(t *testing.T) {
 		"missing keys":   `{"active":true}`,
 		"unknown field":  `{"active":true,"keys":[],"x":1}`,
 		"trailing":       `{"active":true,"keys":[]} {}`,
-		"unknown key":    `{"active":true,"keys":["nope"]}`,
-		"other device's": `{"active":true,"keys":["git"]}`,
 		"duplicate":      `{"active":true,"keys":["yk-git","yk-git"]}`,
 		"too many":       `{"active":true,"keys":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]}`,
 	}
@@ -246,5 +244,41 @@ func TestPresenceDroppedOnPairChange(t *testing.T) {
 	}
 	if n, _ := h.pickName("yk-git"); n != "" {
 		t.Fatalf("unpaired key picked: %q", n)
+	}
+}
+
+func TestPayloadAndPresenceAgeByWallClock(t *testing.T) {
+	h, _, desk := pickSetup(t)
+	st := &agentConn{}
+	h.s.storePayload(st, sshwire.AppendString(nil, []byte("p")))
+	h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`)
+	for _, e := range h.s.payloads[0] {
+		if e.expires != e.expires.Round(0) {
+			t.Error("the payload expiry has a monotonic reading")
+		}
+	}
+	for _, p := range h.s.presence {
+		if p.at != p.at.Round(0) {
+			t.Error("the presence time has a monotonic reading")
+		}
+	}
+	if len(h.s.payloads[0]) != 1 || len(h.s.presence) != 1 {
+		t.Fatal("nothing stored")
+	}
+}
+
+func TestPresenceIgnoresUnknownNames(t *testing.T) {
+	h, _, desk := pickSetup(t)
+	// "new" is a key this relay does not have yet. "git" is a key of the phone.
+	if st, b := h.presenceAs(desk, `{"active":true,"keys":["new","git","yk-git"]}`); st != 200 {
+		t.Fatalf("report: %d %s", st, b)
+	}
+	if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
+		t.Fatalf("picked %q, so the known name did not count", n)
+	}
+	for _, p := range h.s.presence {
+		if len(p.keys) != 1 || p.keys[0] != "yk-git" {
+			t.Fatalf("stored %v", p.keys)
+		}
 	}
 }
