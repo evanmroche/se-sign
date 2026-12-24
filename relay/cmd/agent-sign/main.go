@@ -161,13 +161,7 @@ func serve(cfgPath, stateDir, runDir, updateState string, agentMode os.FileMode)
 	s.Version, s.Commit = version, commit
 	s.UpdateState, s.UpdateRequest = updateState, filepath.Join(runDir, "update-request")
 	if cfg.APNs != nil {
-		key, err := apns.LoadKey(cfg.APNs.KeyFile)
-		if err != nil {
-			logger.Printf("apns: off, cannot load key: %v", err)
-			s.PushProblem = fmt.Sprintf("push is off: cannot load the APNs key: %v", err)
-		} else {
-			s.Push = apns.New(key, cfg.APNs.KeyID, cfg.APNs.TeamID, cfg.APNs.Topic)
-		}
+		s.Push, s.PushProblem = newPusher(*cfg.APNs, logger)
 	} else {
 		logger.Printf("apns: off, no apns block in the config")
 	}
@@ -213,6 +207,35 @@ func serve(cfgPath, stateDir, runDir, updateState string, agentMode os.FileMode)
 	defer cancel()
 	hs.Shutdown(sctx)
 	return err
+}
+
+// newPusher loads the push keys. The main key serves both environments, unless there is a sandbox
+// key for development. One bad key does not stop the push with the other. The text says what is
+// wrong, for agent-sign health.
+func newPusher(c server.APNsConfig, logger *log.Logger) (server.Pusher, string) {
+	var problems []string
+	load := func(file, id, what string) *apns.Client {
+		key, err := apns.LoadKey(file)
+		if err != nil {
+			logger.Printf("apns: %s, cannot load key: %v", what, err)
+			problems = append(problems, fmt.Sprintf("push is %s: cannot load the APNs key: %v", what, err))
+			return nil
+		}
+		return apns.New(key, id, c.TeamID, c.Topic)
+	}
+	var p apns.ByEnv
+	if c.Sandbox == nil {
+		p.Production = load(c.KeyFile, c.KeyID, "off")
+		p.Development = p.Production
+	} else {
+		p.Production = load(c.KeyFile, c.KeyID, "off for builds from TestFlight and the App Store")
+		p.Development = load(c.Sandbox.KeyFile, c.Sandbox.KeyID, "off for builds from Xcode")
+	}
+	problem := strings.Join(problems, "; ")
+	if p.Production == nil && p.Development == nil {
+		return nil, problem
+	}
+	return p, problem
 }
 
 // listenUnix replaces any stale socket at path and sets its mode.

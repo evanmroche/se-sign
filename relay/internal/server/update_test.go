@@ -51,6 +51,7 @@ func TestStatus(t *testing.T) {
 			map[string]any{"device": "iphone", "version": "1.0.0+dev", "seen": now.Unix()},
 			map[string]any{"device": "desk", "version": "1.0.0+dev", "seen": now.Unix()},
 		},
+		"push": map[string]any{"mode": "off", "state": "off", "error": ""},
 	})
 	json.Unmarshal(wantText, &want)
 	a, _ := json.Marshal(got)
@@ -217,19 +218,19 @@ func TestControlVersions(t *testing.T) {
 func TestStatusCountsPendingRequests(t *testing.T) {
 	h := newHarness(t, nil)
 	h.pair()
-	if n := h.s.status().Pending; n != 0 {
+	if n := h.s.status(h.s.devices[0]).Pending; n != 0 {
 		t.Fatalf("pending %d before a request", n)
 	}
 	c := h.client()
 	done := make(chan struct{})
 	go func() { c.Sign(h.loginPub, []byte("data")); close(done) }()
 	r := h.waitPending(1)[0]
-	if n := h.s.status().Pending; n != 1 {
+	if n := h.s.status(h.s.devices[0]).Pending; n != 1 {
 		t.Fatalf("pending %d with one open request", n)
 	}
 	h.answer(r.ID, false, "")
 	<-done
-	if n := h.s.status().Pending; n != 0 {
+	if n := h.s.status(h.s.devices[0]).Pending; n != 0 {
 		t.Fatalf("pending %d after the answer", n)
 	}
 }

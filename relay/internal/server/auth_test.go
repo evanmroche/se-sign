@@ -373,7 +373,7 @@ func TestUnpairDuringCall(t *testing.T) {
 		t.Fatalf("a removed device was accepted: %v %q", d, why)
 	}
 	from := phoneCall{dev: dev, time: time.Now().Unix()}
-	if st, _ := h.s.setToken(from, "aa", "production"); st != 401 {
+	if st, _ := h.s.setToken(from, tokenBody{APNsToken: "aa", APNsEnv: "production"}); st != 401 {
 		t.Fatalf("token: %d", st)
 	}
 	parsed := *dev

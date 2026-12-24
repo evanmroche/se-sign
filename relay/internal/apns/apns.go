@@ -70,13 +70,24 @@ func (e *statusError) Is(target error) bool {
 		e.status == http.StatusBadRequest && (e.reason == "BadDeviceToken" || e.reason == "DeviceTokenNotForTopic"))
 }
 
-// Notification is what one push carries. It holds the request ID only, never
-// the data to sign.
+// Notification is what one push carries, never the data to sign. With a Blob, Apple sees only the
+// Blob and a fixed text. Without one, the push names the request and the relay: the phone's app is
+// from before the sealed push.
 type Notification struct {
 	ID        string
 	RK        string
 	RelayName string
 	Expires   int64
+	Blob      []byte
+}
+
+// collapseID makes one banner of all tries of a push.
+func (n Notification) collapseID() string {
+	if n.Blob == nil {
+		return n.ID
+	}
+	sum := sha256.Sum256(n.Blob)
+	return base64.RawURLEncoding.EncodeToString(sum[:])[:32]
 }
 
 // Client sends pushes. Set the URL fields and HTTP to point it at a test server.
@@ -238,45 +249,55 @@ type aps struct {
 }
 
 type payload struct {
-	APS aps    `json:"aps"`
-	RID string `json:"rid"`
-	RK  string `json:"rk"`
+	APS  aps    `json:"aps"`
+	Blob []byte `json:"b,omitempty"`
+	// The fields of a push with no Blob.
+	RID string `json:"rid,omitempty"`
+	RK  string `json:"rk,omitempty"`
 	// Exp is when the request expires, so the phone can sweep away a stale banner.
-	Exp int64 `json:"exp"`
+	Exp int64 `json:"exp,omitempty"`
 }
 
-// clearPayload is a background push: the phone removes the banner of request Clear.
+// clearPayload is a background push: the phone removes the banner of the request in Blob, or else
+// of request Clear.
 type clearPayload struct {
 	APS struct {
 		ContentAvailable int `json:"content-available"`
 	} `json:"aps"`
-	Clear string `json:"clear"`
-	RK    string `json:"rk"`
+	Blob  []byte `json:"b,omitempty"`
+	Clear string `json:"clear,omitempty"`
+	RK    string `json:"rk,omitempty"`
 }
 
 // ClearBody returns the JSON body of a clear push for n.
 func ClearBody(n Notification) ([]byte, error) {
 	var p clearPayload
 	p.APS.ContentAvailable = 1
-	p.Clear, p.RK = n.ID, n.RK
+	if n.Blob != nil {
+		p.Blob = n.Blob
+	} else {
+		p.Clear, p.RK = n.ID, n.RK
+	}
 	return json.Marshal(p)
 }
 
 // Body returns the JSON body of the push for n.
 func Body(n Notification) ([]byte, error) {
-	return json.Marshal(payload{
-		APS: aps{
-			Alert:             alert{Title: "Agent Sign", Body: "New request from " + n.RelayName},
-			Sound:             "default",
-			MutableContent:    1,
-			InterruptionLevel: "time-sensitive",
-			Category:          "SIGN_REQUEST",
-			ThreadID:          "agent-sign",
-		},
-		RID: n.ID,
-		RK:  n.RK,
-		Exp: n.Expires,
-	})
+	p := payload{APS: aps{
+		Alert:             alert{Title: "Agent Sign", Body: "A request is waiting. Open Agent Sign."},
+		Sound:             "default",
+		MutableContent:    1,
+		InterruptionLevel: "time-sensitive",
+		Category:          "SIGN_REQUEST",
+		ThreadID:          "agent-sign",
+	}}
+	if n.Blob != nil {
+		p.Blob = n.Blob
+	} else {
+		p.APS.Alert.Body = "New request from " + n.RelayName
+		p.RID, p.RK, p.Exp = n.ID, n.RK, n.Expires
+	}
+	return json.Marshal(p)
 }
 
 // Send pushes n to the device token. env is "production" or "development".
@@ -285,7 +306,7 @@ func (c *Client) Send(ctx context.Context, env, deviceToken string, n Notificati
 	if err != nil {
 		return err
 	}
-	return c.post(ctx, env, deviceToken, n, body, "alert", "10", strconv.FormatInt(n.Expires, 10))
+	return c.post(ctx, env, deviceToken, n.collapseID(), body, "alert", "10", strconv.FormatInt(n.Expires, 10))
 }
 
 // Clear sends a background push that tells the phone to remove the banner of request n. It
@@ -297,12 +318,16 @@ func (c *Client) Clear(ctx context.Context, env, deviceToken string, n Notificat
 	}
 	// Keep it for 10 minutes: a phone that is off still clears the banner when it comes back.
 	exp := strconv.FormatInt(c.Now().Add(10*time.Minute).Unix(), 10)
-	return c.post(ctx, env, deviceToken, Notification{ID: n.ID + "-clear", RK: n.RK}, body, "background", "5", exp)
+	collapse := n.collapseID()
+	if n.Blob == nil {
+		collapse += "-clear" // a sealed clear push has a Blob of its own
+	}
+	return c.post(ctx, env, deviceToken, collapse, body, "background", "5", exp)
 }
 
 // post sends one push. It tries again, in the time that ctx leaves, after a network error, a
 // temporary error at APNs, and a refused JWT.
-func (c *Client) post(ctx context.Context, env, deviceToken string, n Notification, body []byte, pushType, prio, expiration string) error {
+func (c *Client) post(ctx context.Context, env, deviceToken, collapse string, body []byte, pushType, prio, expiration string) error {
 	base := c.DevURL
 	if env == "production" {
 		base = c.ProdURL
@@ -317,7 +342,7 @@ func (c *Client) post(ctx context.Context, env, deviceToken string, n Notificati
 		req.Header.Set("apns-push-type", pushType)
 		req.Header.Set("apns-priority", prio)
 		req.Header.Set("apns-expiration", expiration)
-		req.Header.Set("apns-collapse-id", n.ID)
+		req.Header.Set("apns-collapse-id", collapse)
 		req.Header.Set("content-type", "application/json")
 		return req, nil
 	}

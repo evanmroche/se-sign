@@ -175,7 +175,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/v1/status":
 		if method(http.MethodGet) && auth() {
-			s.writeJSON(w, path, http.StatusOK, s.status())
+			s.writeJSON(w, path, http.StatusOK, s.status(from.dev))
 		}
 	case path == "/v1/update":
 		if method(http.MethodPost) && auth() {
@@ -432,20 +432,28 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string,
 		delete(s.pushes, d.Device)
 	}
 	s.prunePresenceLocked()
+	push := s.pushInfoLocked(nd)
 	s.mu.Unlock()
 	s.Log.Printf("paired device=%q env=%s replaced=%d devices=%d", nd.Device, nd.APNsEnv, len(gone), len(next))
 	// The signed answer names the exact body the relay took, with its one-time code. The device
 	// compares it with the body it sent, so a proxy cannot change a key on the way.
 	sum := sha256.Sum256(body)
-	s.writeJSON(w, path, http.StatusOK, map[string]any{"relay": s.cfg.Name, "rk": s.rk, "body_sha256": hex.EncodeToString(sum[:]), "protocol": protocol})
+	s.writeJSON(w, path, http.StatusOK, map[string]any{"relay": s.cfg.Name, "rk": s.rk, "body_sha256": hex.EncodeToString(sum[:]), "protocol": protocol, "push": push})
+}
+
+// tokenBody is how a device wants its banners. No token: it wants none. No notification key: its
+// app is from before the sealed push.
+type tokenBody struct {
+	APNsToken string     `json:"apns_token"`
+	APNsEnv   string     `json:"apns_env"`
+	NotifyKey string     `json:"notify_key"`
+	App       *AppReport `json:"app"` // nil: nothing new
+	notifyKey []byte
 }
 
 // handleToken updates the push token of the device that signed the call.
 func (s *Server) handleToken(w http.ResponseWriter, path string, from phoneCall, body []byte) {
-	var b struct {
-		APNsToken string `json:"apns_token"`
-		APNsEnv   string `json:"apns_env"`
-	}
+	var b tokenBody
 	if err := strictJSON(body, &b); err != nil {
 		s.fail(w, path, http.StatusBadRequest, "bad JSON")
 		return
@@ -454,12 +462,29 @@ func (s *Server) handleToken(w http.ResponseWriter, path string, from phoneCall,
 		s.fail(w, path, http.StatusBadRequest, err.Error())
 		return
 	}
-	status, v := s.setToken(from, b.APNsToken, b.APNsEnv)
+	var err error
+	if b.notifyKey, err = parseNotifyKey(b.NotifyKey); err != nil {
+		s.fail(w, path, http.StatusBadRequest, err.Error())
+		return
+	}
+	if b.App != nil {
+		if err := b.App.check(); err != nil {
+			// Only the version pages use the report. A later app must not lose its banners over it.
+			s.Log.Printf("token: device=%q: %v. Its report is left out", from.dev.Device, err)
+			b.App = nil
+		}
+	}
+	// An app from before the sealed push sends its token to every relay, and shows a refusal.
+	if s.cfg.APNs == nil && b.APNsToken != "" && b.NotifyKey != "" {
+		s.fail(w, path, http.StatusConflict, "this relay sends no banners: its config has no apns block")
+		return
+	}
+	status, v := s.setToken(from, b)
 	s.writeJSON(w, path, status, v)
 }
 
 // setToken saves the token and returns the answer.
-func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
+func (s *Server) setToken(from phoneCall, b tokenBody) (int, any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.currentDeviceLocked(from.dev.tkRaw)
@@ -467,8 +492,12 @@ func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
 		return http.StatusUnauthorized, unauthorized
 	}
 	nd := *cur
-	nd.APNsToken, nd.APNsEnv = token, env
-	changed := token != cur.APNsToken || env != cur.APNsEnv
+	nd.APNsToken, nd.APNsEnv, nd.NoBanners = b.APNsToken, b.APNsEnv, b.APNsToken == ""
+	nd.NotifyKey, nd.notifyKey = b.NotifyKey, b.notifyKey
+	if b.App != nil {
+		nd.App = b.App
+	}
+	changed := b.APNsToken != cur.APNsToken || b.APNsEnv != cur.APNsEnv || nd.NoBanners != cur.NoBanners
 	if changed {
 		nd.PushOff = nil
 	}

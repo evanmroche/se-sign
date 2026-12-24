@@ -575,10 +575,10 @@ func TestNewTokenSurvivesALateResult(t *testing.T) {
 	h.pair()
 	from := phoneCall{dev: h.s.devices[0], time: time.Now().Unix()}
 	for i := 0; i < 300; i++ {
-		h.s.setToken(from, "aa", "development")
+		h.s.setToken(from, tokenBody{APNsToken: "aa", APNsEnv: "development"})
 		var wg sync.WaitGroup
 		wg.Go(func() { h.s.notePush(pushTo{device: "16 Pro", env: "development", token: "aa"}, apns.ErrUnregistered) })
-		wg.Go(func() { h.s.setToken(from, "bb", "development") })
+		wg.Go(func() { h.s.setToken(from, tokenBody{APNsToken: "bb", APNsEnv: "development"}) })
 		wg.Wait()
 		if got := h.s.devices[0].APNsToken; got != "bb" {
 			t.Fatalf("round %d: token %q", i, got)

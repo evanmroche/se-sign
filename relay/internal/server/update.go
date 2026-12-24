@@ -49,6 +49,8 @@ type Status struct {
 	// Pending counts the open requests of every device, so the desk can wait before it updates one.
 	Pending int             `json:"pending"`
 	Devices []DeviceVersion `json:"devices"`
+	// Push is for the device that asks.
+	Push PushInfo `json:"push"`
 }
 
 // DeviceVersion is what a paired device said it runs, and when it last called. A Seen before
@@ -57,16 +59,21 @@ type DeviceVersion struct {
 	Device  string `json:"device"`
 	Version string `json:"version"`
 	Seen    int64  `json:"seen"`
+	*AppReport
 }
 
-func (s *Server) status() Status {
+// status is the answer to a call of dev.
+func (s *Server) status(dev *Device) Status {
 	st := Status{
 		Version: s.Version, Commit: s.Commit, OS: runtime.GOOS, Started: s.started.Unix(),
 		Protocol: protocol, Update: s.updateInfo(), Pending: s.PendingCount(), Devices: []DeviceVersion{},
 	}
 	for _, d := range s.Devices() {
-		st.Devices = append(st.Devices, DeviceVersion{d.Device, d.Version, d.Seen})
+		st.Devices = append(st.Devices, DeviceVersion{d.Device, d.Version, d.Seen, d.App})
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st.Push = s.pushInfoLocked(dev)
 	return st
 }
 
@@ -124,7 +131,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, path string, dev *Device, b
 		s.fail(w, path, http.StatusInternalServerError, "the relay could not start the updater")
 		return
 	}
-	s.writeJSON(w, path, http.StatusOK, s.status())
+	s.writeJSON(w, path, http.StatusOK, s.status(dev))
 }
 
 // startUpdate writes the file that starts the updater, at most once in updateEvery.

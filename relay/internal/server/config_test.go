@@ -27,6 +27,13 @@ func TestConfigAPNsNeedsEveryField(t *testing.T) {
 			t.Fatalf("accepted %+v", *c.APNs)
 		}
 	}
+	for k, ok := range map[APNsKey]bool{{"s.p8", "SANDBOX123"}: true, {"", "SANDBOX123"}: false, {"s.p8", ""}: false} {
+		c = base()
+		c.APNs = &APNsConfig{KeyFile: "apns.p8", KeyID: "ABC123DEFG", TeamID: "ABCDE12345", Topic: "com.example.agentsign", Sandbox: &k}
+		if err := c.Check(); (err == nil) != ok {
+			t.Errorf("sandbox %+v: %v", k, err)
+		}
+	}
 }
 
 func TestConfigLocalURL(t *testing.T) {

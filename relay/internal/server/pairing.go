@@ -43,9 +43,17 @@ type Device struct {
 	Calls []appliedCall `json:"calls,omitempty"`
 	// PushOff says why the relay dropped the push token. A new token clears it.
 	PushOff *pushOff `json:"push_off,omitempty"`
+	// NotifyKey seals the pushes to the device, b64. Without it they have the form from before the
+	// sealed push. It is a secret like the token: never show it.
+	NotifyKey string `json:"notify_key,omitempty"`
+	// NoBanners says that the owner chose no banners on the device.
+	NoBanners bool `json:"no_banners,omitempty"`
+	// App is the last report of the device about its build.
+	App *AppReport `json:"app,omitempty"`
 
 	transport *ecdsa.PublicKey
 	tkRaw     []byte      // the 65-byte X9.63 point
+	notifyKey []byte      // NotifyKey, or nil
 	keys      []pairedKey // sorted by name
 	lastCall  *int64      // when the last good call came, or Seen after a restart. Copies share it. Guard it with Server.mu.
 }
@@ -111,6 +119,10 @@ func (p *Device) check() error {
 	if err := checkAPNs(p.APNsToken, p.APNsEnv); err != nil {
 		return err
 	}
+	notify, err := parseNotifyKey(p.NotifyKey)
+	if err != nil {
+		return err
+	}
 	tk, raw, err := parseTransportKey(p.TransportKey)
 	if err != nil {
 		return err
@@ -141,7 +153,7 @@ func (p *Device) check() error {
 		seen[string(blob)] = true
 		keys = append(keys, pairedKey{name: n, pub: pub, blob: blob, comment: comment})
 	}
-	p.transport, p.tkRaw, p.keys, p.lastCall = tk, raw, keys, new(int64)
+	p.transport, p.tkRaw, p.notifyKey, p.keys, p.lastCall = tk, raw, notify, keys, new(int64)
 	*p.lastCall = p.Seen
 	return nil
 }

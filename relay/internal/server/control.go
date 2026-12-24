@@ -65,6 +65,8 @@ type DeviceInfo struct {
 	PushOK    *bool  `json:"push_ok,omitempty"`
 	PushAt    int64  `json:"push_at,omitempty"`
 	PushError string `json:"push_error,omitempty"`
+	// App is only for GET /v1/status.
+	App *AppReport `json:"-"`
 }
 
 // ServeControl accepts control connections until the listener closes.
@@ -260,6 +262,7 @@ func (s *Server) Devices() []DeviceInfo {
 			Version:     d.Version,
 			Seen:        *d.lastCall,
 			SeenSaved:   *d.lastCall != 0 && *d.lastCall < s.started.Unix(),
+			App:         d.App,
 		}
 		if p := s.pushes[d.Device]; p != nil {
 			ok := p.reason == ""
@@ -283,16 +286,7 @@ func (s *Server) Problems() []string {
 		out = append(out, "pairing.json does not hold the last change. Check the disk space and the folder "+s.stateDir)
 	}
 	for _, d := range s.devices {
-		p := s.pushes[d.Device]
-		if p == nil || p.reason == "" {
-			continue
-		}
-		at := p.at.UTC().Format("2006-01-02 15:04Z")
-		if d.APNsToken == "" {
-			out = append(out, fmt.Sprintf("push to device %q is off since %s: %s. Open the app on the device. If this line stays, check the apns block in the config, then pair the device again", d.Device, at, p.reason))
-		} else {
-			out = append(out, fmt.Sprintf("the last push to device %q failed at %s: %s", d.Device, at, p.reason))
-		}
+		out = append(out, s.pushProblemsLocked(d)...)
 	}
 	out = append(out, s.renamedLocked()...)
 	return append(out, s.cfg.Warnings()...)

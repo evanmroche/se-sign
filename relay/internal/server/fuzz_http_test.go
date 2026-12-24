@@ -29,7 +29,8 @@ import (
 // The keys and the clock are fixed: each fuzz worker runs the setup again, and the signatures in
 // the seeds must be good there too.
 func FuzzHTTP(f *testing.F) {
-	cfg := Config{Name: "test-relay", URL: "https://signer.test", Listen: "127.0.0.1:0"}
+	cfg := Config{Name: "test-relay", URL: "https://signer.test", Listen: "127.0.0.1:0",
+		APNs: &APNsConfig{KeyID: "K", TeamID: "T", Topic: "com.example.agentsign"}}
 	s, err := New(cfg, f.TempDir(), log.New(io.Discard, "", 0))
 	if err != nil {
 		f.Fatal(err)
@@ -141,6 +142,10 @@ func FuzzHTTP(f *testing.F) {
 		{"POST", "/v1/requests/" + certID + "/answer", approve(ssh.Marshal(sig)), 400},
 		{"POST", "/v1/requests/" + certID + "/answer", approve(cert.Marshal()), 200},
 		{"POST", "/v1/token", `{"apns_token":"abcd","apns_env":"development"}`, 0},
+		{"POST", "/v1/token", `{"apns_token":"abcd","apns_env":"production","notify_key":"` + strings.Repeat("A", 43) + `=",` +
+			`"app":{"channel":"testflight","build":"1234.0","ends":1800000000}}`, 200},
+		{"POST", "/v1/token", `{"apns_token":"","apns_env":"production"}`, 200},
+		{"POST", "/v1/token", `{"apns_token":"abcd","apns_env":"production","notify_key":"AAAA"}`, 400},
 		{"POST", "/v1/presence", `{"active":true,"keys":["git"]}`, 0},
 		{"POST", "/v1/keys", `{"keys":{"git":"` + authorizedLine(pub, "git") + `"}}`, 0},
 		{"POST", "/v1/pair", string(pair), 200},
