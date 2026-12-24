@@ -1,10 +1,11 @@
 import Foundation
 
-/// Moves the bytes of RelayClient's calls: one pooled URLSession, a total deadline and a size
-/// limit for each call, and no redirects. It knows nothing about signatures.
+/// Moves the bytes of RelayClient's calls: one pooled URLSession for each origin, a total deadline
+/// and a size limit for each call, and no redirects. It knows nothing about signatures.
 ///
 /// The desk makes a new RelayClient for each poll. They all share `shared`, so a poll reuses the
-/// open connection. An error drops the pool, so a dead connection is never used twice.
+/// open connection. An error drops the pool of that origin, so a dead connection is never used
+/// twice, and a relay that is off costs the others nothing.
 final class RelayTransport: @unchecked Sendable {
     static let shared: RelayTransport = {
         let c = URLSessionConfiguration.ephemeral
@@ -22,16 +23,13 @@ final class RelayTransport: @unchecked Sendable {
 
     private let configuration: URLSessionConfiguration
     private let lock = NSLock()
-    private var pool: Pool
-    private var lastUse = Date()
+    /// By origin: scheme, host, and port.
+    private var pools: [String: Pool] = [:]
 
-    init(configuration: URLSessionConfiguration) {
-        self.configuration = configuration
-        pool = Pool(configuration)
-    }
+    init(configuration: URLSessionConfiguration) { self.configuration = configuration }
 
     // A session with a delegate lives until it is invalidated.
-    deinit { pool.session.finishTasksAndInvalidate() }
+    deinit { pools.values.forEach { $0.session.finishTasksAndInvalidate() } }
 
     /// Sends `req`. `firstAnswer` is the time until the response headers, and `total` the time
     /// until the last byte. Throws CancellationError when the task is canceled, TooLarge, or the
@@ -62,8 +60,11 @@ final class RelayTransport: @unchecked Sendable {
     private func start(_ req: URLRequest, _ load: Load) -> Pool {
         lock.lock(); defer { lock.unlock() }
         let now = Date()
-        if abs(now.timeIntervalSince(lastUse)) > Self.maxIdle { replacePool() }
-        lastUse = now
+        for p in pools.values where abs(now.timeIntervalSince(p.lastUse)) > Self.maxIdle { remove(p) }
+        let origin = Self.origin(req.url)
+        let pool = pools[origin] ?? Pool(origin, configuration)
+        pools[origin] = pool
+        pool.lastUse = now
         let task = pool.session.dataTask(with: req)
         pool.delegate.add(load, for: task)
         load.start(task)
@@ -72,19 +73,30 @@ final class RelayTransport: @unchecked Sendable {
 
     private func drop(_ used: Pool) {
         lock.lock(); defer { lock.unlock() }
-        if pool === used { replacePool() }
+        if pools[used.origin] === used { remove(used) }
     }
 
-    /// Calls that still run in the old pool finish there.
-    private func replacePool() {
-        pool.session.finishTasksAndInvalidate()
-        pool = Pool(configuration)
+    /// Calls that still run in the pool finish there. Needs the lock.
+    private func remove(_ p: Pool) {
+        pools[p.origin] = nil
+        p.session.finishTasksAndInvalidate()
+    }
+
+    private static func origin(_ url: URL?) -> String {
+        "\(url?.scheme ?? "")://\(url?.host ?? ""):\(url?.port.map(String.init) ?? "")".lowercased()
     }
 
     private final class Pool {
+        let origin: String
         let delegate = Delegate()
         let session: URLSession
-        init(_ c: URLSessionConfiguration) { session = URLSession(configuration: c, delegate: delegate, delegateQueue: nil) }
+        /// Guarded by the transport's lock.
+        var lastUse = Date()
+
+        init(_ origin: String, _ c: URLSessionConfiguration) {
+            self.origin = origin
+            session = URLSession(configuration: c, delegate: delegate, delegateQueue: nil)
+        }
     }
 
     /// One call. The first result wins and stops the task.

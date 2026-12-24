@@ -341,6 +341,26 @@ final class RelayClientTests: XCTestCase {
         XCTAssertEqual(f.calls.map(\.connection), [1, 1, 1, 1, 1])
     }
 
+    /// A relay that is off or too slow costs the other relays no new connection.
+    func testBadRelayKeepsTheConnectionOfAnother() async throws {
+        let good = try fake(.new), off = try fake(.new), slow = try fake(.new)
+        off.stop()
+        fakes.removeAll { $0 === off }
+        slow.handler = { _ in .silent }
+        for _ in 0..<3 {
+            _ = try await client(good.relay).pending()
+            let e = await failure { _ = try await client(off.relay).pending() } as? RelayError
+            XCTAssertEqual(e?.unreachable, true)
+            let late = await failure {
+                _ = try await RelayTransport.shared.load(URLRequest(url: slow.url), firstAnswer: 0.2, total: 1, maxBytes: 100)
+            } as? URLError
+            XCTAssertEqual(late?.code, .timedOut)
+        }
+        XCTAssertEqual(good.calls.map(\.connection), [1, 1, 1])
+        // The failed relay itself gets a new connection each time.
+        XCTAssertEqual(slow.calls.map(\.connection), [1, 2, 3])
+    }
+
     /// The relay closed the connection: the call goes again on the same URL, and the main URL
     /// is not marked as failed.
     func testBrokenConnectionIsTriedAgain() async throws {
