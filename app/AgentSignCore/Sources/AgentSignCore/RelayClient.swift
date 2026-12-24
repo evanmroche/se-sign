@@ -12,6 +12,8 @@ public struct RelayError: Error, CustomStringConvertible {
     /// True when the call was sent a second time on the same URL, because the connection broke.
     /// The relay may have taken the first one.
     public var resent = false
+    /// True when the relay may have refused only the nonce, because URLSession sent the call twice.
+    var usedNonce = false
     /// True when no route answered at all: a network error, not an answer from the relay.
     public var unreachable = false
     /// True when an answer came back without a valid signature of the pinned relay key.
@@ -331,7 +333,8 @@ public struct RelayClient {
         return " If the relay is on your local network, look at Settings, Agent Sign, Local Network."
     }
 
-    /// One call on one URL. A connection that breaks gets one more try.
+    /// One call on one URL. A connection that breaks gets one more try, also when URLSession sent
+    /// the same call again by itself and the relay refused the used nonce.
     private func exchange(_ method: String, _ path: String, base: URL, body: Data, auth: Bool, maxBytes: Int,
                           firstAnswer: TimeInterval) async throws -> SignedResponse {
         let end = ProcessInfo.processInfo.systemUptime + Self.totalTimeout
@@ -344,10 +347,11 @@ public struct RelayClient {
             return try await once()
         } catch let e as Unreachable where e.brokenConnection && auth { // the one-time pairing code is sent only once
             // A pooled connection that the other side closed breaks at the first use.
-            do { return try await once() } catch var e as RelayError {
-                e.resent = true
-                throw e
-            }
+        } catch let e as RelayError where e.usedNonce && auth {
+        }
+        do { return try await once() } catch var e as RelayError {
+            e.resent = true
+            throw e
         }
     }
 
@@ -387,9 +391,9 @@ public struct RelayClient {
             req.setValue(version, forHTTPHeaderField: "Agent-Sign-Version")
             req.setValue(sig.base64EncodedString(), forHTTPHeaderField: "Agent-Sign-Auth")
         }
-        let (data, resp): (Data, URLResponse)
+        let (data, resp, resent): (Data, URLResponse, Bool)
         do {
-            (data, resp) = try await transport.load(req, firstAnswer: firstAnswer, total: total, maxBytes: maxBytes)
+            (data, resp, resent) = try await transport.load(req, firstAnswer: firstAnswer, total: total, maxBytes: maxBytes)
         } catch let e as CancellationError {
             throw e
         } catch is RelayTransport.TooLarge {
@@ -429,8 +433,10 @@ public struct RelayClient {
             if failure?.error == "unauthorized", let n = failure?.protocolNumber, n > Self.protocolNumber {
                 throw RelayError(Self.newerText(relay.name), status: http.statusCode)
             }
-            throw RelayError(failure?.error ?? "HTTP \(http.statusCode)", status: http.statusCode,
-                             current: http.statusCode == 409 ? try? signed.request() : nil)
+            var e = RelayError(failure?.error ?? "HTTP \(http.statusCode)", status: http.statusCode,
+                               current: http.statusCode == 409 ? try? signed.request() : nil)
+            e.usedNonce = resent && http.statusCode == 401
+            throw e
         }
         return signed
     }

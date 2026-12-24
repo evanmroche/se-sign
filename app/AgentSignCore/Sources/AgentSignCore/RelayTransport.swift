@@ -34,7 +34,11 @@ final class RelayTransport: @unchecked Sendable {
     /// Sends `req`. `firstAnswer` is the time until the response headers, and `total` the time
     /// until the last byte. Throws CancellationError when the task is canceled, TooLarge, or the
     /// network error. A redirect is not followed: it is the answer.
-    func load(_ req: URLRequest, firstAnswer: TimeInterval, total: TimeInterval, maxBytes: Int) async throws -> (Data, URLResponse) {
+    ///
+    /// `resent`: a connection broke, and URLSession sent the same bytes again by itself. Apple's
+    /// URLSession does that for a GET, and has no switch for it.
+    func load(_ req: URLRequest, firstAnswer: TimeInterval, total: TimeInterval,
+              maxBytes: Int) async throws -> (data: Data, response: URLResponse, resent: Bool) {
         let load = Load(maxBytes: maxBytes)
         let used = start(req, load)
         for (after, onlyWithoutResponse) in [(firstAnswer, true), (total, false)] {
@@ -43,11 +47,12 @@ final class RelayTransport: @unchecked Sendable {
             }
         }
         do {
-            return try await withTaskCancellationHandler {
+            let (data, response) = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { load.wait($0) }
             } onCancel: {
                 load.finish(.failure(CancellationError()))
             }
+            return (data, response, load.wasResent)
         } catch let e as URLError {
             if e.code == .cancelled { throw CancellationError() }
             drop(used)
@@ -106,10 +111,15 @@ final class RelayTransport: @unchecked Sendable {
         private var task: URLSessionTask?
         private var response: URLResponse?
         private var data = Data()
+        private var resent = false
         private var result: Result<(Data, URLResponse), Error>?
         private var waiter: CheckedContinuation<(Data, URLResponse), Error>?
 
         init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+        var wasResent: Bool { lock.lock(); defer { lock.unlock() }; return resent }
+
+        func markResent() { lock.lock(); resent = true; lock.unlock() }
 
         func start(_ t: URLSessionTask) {
             lock.lock(); defer { lock.unlock() }
@@ -204,6 +214,14 @@ final class RelayTransport: @unchecked Sendable {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             load(dataTask)?.receive(data)
         }
+
+        #if canImport(Darwin)
+        /// Comes before didCompleteWithError.
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            let sends = metrics.transactionMetrics.filter { $0.resourceFetchType == .networkLoad && $0.requestEndDate != nil }
+            if sends.count > 1 { load(task)?.markResent() }
+        }
+        #endif
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             load(task, remove: true)?.complete(error)
