@@ -40,8 +40,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 DeskLog.trim(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/agent-sign-desk.log").path)
 let args = Array(CommandLine.arguments.dropFirst())
 let store = DeskStore()
-// What a call shows about a relay's signature version goes to relays.json, not to the iPhone's store.
-RelayClient.recordAuth = store.noteAuth
+RelayClient.appVersion = ReleaseVersion.app.text
 /// The ssh-agent that holds the YubiKey. In order: $AGENT_SIGN_DESK_AGENT, the macOS ssh-agent that
 /// launchd starts for the login session, then $SSH_AUTH_SOCK and launchctl's value. A relay
 /// socket is never used: with SSH_AUTH_SOCK pointed at a local relay (agent-sign-mac on), the desk

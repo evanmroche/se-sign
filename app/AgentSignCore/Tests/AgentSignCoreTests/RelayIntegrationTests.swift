@@ -141,6 +141,12 @@ final class RelayIntegrationTests: XCTestCase {
                                         transportKey: phone.publicPoint!)
         XCTAssertEqual(res.rk, relay.rk)
 
+        // The relay takes the version in the signature, and says it back.
+        let status = try await client.status()
+        XCTAssertEqual(status.protocolNumber, RelayClient.protocolNumber)
+        XCTAssertEqual(status.devices.map(\.device), ["test"])
+        XCTAssertEqual(status.devices.first?.version, RelayClient.appVersion)
+
         // git runs the wrapper like this. The wrapper sends the payload, then runs ssh-keygen.
         let commit = """
         tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904

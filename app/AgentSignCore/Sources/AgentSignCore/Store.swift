@@ -43,19 +43,6 @@ public enum Store {
         save(r)
     }
 
-    /// Stores which request signature version a relay took (`RelayClient.recordAuth`). The
-    /// extensions only read the store. The app writes it on the main thread, like all its other
-    /// changes, so two changes do not overwrite each other.
-    static func noteAuth(rk: String, version: RelayClient.AuthVersion) {
-        #if canImport(UIKit)
-        guard !Bundle.main.bundlePath.hasSuffix(".appex") else { return }
-        DispatchQueue.main.async {
-            guard var r = relay(rk: rk), r.noteAuth(version) else { return }
-            save(r)
-        }
-        #endif
-    }
-
     // MARK: Host pins
 
     /// Host key fingerprint to the owner's name for the host.
@@ -102,20 +89,3 @@ public enum Store {
         return CheckContext(keyBlobs: blobs, hostPins: hostPins, now: now)
     }
 }
-
-#if os(macOS)
-extension DeskStore {
-    /// The desk's `RelayClient.recordAuth`. A relay that is no longer stored does not come back.
-    public func noteAuth(rk: String, version: RelayClient.AuthVersion) {
-        // A client can hold an old copy of the relay. Then nothing changes here.
-        guard var r = relays.first(where: { $0.rk == rk }), r.noteAuth(version) else { return }
-        _ = try? updateRelays { all in
-            all.map { r in
-                var r = r
-                if r.rk == rk { _ = r.noteAuth(version) }
-                return r
-            }
-        }
-    }
-}
-#endif
