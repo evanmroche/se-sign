@@ -195,7 +195,9 @@ wait_for_swap
 "${docker[@]}" kill "$name" >/dev/null
 "${docker[@]}" start "$name" >/dev/null
 boot
-eq "$(installed)" "$E" "installed after a power loss"
+# The boot put back the relay. No check ran.
+eq "$(installed)" "$C" "installed after a power loss"; eq "$(answers)" "pending 0" "relay after a power loss"
+status_has "the install of $E was interrupted"
 if in_c 'se-sign-update now' >/dev/null; then fail "a relay that crashes passed"; fi
 eq "$(installed)" "$C" "installed after the next check"; eq "$(answers)" "pending 0" "relay after the next check"
 echo "ok: power loss in an install"

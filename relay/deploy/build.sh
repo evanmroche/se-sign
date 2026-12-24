@@ -33,7 +33,7 @@ for c in se-sign se-sign-git; do
     go build -trimpath -ldflags "-X main.version=$SE_SIGN_VERSION" -o "$out/$c" "./cmd/$c"
 done
 scripts="install.sh se-sign-git-setup se-sign-update"
-units="se-sign.service se-sign-apns.conf se-sign-update.service se-sign-update.timer"
+units="se-sign.service se-sign-apns.conf se-sign-update.service se-sign-update.timer se-sign-update-recover.service"
 for f in $scripts $units; do cp "deploy/$f" "$out/"; done
 (
   cd "$out"

@@ -292,6 +292,28 @@ test_revoked_key() {
   check; eq $rc 0 rc; eq "$(installed)" "$n" installed
 }
 
+# A commit that no trusted key signed revokes nothing, also when a later commit puts the file back.
+test_unsigned_change_of_the_keys() {
+  local u n
+  signer stranger > "$T/work/allowed_signers"; u=$(commit none "Remove the keys")
+  { signer good; signer second; } > "$T/work/allowed_signers"; commit none "Put them back" > /dev/null
+  git -C "$T/work" rm -q --cached allowed_signers; git -C "$T/work" commit -q -m "No file"
+  n=$(commit good "SE Sign release: two")
+  check; eq $rc 0 rc; has "ignore the allowed_signers of $u"; eq "$(installed)" "$n" installed
+}
+
+# A key that a signed commit adds can revoke another key.
+test_revoked_by_an_added_key() {
+  local r n
+  { signer good; signer second; signer stranger; } > "$T/work/allowed_signers"
+  commit good "Add a key" > /dev/null
+  { signer good; signer stranger; } > "$T/work/allowed_signers"
+  r=$(commit stranger "Revoke the second key")
+  { signer good; signer second; } > "$T/work/allowed_signers"
+  n=$(commit second "SE Sign release: signed by the revoked key")
+  check; eq $rc 1 rc; has "refuse $n: $r revoked the key"; eq "$(installed)" "$A" installed
+}
+
 test_key_retires_itself() {
   signer second > "$T/work/allowed_signers"
   local n; n=$(commit good "SE Sign release: the last one of this key")
@@ -465,6 +487,24 @@ test_busy_relay() {
   check; eq "$(installed)" "$n" installed
 }
 
+# Requests cannot hold back an update for ever, and "status" does not call the wait a good check.
+test_relay_busy_for_a_day() {
+  local n t f=$R/etc/se-sign/update/waits-since
+  commit good "SE Sign release: two" > /dev/null
+  echo "pending 1" > "$T/ctl/status"
+  t=$(($(date +%s) - 100000)); echo $t > "$R/etc/se-sign/update/last-good"
+  check; eq $rc 0 rc; eq "$(installed)" "$A" installed; [ -s "$f" ] || fail "no time of the wait"
+  status; has "WARNING: no check was successful since"
+  # A newer release does not start a new wait.
+  n=$(commit good "SE Sign release: three")
+  echo $(($(date +%s) - 80000)) > "$f"
+  check; eq $rc 0 rc; eq "$(installed)" "$A" "installed before the limit"
+  echo $t > "$f"
+  check; eq $rc 0 rc; has "busy for too long"; eq "$(installed)" "$n" "installed after the limit"
+  [ ! -e "$f" ] || fail "the time of the wait stays"
+  status; if grep -q WARNING "$T/out"; then fail "a warning after an install"; fi
+}
+
 # The build user can leave what it wants. Root takes only the two binaries from it.
 test_forged_stage() {
   local n s=$R/var/lib/se-sign-update/stage
@@ -546,7 +586,9 @@ test_rollback_command_after_a_failed_release() {
   c=$(commit good "SE Sign release: crashes"); check; eq $rc 1 rc; eq "$(installed)" "$n" installed
   upd rollback > "$T/out" 2>&1 || fail rollback
   eq "$(installed)" "$A" installed; eq "$(active)" active relay
-  status; has "Skipped (failed): $n $c"
+  status; has "Skipped (failed): $c $n"
+  # An older updater compares the whole file with the newest commit.
+  eq "$(cat "$R/etc/se-sign/update/failed-commit")" "$c" "failed-commit"
   # The failed release and the release before it both stay skipped.
   check; eq $rc 0 rc; has "skip $c"; eq "$(installed)" "$A" installed
   git -C "$T/repo.git" update-ref refs/heads/main "$n"
@@ -580,6 +622,57 @@ test_killed_in_the_swap() {
   cmp "$deploy/se-sign.service" "$R/etc/systemd/system/se-sign.service" || fail "the unit"
   eq "$(find "$R/usr" "$R/etc" -name '*new*' -o -name backup -o -name installing)" "" "files left"
   check; eq $rc 0 rc; eq "$(installed)" "$n" installed
+}
+
+# A release that retires its own key, and a kill after the install pinned the new keys.
+test_killed_after_the_new_keys() {
+  local n
+  signer second > "$T/work/allowed_signers"
+  n=$(commit good "SE Sign release: the last one of this key")
+  { upd recover && upd fetch && upd build; } > "$T/out" 2>&1
+  echo "$R/etc/se-sign/update/commit" > "$T/ctl/mv-kills"
+  setsid "$R/usr/local/sbin/se-sign-update" install > "$T/out" 2>&1 &
+  wait $! 2>/dev/null || true
+  rm "$T/ctl/mv-kills"
+  cmp -s "$T/work/allowed_signers" "$R/etc/se-sign/update/allowed_signers" || fail "the kill came too early"
+  SERVICE_RESULT=signal upd finish > "$T/out" 2>&1
+  eq "$(installed)" "$A" installed; eq "$(cat "$R/etc/se-sign/update/commit")" "$A" commit
+  check; eq $rc 0 rc; eq "$(installed)" "$n" "installed by the next check"
+}
+
+# After a power loss, the boot puts back the files, and then systemd starts the relay.
+test_boot_after_a_power_loss() {
+  local n
+  touch "$T/work/relay/crash"; n=$(commit good "SE Sign release: crashes")
+  interrupt_install "$n" > "$T/out" 2>&1
+  : > "$T/systemctl.log"
+  upd boot > "$T/out" 2>&1 || fail boot
+  eq "$(installed)" "$A" installed
+  if grep -q ^restart "$T/systemctl.log"; then fail "it started the relay"; fi
+  [ ! -e "$R/etc/se-sign/update/installing" ] || fail "the marker stays"
+  status; has "failed: the install of $n was interrupted"
+  upd boot || fail "boot with nothing to do"
+}
+test_enables_the_unit_for_the_boot() {
+  commit good "SE Sign release: two" > /dev/null; check; eq $rc 0 rc
+  grep -q "^enable .*se-sign-update-recover.service" "$T/systemctl.log" || fail "not enabled"
+  [ -e "$R/etc/systemd/system/se-sign-update-recover.service" ] || fail "no unit"
+}
+
+# A relay without v2 refuses each device that has stopped v1.
+test_rollback_command_to_a_relay_that_is_too_old() {
+  local n
+  n=$(commit good "SE Sign release: two"); check; eq "$(installed)" "$n" installed
+  mkdir -p "$R/var/lib/se-sign"
+  printf '{\n  "devices": [\n    {\n      "auth": 2\n    }\n  ]\n}\n' > "$R/var/lib/se-sign/pairing.json"
+  if upd rollback > "$T/out" 2>&1; then fail "it went back to a relay without v2"; fi
+  has "Do not pair them again"; eq "$(installed)" "$n" installed
+  echo "# se-sign-phone-v2" >> "$R/usr/local/lib/se-sign/previous/$(echo "$R/usr/local/bin/se-sign" | tr / _)"
+  upd rollback > "$T/out" 2>&1 || fail "it refused a relay with v2"
+  n=$(commit good "SE Sign release: three"); check; eq "$(installed)" "$n" installed
+  sed -i /phone-v2/d "$R/usr/local/lib/se-sign/previous/$(echo "$R/usr/local/bin/se-sign" | tr / _)"
+  upd rollback --force > "$T/out" 2>&1 || fail "--force"
+  eq "$(installed)" "$A" "installed after --force"
 }
 
 test_failed_swap() {
@@ -687,6 +780,21 @@ test_update_from_the_old_updater() {
   SERVICE_RESULT=success upd finish; status; has "Last check:"
   check; eq $rc 0 rc; has "up to date at $n"
   n=$(commit good "SE Sign release: three"); check; eq $rc 0 rc; eq "$(installed)" "$n" installed
+}
+
+# A rollback puts back the older updater too. It must skip a newer release that failed before.
+test_rollback_to_the_old_updater() {
+  local n c old=$R/usr/local/sbin/se-sign-update
+  if ! git -C "$deploy" show eb6cf25:relay/deploy/se-sign-update > "$T/old" 2>/dev/null; then
+    echo "SKIP: $test_name: this clone does not have commit eb6cf25"; return 0
+  fi
+  n=$(commit good "SE Sign release: two"); check; eq "$(installed)" "$n" installed
+  cp "$T/old" "$R/usr/local/lib/se-sign/previous/$(echo "$old" | tr / _)"
+  touch "$T/work/relay/crash"; c=$(commit good "SE Sign release: crashes"); check; eq $rc 1 rc
+  upd rollback > "$T/out" 2>&1 || fail rollback
+  cmp -s "$T/old" "$old" || fail "the older updater is not back"
+  { upd build && upd install; } > "$T/out" 2>&1 || fail "the check of the older updater"
+  has "skip $c"; eq "$(installed)" "$A" installed
 }
 
 n=0
