@@ -41,7 +41,10 @@ case "$1" in
   is-active) [ "$unit" = se-sign ] && [ "$(val ActiveState)" = active ] ;;
   show)
     case "$*" in
-      *se-sign-update.service) echo inactive ;;
+      *se-sign-update.service) cat "$T/ctl/updater-state" 2>/dev/null || echo inactive ;;
+      *ExecMainStatus*)
+        printf 'ExecMainStatus=%s\nActiveState=%s\n' "$(val code)" "$(val ActiveState)"
+        printf 'ActiveExitTimestampMonotonic=%s\nExecMainExitTimestampMonotonic=%s\n' "$(val left)" "$(val ended)" ;;
       *ActiveState*) val ActiveState ;;
       *MainPID*) val pid ;;
     esac ;;
@@ -49,7 +52,12 @@ case "$1" in
   restart)
     [ ! -e "$sd/limit" ] || { echo "Start request repeated too quickly." >&2; exit 1; }
     echo $(($(val pid) + 1)) > "$sd/pid"
-    if "$T/root/usr/local/bin/se-sign" serve; then echo active; else echo activating; fi > "$sd/ActiveState" ;;
+    "$T/root/usr/local/bin/se-sign" serve
+    case $? in
+      0) echo active > "$sd/ActiveState" ;;
+      9) echo inactive > "$sd/ActiveState"; echo 10 > "$sd/ended"; echo 20 > "$sd/left"; echo 0 > "$sd/code" ;;
+      *) echo activating > "$sd/ActiveState" ;;
+    esac ;;
   enable) [ "$unit" != se-sign-update.timer ] || touch "$sd/timer" ;;
   disable) rm -f "$sd/timer" ;;
   daemon-reload) [ ! -e "$T/ctl/reload-fails" ] ;;
@@ -66,7 +74,8 @@ touch "$T/sandbox-ran"
 exec "$@"
 STUB
 # The stub toolchain. "go build" writes shell scripts. relay/broken in the source: no build.
-# relay/crash in the source: a relay that does not stay up.
+# In the source, relay/crash: a relay that does not stay up. relay/ends: one that ends with exit
+# code 0. relay/mute: one that runs, but does not answer.
 cat > "$top/stubs/go" <<'STUB'
 #!/bin/bash
 echo "$* GOPROXY=${GOPROXY:-} GOENV=${GOENV:-} GOTOOLCHAIN=${GOTOOLCHAIN:-} HOME=$HOME" >> "$T/go.log"
@@ -79,8 +88,8 @@ case "$1 ${2:-}" in
       case $1 in -ldflags) v=${2##*main.version=}; shift ;; -o) out=$2; shift ;; esac
       shift
     done
-    crash=0; [ ! -e crash ] || crash=1
-    fake-relay "$v" "$crash" > "$out/se-sign"
+    code=0; [ ! -e crash ] || code=1; [ ! -e ends ] || code=9
+    fake-relay "$v" "$code" "$(ls mute 2>/dev/null)" > "$out/se-sign"
     echo "git $v" > "$out/se-sign-git"
     chmod 755 "$out"/* ;;
 esac
@@ -91,14 +100,36 @@ cat <<RELAY
 #!/bin/bash
 case \$1 in
   version) echo "se-sign $1" ;;
-  serve) [ "$2" = 0 ] && [ ! -e "\$T/ctl/bad-config" ] ;;
+  serve) [ ! -e "\$T/ctl/bad-config" ] && exit $2 ;;
   status)
-    [ "\$(cat "\$T/sd/ActiveState")" = active ] || { echo "cannot reach the daemon" >&2; exit 1; }
+    [ -z "${3:-}" ] && [ ! -e "\$T/ctl/mute" ] && [ "\$(cat "\$T/sd/ActiveState")" = active ] || { echo "cannot reach the daemon" >&2; exit 1; }
     cat "\$T/ctl/status" ;;
 esac
 RELAY
 STUB
-printf '#!/bin/bash\n' | tee "$top/stubs/sync" > "$top/stubs/journalctl"
+printf '#!/bin/bash\n' > "$top/stubs/journalctl"
+# A slow disk: a request arrives while the updater writes to it.
+cat > "$top/stubs/sync" <<'STUB'
+#!/bin/bash
+[ ! -e "$T/ctl/request-in-sync" ] || echo "pending 1" > "$T/ctl/status"
+STUB
+# The owner stops the relay while the updater waits.
+cat > "$top/stubs/sleep" <<'STUB'
+#!/bin/bash
+[ ! -e "$T/ctl/stop-in-sleep" ] || stop-relay
+exec /bin/sleep "$@"
+STUB
+cat > "$top/stubs/stop-relay" <<'STUB'
+#!/bin/bash
+echo inactive > "$T/sd/ActiveState"; echo 30 > "$T/sd/left"; echo 40 > "$T/sd/ended"; echo 0 > "$T/sd/code"
+STUB
+# With ctl/mv-kills, the move to that target kills the whole install. With ctl/mv-fails it fails.
+cat > "$top/stubs/mv" <<'STUB'
+#!/bin/bash
+[ "${!#}" != "$(cat "$T/ctl/mv-kills" 2>/dev/null)" ] || kill -9 0
+[ "${!#}" != "$(cat "$T/ctl/mv-fails" 2>/dev/null)" ] || exit 1
+exec /bin/mv "$@"
+STUB
 chmod 755 "$top/stubs"/*
 export PATH=$top/stubs:$PATH
 export SE_SIGN_UPDATE_PATH=$PATH
@@ -239,12 +270,15 @@ test_refuses_other_history() {
   check; eq $rc 1 rc
   has "is not in main"
   eq "$(installed)" "$A" installed
-  # The branch went back to a commit before the installed one: no update and no failure.
+  # The branch went back to a commit before the installed one. That is a refused check too.
   git -C "$T/work" checkout -q main
   n=$(commit good "SE Sign release: two"); check; eq "$(installed)" "$n" installed
   git -C "$T/work" reset -q --hard "$A"
   git -C "$T/work" push -q -f "$T/repo.git" HEAD:main
-  check; eq "$(installed)" "$n" "installed after a reset of main"
+  check; eq $rc 1 "rc after a reset of main"
+  has "refuse $A: the installed commit $n is not in main"
+  eq "$(installed)" "$n" "installed after a reset of main"
+  status; has "failed: refuse $A"
 }
 
 test_revoked_key() {
@@ -336,7 +370,7 @@ test_rollback_of_a_bad_relay() {
 
 # Kills the install step after the swap, in the check of the new relay.
 interrupt_install() {
-  upd recover && upd fetch && upd build
+  { upd recover && upd fetch && upd build; } > "$T/out" 2>&1
   SE_SIGN_UPDATE_SETTLE=60 SE_SIGN_UPDATE_ANSWER_WAIT=60 setsid "$R/usr/local/sbin/se-sign-update" install &
   local p=$! i=0
   until [ "$(installed)" = "$1" ] && grep -q '^restart' "$T/systemctl.log"; do
@@ -394,11 +428,16 @@ test_daemon_reload_fails() {
   touch "$T/ctl/reload-fails"
   check; eq $rc 1 rc; eq "$(installed)" "$A" installed
   [ ! -e "$R/etc/se-sign/update/installing" ] || fail "the installing marker stays"
+  # The relay runs all the time from its old files.
+  if grep -q ^restart "$T/systemctl.log"; then fail "it restarted the relay"; fi
+  status; has "daemon-reload failed"; has "Install failed: $n, 1 tries"
+  rm "$T/ctl/reload-fails"
+  check; eq $rc 0 rc; eq "$(installed)" "$n" "installed when systemd works again"
 }
 
 test_stopped_relay_stays_stopped() {
   local n
-  echo inactive > "$T/sd/ActiveState"
+  stop-relay
   n=$(commit good "SE Sign release: two")
   check; eq $rc 0 rc; has "you stopped it"
   eq "$(installed)" "$n" installed; eq "$(active)" inactive relay
@@ -454,6 +493,7 @@ test_rollback_command() {
   cmp "$T/work/allowed_signers" "$R/etc/se-sign/update/allowed_signers" || fail "the pinned keys went back"
   if upd rollback > "$T/out" 2>&1; then fail "a second rollback"; fi
   check; eq $rc 0 rc; has "skip $n"; eq "$(installed)" "$A" installed
+  [ ! -e "$R/usr/local/lib/se-sign/backup" ] || fail "the copy for the roll back stays"
   n=$(commit good "SE Sign release: three"); check; eq "$(installed)" "$n" installed
 }
 
@@ -462,6 +502,172 @@ test_status_warns_about_old_checks() {
   status; has "WARNING: no check was successful since"
   check; status
   if grep -q WARNING "$T/out"; then fail "a warning after a good check"; fi
+}
+
+# manual <version>: replaces the relay by hand.
+manual() { fake-relay "$1" 0 > "$T/manual"; chmod 755 "$T/manual"; mv "$T/manual" "$R/usr/local/bin/se-sign"; }
+
+test_manual_relay_is_kept_after_failures() {
+  touch "$T/work/relay/crash"
+  local v
+  # A version of build.sh, and a full commit ID.
+  for v in manual-E "$(printf '%040d' 7)"; do
+    commit good "SE Sign release: crashes" > /dev/null
+    check; eq $rc 1 rc
+    manual "$v"
+    commit good "SE Sign release: crashes too" > /dev/null
+    check; eq $rc 1 rc; has "Rolled back"
+    eq "$(installed)" "$v" installed
+  done
+}
+
+# The backup of an older updater, and then a manual install: the manual relay is the last good one.
+test_manual_relay_after_the_old_updater() {
+  local p=$R/usr/local/lib/se-sign/previous
+  mkdir -p "$p"
+  cp -p "$R/usr/local/bin/se-sign" "$p/$(echo "$R/usr/local/bin/se-sign" | tr / _)"
+  manual manual-E
+  touch "$T/work/relay/crash"; commit good "SE Sign release: crashes" > /dev/null
+  check; eq $rc 1 rc; eq "$(installed)" manual-E installed
+}
+
+# After "enable" with the older commit again, the backup of that commit is not the last good relay.
+test_enable_an_older_commit_again() {
+  local n; n=$(commit good "SE Sign release: two"); check; eq "$(installed)" "$n" installed
+  upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1 || fail enable
+  touch "$T/work/relay/crash"; commit good "SE Sign release: crashes" > /dev/null
+  check; eq $rc 1 rc; eq "$(installed)" "$n" installed
+}
+
+test_rollback_command_after_a_failed_release() {
+  local n c
+  n=$(commit good "SE Sign release: two"); check; eq "$(installed)" "$n" installed
+  touch "$T/work/relay/crash"
+  c=$(commit good "SE Sign release: crashes"); check; eq $rc 1 rc; eq "$(installed)" "$n" installed
+  upd rollback > "$T/out" 2>&1 || fail rollback
+  eq "$(installed)" "$A" installed; eq "$(active)" active relay
+  status; has "Skipped (failed): $n $c"
+  # The failed release and the release before it both stay skipped.
+  check; eq $rc 0 rc; has "skip $c"; eq "$(installed)" "$A" installed
+  git -C "$T/repo.git" update-ref refs/heads/main "$n"
+  check; eq $rc 0 rc; has "skip $n"; eq "$(installed)" "$A" installed
+}
+
+test_request_during_the_slow_work() {
+  local n; n=$(commit good "SE Sign release: two")
+  touch "$T/ctl/request-in-sync"
+  check; eq $rc 0 rc; has "the relay is busy (pending 1)"
+  eq "$(installed)" "$A" installed
+  if grep -q ^restart "$T/systemctl.log"; then fail "it restarted the relay with a pending request"; fi
+  eq "$(find "$R/usr" "$R/etc" -name '*new*' -o -name backup)" "" "files left by the install"
+  rm "$T/ctl/request-in-sync"; echo "pending 0" > "$T/ctl/status"
+  check; eq "$(installed)" "$n" installed
+}
+
+test_killed_in_the_swap() {
+  local n
+  echo "# new" >> "$T/work/relay/deploy/se-sign.service"
+  n=$(commit good "SE Sign release: two")
+  { upd recover && upd fetch && upd build; } > "$T/out" 2>&1
+  echo "$R/usr/local/bin/se-sign-git" > "$T/ctl/mv-kills"
+  setsid "$R/usr/local/sbin/se-sign-update" install > "$T/out" 2>&1 &
+  wait $! 2>/dev/null || true
+  rm "$T/ctl/mv-kills"
+  eq "$(installed)" "$n" "the first file"; eq "$(cat "$R/usr/local/bin/se-sign-git")" "git $A" "the second file"
+  [ -s "$R/etc/se-sign/update/installing" ] || fail "no marker before the first swap"
+  upd recover > "$T/out" 2>&1 || fail recover
+  eq "$(installed)" "$A" installed; eq "$(cat "$R/usr/local/bin/se-sign-git")" "git $A" se-sign-git
+  cmp "$deploy/se-sign.service" "$R/etc/systemd/system/se-sign.service" || fail "the unit"
+  eq "$(find "$R/usr" "$R/etc" -name '*new*' -o -name backup -o -name installing)" "" "files left"
+  check; eq $rc 0 rc; eq "$(installed)" "$n" installed
+}
+
+test_failed_swap() {
+  local n; n=$(commit good "SE Sign release: two")
+  echo "$R/usr/local/bin/se-sign-git" > "$T/ctl/mv-fails"
+  check; eq $rc 1 rc
+  # The roll back cannot move the file either. The marker stays, and a later check tries again.
+  has "could not put back the files"
+  [ -s "$R/etc/se-sign/update/installing" ] || fail "no marker after a failed roll back"
+  rm "$T/ctl/mv-fails"
+  check; eq $rc 0 rc; has "the install of $n was interrupted"; eq "$(installed)" "$n" installed
+}
+
+# The install ended, but the marker is still there.
+test_marker_of_a_complete_install() {
+  local n; n=$(commit good "SE Sign release: two"); check
+  echo "$n 1" > "$R/etc/se-sign/update/installing"
+  : > "$T/systemctl.log"
+  check; eq $rc 0 rc; has "up to date at $n"; eq "$(installed)" "$n" installed
+  [ ! -e "$R/etc/se-sign/update/installing" ] || fail "the marker stays"
+  if grep -q interrupted "$T/out" || grep -q ^restart "$T/systemctl.log"; then fail "it rolled back a good install"; fi
+}
+
+test_relay_that_does_not_answer() {
+  local n
+  touch "$T/work/relay/mute"
+  n=$(commit good "SE Sign release: does not answer")
+  check; eq $rc 1 rc; has "did not stay up. Rolled back. $n is skipped"
+  eq "$(installed)" "$A" installed
+  # The old relay does not answer after the roll back either.
+  touch "$T/ctl/mute"
+  commit good "SE Sign release: does not answer" > /dev/null
+  check; eq $rc 1 rc
+  has "ERROR: the relay does not answer after the roll back"
+  has "The roll back had a problem too."
+}
+
+test_stopped_during_the_check() {
+  local n; n=$(commit good "SE Sign release: two")
+  touch "$T/ctl/stop-in-sleep"
+  check; eq $rc 0 rc; has "you stopped the relay"
+  eq "$(active)" inactive relay; eq "$(installed)" "$A" installed
+  status; if grep -q "Skipped\|Install failed" "$T/out"; then fail "it blames the commit"; fi
+  rm "$T/ctl/stop-in-sleep"
+  check; eq "$(installed)" "$n" installed; eq "$(active)" inactive relay
+}
+
+test_stopped_after_an_interruption() {
+  local n how
+  touch "$T/work/relay/crash"; n=$(commit good "SE Sign release: crashes")
+  for how in stopped disabled; do
+    : > "$T/systemctl.log"
+    interrupt_install "$n" > "$T/out" 2>&1
+    if [ $how = stopped ]; then stop-relay; else rm "$T/sd/enabled"; fi
+    : > "$T/systemctl.log"
+    upd recover > "$T/out" 2>&1 || fail recover
+    eq "$(installed)" "$A" "$how: installed"
+    if grep -q ^restart "$T/systemctl.log"; then fail "it started a relay that is $how"; fi
+    echo active > "$T/sd/ActiveState"
+  done
+}
+
+# A process that ends with exit code 0 looks like a stopped unit. It is a bad release.
+test_relay_that_ends() {
+  touch "$T/work/relay/ends"
+  local n; n=$(commit good "SE Sign release: ends")
+  check; eq $rc 1 rc; has "$n is skipped"
+  eq "$(installed)" "$A" installed; eq "$(active)" active relay
+}
+
+test_manual_install_after_an_interruption() {
+  local n
+  touch "$T/work/relay/crash"; n=$(commit good "SE Sign release: crashes")
+  interrupt_install "$n" > "$T/out" 2>&1
+  manual manual-E; echo active > "$T/sd/ActiveState"
+  upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1 || fail enable
+  has "keep manual-E"; eq "$(installed)" manual-E installed
+  check; eq $rc 1 rc; eq "$(installed)" manual-E "installed after a bad release"
+  # With no manual install, "enable" rolls back.
+  : > "$T/systemctl.log"
+  n=$(commit good "SE Sign release: crashes too")
+  interrupt_install "$n" > "$T/out" 2>&1
+  echo activating > "$T/ctl/updater-state"
+  if upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1; then fail "enable in an update"; fi
+  has "an update runs now"; rm "$T/ctl/updater-state"
+  upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1 || fail enable
+  eq "$(installed)" manual-E "installed after enable"
+  [ ! -e "$R/etc/se-sign/update/installing" ] || fail "the marker stays"
 }
 
 # The updater of commit eb6cf25 is on servers now. It must install this version, and this version

@@ -52,6 +52,7 @@ commit() {
   git -C "$w" push -q -f "$tmp/repo.git" HEAD:main
   git -C "$w" rev-parse HEAD
 }
+ends_on() { sed -i 's/^\tcase "serve":$/&\n\t\tos.Exit(0)/' "$main"; }
 crash_on() { sed -i 's/^\tcase "serve":$/&\n\t\tos.Exit(1)/' "$main"; }
 clean=$(cat "$main")
 A=$(commit "The first commit")
@@ -146,6 +147,14 @@ eq "$(installed)" "$C" installed; eq "$(answers)" "pending 0" relay
 status_has "Skipped (failed): $D"
 echo "ok: roll back"
 
+# A relay that ends with exit code 0 leaves the unit "inactive", as a stopped relay does.
+printf '%s\n' "$clean" > "$main"; ends_on
+D=$(commit "SE Sign release: ends")
+if in_c 'se-sign-update now' >/dev/null; then fail "a relay that ends passed"; fi
+eq "$(installed)" "$C" installed; eq "$(answers)" "pending 0" relay
+status_has "Skipped (failed): $D"
+echo "ok: roll back of a relay that ends"
+
 # wait_for_swap: starts an update and returns while it checks the new relay.
 wait_for_swap() {
   in_c 'systemctl start --no-block se-sign-update'
@@ -155,6 +164,22 @@ wait_for_swap() {
   done
   fail "the update did not start to install"
 }
+# The owner stops the relay while the updater checks the new one.
+printf '%s\n' "$clean" > "$main"
+commit "SE Sign release: good, but stopped" >/dev/null
+wait_for_swap
+in_c 'systemctl stop se-sign'
+for _ in $(seq 60); do
+  [ "$(in_c 'systemctl show -p ActiveState --value se-sign-update')" = activating ] || break
+  sleep 1
+done
+eq "$(in_c 'systemctl is-active se-sign' || true)" inactive "the stopped relay"
+eq "$(installed)" "$C" "installed after a stop"
+status_has "you stopped the relay"
+in_c 'systemctl start se-sign'
+echo "ok: relay stopped in the check"
+
+crash_on
 E=$(commit "SE Sign release: crashes, and the updater is killed")
 wait_for_swap
 in_c 'systemctl kill -s KILL se-sign-update'
