@@ -20,13 +20,18 @@ swift test --package-path "$pkg" || fail "swift test"
 
 step "3. Render the approval card previews to $out"
 mkdir -p "$out"
-swift run --package-path "$pkg" agent-sign-desk preview "$out" || fail "preview"
+rm -f "$out"/desk-card-*.png
+# The desk makes its state folder at each start. This one must not make the real one.
+state=$(mktemp -d "${TMPDIR:-/tmp}/agent-sign.XXXXXX")
+trap 'rm -rf "$state"' EXIT
+AGENT_SIGN_DESK_HOME="$state" swift run --package-path "$pkg" agent-sign-desk preview "$out" || fail "preview"
 ls "$out"/desk-card-*.png >/dev/null 2>&1 || fail "no preview PNG files in $out"
 echo "Open the PNG files in $out and check the cards."
 
 step "4. Build the iOS app for the simulator"
 if command -v xcodegen >/dev/null 2>&1; then
-  "$here/../build.sh" sim >/tmp/agent-sign-sim-build.log 2>&1 || { tail -n 40 /tmp/agent-sign-sim-build.log; fail "iOS simulator build"; }
+  log="$out/sim-build.log"
+  "$here/../build.sh" sim >"$log" 2>&1 || { tail -n 40 "$log"; fail "iOS simulator build"; }
   echo "iOS build: pass"
 else
   echo "SKIP: xcodegen is not installed (brew install xcodegen)"
