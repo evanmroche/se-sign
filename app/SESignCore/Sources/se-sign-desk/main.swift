@@ -169,6 +169,7 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPas
     do {
         t = try store.transport()
         var relay = l.relay
+        relay.device = device
         // A link without local= keeps the address that `se-sign-desk local` set before.
         relay.localURL = l.local ?? store.relays.first { $0.rk == l.relay.rk }?.localURL
         // The one-time code goes over the main URL. The local URL gets it only after the relay

@@ -890,7 +890,11 @@ public final class DeskKeyManager: @unchecked Sendable {
         }
         try store.updateRelays { $0.filter { $0.rk != relay.rk } }
         guard let why else { return "forgot \(relay.name). The relay removed this device." }
-        return "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: sudo se-sign devices. Find this Mac in the list (its last pairing used the name \(store.device)), then run: sudo se-sign unpair <its name in the list>"
+        let failed = "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: "
+        if let device = relay.device {
+            return failed + "sudo se-sign unpair '\(device.replacingOccurrences(of: "'", with: "'\\''"))'"
+        }
+        return failed + "sudo se-sign devices. Find this Mac in the list (its last pairing used the name \(store.device)), then run: sudo se-sign unpair <its name in the list>"
     }
 
     private func markStale(_ relays: [Relay]) {

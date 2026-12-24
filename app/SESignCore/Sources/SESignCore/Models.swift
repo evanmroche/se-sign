@@ -72,6 +72,9 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     /// True when v2 has worked for more than `authV2Settle`. This device then never sends v1 to
     /// this relay again. A new pairing starts without the mark. Nil in files from before.
     public var authV2: Bool?
+    /// This device's name on the relay, from the pairing. Only the desk stores it. Nil in files
+    /// from before.
+    public var device: String?
 
     /// A relay update that rolls back does so soon. The mark waits for this time, so a relay that
     /// went back to v1 does not lock the device out.

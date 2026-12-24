@@ -257,6 +257,16 @@ final class DeskSafetyTests: XCTestCase {
         }
     }
 
+    /// A relay paired by this version has the device name in its record, so the text has the
+    /// whole command.
+    func testForgetPrintsTheUnpairCommand() async throws {
+        let h = try pairedRelay()
+        FakeRelays.locked { h.script = { _ in .lost(0) } }
+        try store.updateRelays { $0.map { var r = $0; r.device = "Ada's Mac"; return r } }
+        let text = try await manager().forget(store.relays[0])
+        XCTAssertTrue(text.hasSuffix(#"run: sudo se-sign unpair 'Ada'\''s Mac'"#), text)
+    }
+
     // MARK: The log
 
     func testALargeLogIsCutInPlace() throws {
