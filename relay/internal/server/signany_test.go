@@ -290,3 +290,47 @@ func pushFor(fp *fakePusher, id string, wait time.Duration) bool {
 		}
 	}
 }
+
+// The limits of the candidate list, the same for sign-any and cert-any. A name that breaks the
+// pattern is skipped, and a list that breaks a limit makes no request, also with a good name in it.
+func TestCandidateListLimits(t *testing.T) {
+	h, phone, desk := pairTwo(t)
+	calls := map[string]func(list string) []byte{
+		"sign-any": func(list string) []byte { return signAnyMsg(list, sshsigData([]byte("x"))) },
+		"cert-any": func(list string) []byte { return certAnyMsg(list, ed25519Pub(t).Marshal()) },
+	}
+	long := strings.Repeat("a", 32)
+	eight := "git" + strings.Repeat(","+long, 7)
+	for call, msg := range calls {
+		refused := func(what string, m []byte, why string) {
+			t.Helper()
+			n := strings.Count(h.logs.String(), why)
+			if b := h.rawAgent(m); !bytes.Equal(b, failure) {
+				t.Errorf("%s: %s: %x", call, what, b)
+			}
+			if strings.Count(h.logs.String(), why) != n+1 {
+				t.Errorf("%s: %s: no line with %q", call, what, why)
+			}
+			if len(h.pendingAs(phone))+len(h.pendingAs(desk)) != 0 {
+				t.Errorf("%s: %s: made a request", call, what)
+			}
+		}
+		refused("9 names", msg("git,a,b,c,d,e,f,g,h"), "too many candidates")
+		refused("a long list", msg("git,"+strings.Repeat("a", maxNameList-3)), "bad "+call+" request")
+		refused("no list", msg(""), "bad "+call+" request")
+		refused("trailing bytes", append(msg("git"), 0), "bad "+call+" request")
+		refused("only bad names", msg(",GIT,git ,"+long+"a"), "no candidate key can sign now")
+		for _, list := range []string{eight, "a,,git,", long + "a,git"} {
+			ch := make(chan []byte, 1)
+			go func() { ch <- h.rawAgent(msg(list)) }()
+			r := h.waitPendingAs(phone)
+			if r.Key != "git" {
+				t.Errorf("%s: %s: asked for %q", call, list, r.Key)
+			}
+			if st, b := h.answerAs(phone, r.ID, false, ""); st != 200 {
+				t.Fatalf("deny: %d %s", st, b)
+			}
+			waitReply(t, ch)
+		}
+	}
+}

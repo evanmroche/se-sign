@@ -57,8 +57,7 @@ func TestDroppedTokenAndPairing(t *testing.T) {
 	}
 }
 
-// A file from an older relay has no relay name. The first start stores it, so that a
-// later rename is noticed.
+// A file can lack the relay name. The first start stores it, so that a later rename is noticed.
 func TestRenameAfterOldFile(t *testing.T) {
 	h, _, _ := pairTwo(t)
 	path := h.s.pairingPath()

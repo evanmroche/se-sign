@@ -673,7 +673,7 @@ func (s *Server) findTargetsLocked(find func(*Device) *pairedKey) []target {
 }
 
 // currentTargetsLocked returns ts with the current entry of each device, or nil when a device
-// or its key is gone. A save of a token or a mark makes a new entry for the same device.
+// or its key is gone. A save of a token or a version makes a new entry for the same device.
 func (s *Server) currentTargetsLocked(ts []target) []target {
 	out := make([]target, len(ts))
 	for i, t := range ts {
