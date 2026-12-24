@@ -103,7 +103,7 @@ final class DeskTests: XCTestCase {
         guard let relayBin = env["AGENT_SIGN_RELAY_BIN"], let gitBin = env["AGENT_SIGN_GIT_BIN"] else {
             throw XCTSkip("AGENT_SIGN_RELAY_BIN and AGENT_SIGN_GIT_BIN are not set")
         }
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -119,7 +119,7 @@ final class DeskTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -190,7 +190,7 @@ final class DeskTests: XCTestCase {
         guard let relayBin = env["AGENT_SIGN_RELAY_BIN"], let gitBin = env["AGENT_SIGN_GIT_BIN"] else {
             throw XCTSkip("AGENT_SIGN_RELAY_BIN and AGENT_SIGN_GIT_BIN are not set")
         }
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -206,7 +206,7 @@ final class DeskTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -325,7 +325,7 @@ final class DeskTests: XCTestCase {
         guard let relayBin = env["AGENT_SIGN_RELAY_BIN"], let gitBin = env["AGENT_SIGN_GIT_BIN"] else {
             throw XCTSkip("AGENT_SIGN_RELAY_BIN and AGENT_SIGN_GIT_BIN are not set")
         }
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -341,7 +341,7 @@ final class DeskTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -491,7 +491,7 @@ final class DeskTests: XCTestCase {
         }
         guard SecureEnclave.isAvailable else { throw XCTSkip("no Secure Enclave") }
         try skipIfScreenLocked()
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -507,7 +507,7 @@ final class DeskTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -615,7 +615,7 @@ final class DeskTests: XCTestCase {
         guard let relayBin = env["AGENT_SIGN_RELAY_BIN"], let gitBin = env["AGENT_SIGN_GIT_BIN"] else {
             throw XCTSkip("AGENT_SIGN_RELAY_BIN and AGENT_SIGN_GIT_BIN are not set")
         }
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -631,7 +631,7 @@ final class DeskTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -670,7 +670,7 @@ final class DeskTests: XCTestCase {
             p.arguments = ["-q", keyDir + "/k9c", keyDir + "/k9a"]
             p.environment = ["SSH_AUTH_SOCK": agentSock]
             try? p.run()
-            p.waitUntilExit()
+            p.waitForEnd()
             return p.terminationStatus == 0 ? nil : "ssh-add failed"
         }
         // The presence report lists the YubiKey keys although the agent holds none: it is plugged in.
@@ -742,7 +742,7 @@ final class DeskTests: XCTestCase {
         guard let relayBin = env["AGENT_SIGN_RELAY_BIN"], let gitBin = env["AGENT_SIGN_GIT_BIN"] else {
             throw XCTSkip("AGENT_SIGN_RELAY_BIN and AGENT_SIGN_GIT_BIN are not set")
         }
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -758,7 +758,7 @@ final class DeskTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }

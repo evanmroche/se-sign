@@ -34,8 +34,7 @@ final class RelayIntegrationTests: XCTestCase {
     }
 
     override func tearDown() {
-        daemon?.terminate()
-        daemon?.waitUntilExit()
+        daemon?.stop()
         try? FileManager.default.removeItem(at: dir)
     }
 
@@ -49,7 +48,7 @@ final class RelayIntegrationTests: XCTestCase {
         p.standardOutput = out
         p.standardError = out
         try p.run()
-        if wait { p.waitUntilExit() }
+        if wait { p.waitForEnd() }
         return (p, out)
     }
 
@@ -61,7 +60,7 @@ final class RelayIntegrationTests: XCTestCase {
     /// pairing and polling go through the `local=` address from the pairing link.
     func testLocalFallbackEndToEnd() async throws {
         RelayClient.resetRoutes()
-        let port = Int.random(in: 20000..<40000)
+        let port = try freePort()
         let local = "http://127.0.0.1:\(port)"
         // Port 9 on loopback: nothing listens there, like a ts.net name that does not answer.
         let dead = "http://127.0.0.1:9"
@@ -112,7 +111,7 @@ final class RelayIntegrationTests: XCTestCase {
     }
 
     func testGitSignatureEndToEnd() async throws {
-        let port = Int.random(in: 20000..<40000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let config = """
         {"name":"mac-test","url":"\(base)","listen":"127.0.0.1:\(port)","allow_from":[],"ntfy_url":"",
@@ -193,7 +192,7 @@ final class RelayIntegrationTests: XCTestCase {
         let after = try await client.answer(req.id, approve: true, signature: blob)
         XCTAssertEqual(after.state, "approved")
 
-        signer.waitUntilExit()
+        signer.waitForEnd()
         let sOut = String(data: signerOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         XCTAssertEqual(signer.terminationStatus, 0, sOut)
 
@@ -208,7 +207,7 @@ final class RelayIntegrationTests: XCTestCase {
         verify.standardOutput = vOut
         verify.standardError = vOut
         try verify.run()
-        verify.waitUntilExit()
+        verify.waitForEnd()
         XCTAssertEqual(verify.terminationStatus, 0, String(data: vOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
 
         // A replayed answer is refused: the request is no longer pending.
@@ -223,7 +222,7 @@ final class RelayIntegrationTests: XCTestCase {
     /// Method ssh-ca end to end: `agent-sign cert` asks, the phone side builds the certificate in
     /// Swift, the Go relay verifies it, and the client writes a file that ssh-keygen reads.
     func testCertificateEndToEnd() async throws {
-        let port = Int.random(in: 40000..<50000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let cfg = dir.appendingPathComponent("config.json")
         try """
@@ -274,7 +273,7 @@ final class RelayIntegrationTests: XCTestCase {
         let after = try await client.answer(req.id, approve: true, signature: cert)
         XCTAssertEqual(after.state, "approved")
 
-        asker.waitUntilExit()
+        asker.waitForEnd()
         let aOut = String(data: askerOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         XCTAssertEqual(asker.terminationStatus, 0, aOut)
         let (lister, listOut) = try self.run("/usr/bin/ssh-keygen", ["-L", "-f", certFile.path])
