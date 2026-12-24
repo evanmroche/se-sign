@@ -17,11 +17,12 @@ unit=${!#}
 case "$1" in
   is-active) [ "$(cat "$T/active")" = active ] ;;
   is-enabled) [ -e "$T/timer" ] ;;
-  show) echo inactive ;;
+  show) case "$*" in *MainPID*) cat "$T/pid" ;; *) echo inactive ;; esac ;;
   enable) [ ! -e "$T/enable-fails" ] || { echo "unit is masked" >&2; exit 1; } ;;
   reset-failed) rm -f "$T/limit" ;;
   restart)
     [ ! -e "$T/limit" ] || exit 1
+    echo x >> "$T/pid"
     if "$T/root/usr/local/bin/se-sign" serve; then echo active; else echo activating; fi > "$T/active" ;;
 esac
 STUB
@@ -101,6 +102,42 @@ test_bad_relay_goes_back() {
   if run v2; then fail "a relay that does not answer passed"; fi
   [ "$(version)" = v1 ] || fail "the interrupted run lost the backup"
 }
+# A relay from before the command "status" prints the usage and exits 2.
+no_status() { sed -i 's/^  status) .*/  *) echo "usage: se-sign serve|pair|version [flags]" >\&2; exit 2 ;;/' "$1"; }
+test_old_relay_without_status() {
+  no_status "$R/usr/local/bin/se-sign"
+  bundle v2 1
+  if run v2; then fail "a relay that does not answer passed"; fi
+  has "The earlier relay runs again."; [ "$(version)" = v1 ] || fail version
+  bundle v3 0; run v3 || fail "the upgrade"
+  "$T/v3/install.sh" --rollback > "$T/out" 2>&1 || fail rollback
+  [ "$(version)" = v1 ] || fail "version after the rollback"
+  # A new relay must have the command, and an old one must run.
+  bundle v4 0; no_status "$T/v4/se-sign"; sums "$T/v4"
+  if run v4; then fail "a new relay without status passed"; fi
+  has "The earlier relay runs again."
+  bundle v5 0; run v5 || fail "the second upgrade"
+  sed -i 's/^  serve) .*/  serve) exit 1 ;;/' "$R/usr/local/lib/se-sign/previous-manual/"*_se-sign
+  if "$T/v5/install.sh" --rollback > "$T/out" 2>&1; then fail "an old relay that crashes passed"; fi
+}
+# After a manual install, the updater must not go back to its own older files.
+test_forgets_the_files_of_the_updater() {
+  local how u=$R/etc/se-sign/update l=$R/usr/local/lib/se-sign
+  mkdir -p "$u"
+  bundle v2 0; bundle v3 1
+  for how in install rollback fail; do
+    mkdir -p "$l/backup" "$l/previous"; echo "x 1" > "$u/installing"
+    case $how in
+      install) run v2 || fail install ;;
+      rollback) "$T/v2/install.sh" --rollback > "$T/out" 2>&1 || fail rollback ;;
+      fail)
+        if run v3; then fail "a relay that does not answer passed"; fi
+        [ -e "$u/installing" ] && [ -d "$l/backup" ] || fail "a failed install removed the marker"
+        continue ;;
+    esac
+    [ ! -e "$u/installing" ] && [ ! -e "$l/backup" ] && [ ! -e "$l/previous" ] || fail "$how: files of the updater stay"
+  done
+}
 test_start_limit() {
   bundle v2 0; touch "$T/limit"
   run v2 || fail "the start limit stopped the upgrade"
@@ -148,6 +185,11 @@ test_uninstall() {
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail purge
   [ ! -e "$R/etc/se-sign" ] && [ ! -e "$R/var/lib/se-sign" ] || fail "purge kept files"
   run v1 || fail "install after the uninstall"
+  # Settings of other tools in the same folder stay.
+  touch "$R/etc/se-sign/unlock.conf" "$R/etc/se-sign/ca.fp" "$R/etc/se-sign/apns.p8"
+  "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail "the second purge"
+  [ "$(cd "$R/etc/se-sign" && echo *)" = "ca.fp unlock.conf" ] || fail "purge: $(ls "$R/etc/se-sign")"
+  has "/etc/se-sign/unlock.conf"
 }
 test_usage() {
   local a

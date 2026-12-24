@@ -4,12 +4,13 @@
 #   install.sh build-vm https://signer.example.com 10.0.0.2 agent
 #   install.sh --rollback             Put back the files from before the last install.sh run.
 #   install.sh --uninstall [--purge]  Remove the relay and the updater. Keep the config, the relay's
-#                                     key, and the pairing. --purge deletes them too.
+#                                     key, and the pairing. --purge deletes them too. Files of
+#                                     other SE Sign tools in /etc/se-sign stay.
 # It never overwrites an existing /etc/se-sign/config.json or the relay's state.
 # When the new relay does not answer, it puts back the old files.
 # It installs the updater too (se-sign-update and its units), but does not turn it on.
 set -eu
-usage() { sed -n 3,7p "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n 3,8p "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "$*" >&2; exit 1; }
 
 # SE_SIGN_INSTALL_ROOT puts every path below another folder. The tests use it.
@@ -43,7 +44,14 @@ installed_files() {
 # pending: the number of pending requests. Empty when the relay does not answer.
 pending() { "$bin/se-sign" status -run "$R/run/se-sign" 2>/dev/null | sed -n 's/^pending \([0-9][0-9]*\)$/\1/p' | head -n 1; }
 
-# start_relay: true when the relay starts, answers, and keeps running.
+# old_relay: true for a relay from before the command "status", when its process runs.
+old_relay() {
+  out=$("$bin/se-sign" status -run "$R/run/se-sign" 2>&1) && return 1
+  case $out in *"unknown command"* | *usage:*) systemctl is-active --quiet se-sign ;; *) return 1 ;; esac
+}
+
+# start_relay [old]: true when the relay starts, answers, and keeps running. With "old", a relay
+# without the command "status" counts too.
 start_relay() {
   systemctl daemon-reload || return 1
   systemctl enable --quiet se-sign || return 1
@@ -52,12 +60,20 @@ start_relay() {
   systemctl restart se-sign || return 1
   i=0
   while [ -z "$(pending)" ]; do
+    if [ "${1:-}" = old ] && old_relay; then break; fi
     [ "$i" -lt "$answer_wait" ] || return 1
     sleep 1
     i=$((i + 1))
   done
+  pid=$(systemctl show -p MainPID --value se-sign) || return 1
   sleep "$settle"
-  systemctl is-active --quiet se-sign && [ -n "$(pending)" ]
+  systemctl is-active --quiet se-sign && [ "$(systemctl show -p MainPID --value se-sign)" = "$pid" ]
+}
+
+# forget_updates: the updater must not go back to files from before this manual install.
+forget_updates() {
+  rm -f "$etc/update/installing"
+  rm -rf "$lib/backup" "$lib/previous"
 }
 
 # put_back: installs the files in $prev again.
@@ -88,7 +104,8 @@ rollback() {
   no_update_now
   [ -e "$prev/$(echo "$bin/se-sign" | tr / _)" ] || die "there are no earlier files in $prev"
   put_back || die "could not put back the files in $prev"
-  start_relay || die "the earlier relay does not answer. Look at: journalctl -u se-sign"
+  start_relay old || die "the earlier relay does not answer. Look at: journalctl -u se-sign"
+  forget_updates
   rm -f "$prev.keep"
   "$bin/se-sign" version
   note_updates
@@ -99,7 +116,7 @@ uninstall() {
   for u in se-sign-update.timer se-sign.service; do
     if [ -e "$units/$u" ]; then systemctl disable --now "$u"; fi
   done
-  installed_files | while read -r f; do rm -f "$f"; done
+  installed_files | while read -r f; do rm -f "$f" "$f.new" "$f.update-new"; done
   rmdir "$units/se-sign.service.d" 2>/dev/null || true
   rm -rf "$lib" "$etc/update"
   for d in se-sign-update se-sign-update-check; do
@@ -107,10 +124,15 @@ uninstall() {
   done
   systemctl daemon-reload
   if [ "$1" = purge ]; then
-    rm -rf "$etc" "$R/var/lib/se-sign"
+    # Other SE Sign tools can have their settings in this folder too: unlock.conf, session-cap.conf.
+    rm -rf "$etc/config.json" "$etc/apns.p8" "$R/var/lib/se-sign"
     if id se-sign >/dev/null 2>&1; then userdel se-sign; fi
     if getent group se-sign >/dev/null; then groupdel se-sign; fi
-    echo "Removed SE Sign, its config, its key, and its pairing. Remove the relay in the app too."
+    echo "Removed the relay, the updater, the config, the keys, and the pairing. Remove the relay in the app too."
+    if [ -d "$etc" ] && ! rmdir "$etc" 2>/dev/null; then
+      echo "These files of other tools stay in $etc:"
+      find "$etc" -mindepth 1 -maxdepth 1
+    fi
   else
     echo "Removed SE Sign. Kept $etc, $R/var/lib/se-sign, and the user se-sign."
     echo "To delete them too: install.sh --uninstall --purge"
@@ -229,11 +251,12 @@ if ! put_new || ! start_relay; then
   echo "the new relay does not answer. Look at: journalctl -u se-sign" >&2
   [ "$had" = 1 ] || die "This server had no earlier relay to go back to."
   put_back || die "could not put back the files in $prev"
-  start_relay || die "Put back the earlier files, but that relay does not answer either."
+  start_relay old || die "Put back the earlier files, but that relay does not answer either."
   rm -f "$prev.keep"
   die "Put back the earlier files. The earlier relay runs again."
 fi
 rm -f "$prev.keep"
+forget_updates
 "$bin/se-sign" version
 [ "$had" = 0 ] || echo "To go back to the earlier files: install.sh --rollback"
 note_updates
