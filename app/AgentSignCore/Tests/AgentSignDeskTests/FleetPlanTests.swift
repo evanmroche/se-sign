@@ -380,6 +380,7 @@ final class FleetPlanTests: XCTestCase {
             check("iphone", .updating, "Installing the app")
             apply(.waiting(Plan.phoneAway), .installPhone(b))
             XCTAssertEqual(step(phone(), after: 10), [])
+            Plan.began(.installPhone(b), in: &r)
             check("iphone", .waiting, "Connect or unlock your iPhone")
         }
         // The profile of the kept app ended meanwhile.

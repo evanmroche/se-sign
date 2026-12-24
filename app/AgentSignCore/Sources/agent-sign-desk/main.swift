@@ -370,6 +370,7 @@ func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) asyn
 }
 
 /// `agent-sign-desk update ...`: shows what the desk stored about the parts, or asks the desk to act.
+@MainActor
 func updateCommand(_ a: [String]) {
     let usage = "usage: agent-sign-desk update [now | retry <part>]"
     let r = FleetFiles.load(store.dir) ?? FleetPlan.Rollout()
@@ -396,6 +397,7 @@ func updateCommand(_ a: [String]) {
 }
 
 /// True while a desk holds the lock on store.dir/desk.lock.
+@MainActor
 func deskRuns() -> Bool {
     let fd = open(store.dir.appendingPathComponent("desk.lock").path, O_RDWR | O_CLOEXEC)
     guard fd >= 0 else { return false }

@@ -26,6 +26,14 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertFalse(UpdateLogic.isRelease(commitObject("Agent Sign release: x", headers: "object 1\ntype commit\ntag v\n")))
     }
 
+    func testReleaseName() {
+        for (m, want) in [("Agent Sign release: 1.4.0", "1.4.0"), ("Agent Sign release: 1.4.0-rc1 more\n\nBody", "1.4.0-rc1"), ("Agent Sign release: fix", ""),
+                          ("Agent Sign release: 1/2", ""), ("Agent Sign release: 1\(String(repeating: "0", count: 32))", "")] {
+            XCTAssertEqual(UpdateLogic.releaseName(commitObject(m)), want, m)
+        }
+        XCTAssertNil(UpdateLogic.releaseName(commitObject("Fix")))
+    }
+
     func testParseSource() {
         let c = String(repeating: "a", count: 40)
         func parse(repo: String = "/r", branch: String = "main", commit: String) -> UpdateLogic.Source? {
@@ -268,6 +276,17 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(found.newest, release)
         XCTAssertTrue(found.candidate)
         XCTAssertFalse(found.unreleased)
+        XCTAssertEqual(found.target, .init(commit: release, release: "2"))
+        // The desk has it, and the other parts still need it.
+        var after = s
+        after.commit = release
+        found = try UpdateWorker.check(after, pending: nil)
+        XCTAssertFalse(found.candidate)
+        XCTAssertEqual(found.target?.commit, release)
+        // A key that the desk does not trust makes no target, also for the installed commit.
+        try pin("k2")
+        XCTAssertNil(try UpdateWorker.check(after, pending: nil).target)
+        try pin("k1")
         XCTAssertEqual(try sh("git -C clone tag"), [])
 
         _ = try push("", "Agent Sign release: 3")
@@ -523,6 +542,225 @@ final class UpdateWorkerTests: XCTestCase {
         let result = await first.value
         XCTAssertEqual(result, .failed)
         XCTAssertEqual(u.phase, .refused("commit \(UpdateLogic.short(ids[1])) is not a release"))
+    }
+
+    // MARK: The other parts
+
+    func testStanding() throws {
+        let ids = try sh(repoScript + """
+        mkdir relay; echo 1 > relay/x; c k1 relay
+        echo 1 > README; c k1 docs
+        git checkout -q --detach HEAD~2; echo 1 > other; c k1 side
+        """)
+        let s = source(ids[0])
+        func standing(_ from: String, _ to: String) -> FleetPlan.Standing { UpdateWorker.standing(s, .relay, commit: from, target: to) }
+        XCTAssertEqual(standing(ids[0], ids[2]), .behind)
+        XCTAssertEqual(standing(ids[1], ids[2]), .current, "nothing that the relay is built from changed")
+        XCTAssertEqual(standing(ids[2], ids[0]), .current, "never a step back")
+        XCTAssertEqual(standing(ids[3], ids[1]), .behind)
+        XCTAssertEqual(standing(a, ids[1]), .unknown)
+        XCTAssertEqual(standing("--all", ids[1]), .unknown)
+    }
+
+    /// Steps with a real repo and real scripts. The Apple tools give fixed answers.
+    private final class Tools {
+        var answers = ["/usr/bin/xcode-select": "/Applications/Xcode.app", "/usr/bin/xcodebuild": "Xcode 26", "/usr/bin/security": "1) AB \"Apple Development: A\"",
+                       "/usr/bin/pmset": "Now drawing from 'AC Power'", "/usr/bin/codesign": ""]
+        var failing: Set<String> = []
+        var phone = "disconnected", locked = false, installed = "1.5.0", pending = "pending 0"
+        var idle = true, began = 0, has: Set<String> = ["go", "xcodegen"]
+
+        func spawn(_ path: String, _ args: [String], _ env: [String: String], _ cwd: String?, _ timeout: TimeInterval, _ echo: Bool) -> (status: Int32, output: String) {
+            if path.hasSuffix("/agent-sign") { return (0, pending + "\nversion 1") }
+            if path == "/usr/bin/xcrun" {
+                let json = args.contains("devices") ? #"{"result":{"devices":[{"identifier":"D1","connectionProperties":{"tunnelState":"\#(phone)"}}]}}"#
+                    : args.contains("lockState") ? #"{"result":{"passcodeRequired":\#(locked)}}"#
+                    : #"{"result":{"apps":[{"bundleIdentifier":"b","version":"\#(installed)","bundleVersion":"7"}]}}"#
+                try? Data(json.utf8).write(to: URL(fileURLWithPath: args.last!))
+                return (0, "")
+            }
+            if let a = answers[path] { return (failing.contains(path) ? 1 : 0, a) }
+            XCTAssertNil(env["SSH_AUTH_SOCK"])
+            let r = UpdateWorker.spawn(path, args, env: env, cwd: cwd, timeout: timeout, echo: echo)
+            return (r.status, r.output)
+        }
+    }
+
+    private func steps(_ t: Tools, _ s: UpdateLogic.Source, _ commit: String) -> FleetSteps {
+        FleetSteps(source: s, stamped: nil, target: .init(commit: commit, release: "1.5.0"), began: { t.began += 1 }, idle: { t.idle },
+                   spawn: t.spawn, has: { t.has.contains($0) })
+    }
+
+    /// The repo with scripts that write what they got to `calls`. A file `fail-<name>` makes one fail.
+    private func fleetRepo() throws -> [String] {
+        let info = #"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>b</string><key>CFBundleShortVersionString</key><string>1.5.0</string><key>CFBundleVersion</key><string>7</string></dict></plist>"#
+        return try sh(repoScript + """
+        w=$(cd .. && pwd); mkdir -p app relay/deploy/macos
+        s1() { printf '#!/bin/sh\\necho "%s $GOOS $* $AGENT_SIGN_COMMIT $AGENT_SIGN_BUILD_ENV" >> %s/calls\\n[ ! -e %s/fail-%s ] || { echo raw; echo "%s: the reason"; exit 7; }\\n%s\\n' "$2" "$w" "$w" "$2" "$2" "$3" > "$1"; chmod +x "$1"; }
+        s1 relay/deploy/build.sh build 'mkdir -p "$1"'
+        s1 relay/deploy/macos/install.sh install ''
+        s1 app/build.sh app '[ "$1" = deploy ] || { mkdir -p "$2/AgentSign.app"; cp '"$w"'/info "$2/AgentSign.app/Info.plist"; }'
+        echo '\(info)' > ../info
+        c k1 'Agent Sign release: 1.5.0'
+        """)
+    }
+
+    private func calls() -> [String] {
+        ((try? String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    func testInstallsTheMacRelayFromTheVerifiedTree() throws {
+        let ids = try fleetRepo(), t = Tools(), s = steps(t, source(ids[0]), ids[1])
+        try pin("k1")
+        let daemons = dir.appendingPathComponent("daemons")
+        try fm.createDirectory(at: daemons, withIntermediateDirectories: true)
+        func install(_ s: FleetSteps) -> FleetPlan.Outcome { s.installMacRelay(daemons: daemons.path) }
+        XCTAssertTrue("\(install(s))".contains("did not find how"))
+        try Data().write(to: daemons.appendingPathComponent("agent-sign.relay.plist"))
+        XCTAssertTrue("\(install(s))".contains("runs as root"))
+        let agents = UpdateWorker.home.appendingPathComponent("Library/LaunchAgents")
+        try fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        try Data().write(to: agents.appendingPathComponent("agent-sign.relay.plist"))
+        t.has = []
+        XCTAssertTrue("\(install(s))".contains("brew install go"))
+        t.has = ["go"]
+        t.pending = "pending 1"
+        XCTAssertEqual(install(s), .waiting("Waits for an open request or a key change"))
+        (t.pending, t.idle) = ("pending 0", false)
+        XCTAssertEqual(install(s), .waiting("Waits for an open request or a key change"))
+        t.idle = true
+        XCTAssertEqual(t.began, 0)
+        XCTAssertEqual(calls(), [])
+
+        XCTAssertEqual(install(s), .done)
+        XCTAssertEqual(t.began, 1)
+        XCTAssertEqual(calls().count, 2)
+        XCTAssertTrue(calls()[0].hasPrefix("build darwin "), calls()[0])
+        XCTAssertTrue(calls()[0].contains(ids[1]))
+        XCTAssertTrue(calls()[1].hasPrefix("install  --update --from "), calls()[1])
+        try sh("touch fail-install")
+        XCTAssertEqual(install(s), .failed("The relay on this Mac did not take the update: install: the reason", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
+        try sh("touch fail-build")
+        XCTAssertTrue("\(install(s))".contains("The build of the relay failed"))
+
+        // Never a commit that is no trusted release, whatever the plan says.
+        try sh("rm fail-*; rm calls")
+        XCTAssertTrue("\(install(steps(t, source(ids[0]), ids[0])))".contains("is not a release"))
+        try pin("k2")
+        XCTAssertTrue("\(install(s))".contains(UpdateLogic.untrusted))
+        XCTAssertEqual(calls(), [])
+    }
+
+    func testBuildsAndInstallsTheIPhoneApp() throws {
+        let ids = try fleetRepo(), t = Tools(), s = steps(t, source(ids[0]), ids[1])
+        try pin("k1")
+        XCTAssertTrue("\(s.buildPhone())".contains("no build settings"))
+        XCTAssertTrue("\(s.installPhone(.init(commit: ids[1], path: "/x")))".contains("AGENT_SIGN_TEAM_ID"))
+        try "AGENT_SIGN_TEAM_ID=T\nAGENT_SIGN_BUNDLE_ID=b\nAGENT_SIGN_DEVICE=D1\n".write(to: FleetSteps.buildEnvURL, atomically: true, encoding: .utf8)
+        t.answers["/usr/bin/xcode-select"] = "/Library/Developer/CommandLineTools"
+        XCTAssertTrue("\(s.buildPhone())".contains("needs Xcode"))
+        t.answers["/usr/bin/xcode-select"] = "/Applications/Xcode.app"
+        XCTAssertEqual(t.began, 0)
+        try sh("touch fail-app")
+        XCTAssertEqual(s.buildPhone(), .failed("The build of the iPhone app failed: app: the reason", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
+        try sh("rm fail-app calls")
+
+        guard case .built(let b) = s.buildPhone() else { return XCTFail("no build") }
+        XCTAssertEqual(b.commit, ids[1])
+        XCTAssertNil(b.profileEnds)
+        XCTAssertTrue(fm.fileExists(atPath: b.path + "/Info.plist"))
+        XCTAssertTrue(calls()[0].hasPrefix("app  package "), calls()[0])
+        XCTAssertTrue(calls()[0].hasSuffix("\(ids[1]) \(FleetSteps.buildEnvURL.path)"), calls()[0])
+
+        t.began = 0
+        t.phone = "unavailable"
+        XCTAssertEqual(s.installPhone(b), .waiting(FleetPlan.phoneAway))
+        (t.phone, t.locked) = ("connected", true)
+        XCTAssertEqual(s.installPhone(b), .waiting(FleetPlan.phoneAway))
+        (t.locked, t.idle) = (false, false)
+        XCTAssertEqual(s.installPhone(b), .waiting("Waits for an open request or a key change"))
+        t.idle = true
+        t.failing = ["/usr/bin/codesign"]
+        XCTAssertEqual(s.installPhone(b), .failed("The built iPhone app is damaged", next: nil))
+        t.failing = []
+        XCTAssertEqual(t.began, 0)
+        try sh("touch fail-app")
+        XCTAssertTrue("\(s.installPhone(b))".contains("did not take the app: app: the reason"))
+        try sh("rm fail-app")
+        t.installed = "1.4.0"
+        XCTAssertTrue("\(s.installPhone(b))".contains("The iPhone has version 1.4.0 (7), not 1.5.0 (7)"))
+        t.installed = "1.5.0"
+        XCTAssertEqual(s.installPhone(b), .done)
+        XCTAssertTrue(calls().last!.hasPrefix("app  deploy \(b.path)"), calls().last!)
+        XCTAssertFalse(fm.fileExists(atPath: b.path))
+        XCTAssertEqual(s.installPhone(b), .failed("The built iPhone app is damaged", next: nil), "it is gone")
+    }
+
+    func testFleetFiles() throws {
+        XCTAssertNil(FleetFiles.load(dir))
+        XCTAssertEqual(FleetFiles.take(dir), [])
+        var r = FleetPlan.Rollout(target: .init(commit: a, release: "1.5.0"), owner: true)
+        r.parts = [.init(id: "desk", name: "Agent Sign Desk", kind: .desk, since: Date(timeIntervalSince1970: 1.5))]
+        try FleetFiles.save(r, dir)
+        XCTAssertEqual(FleetFiles.load(dir), r)
+        XCTAssertEqual(try fm.attributesOfItem(atPath: FleetFiles.rollout(dir).path)[.posixPermissions] as? Int, 0o600)
+        try Data("{".utf8).write(to: FleetFiles.rollout(dir))
+        XCTAssertNil(FleetFiles.load(dir))
+        for q in [FleetPlan.Request.all, .retry("vm"), .all] { try FleetFiles.add(q, dir) }
+        XCTAssertEqual(FleetFiles.take(dir), [.all, .retry("vm")])
+        XCTAssertEqual(FleetFiles.take(dir), [])
+        XCTAssertThrowsError(try FleetFiles.add(.all, dir.appendingPathComponent("none")))
+    }
+
+    /// The real worker, with no relay that answers.
+    @MainActor
+    func testDeskFleet() async throws {
+        let ids = try fleetRepo()
+        try pin("k1")
+        try sh("git clone -q r clone")
+        var s = source(ids[0])
+        s.repo = dir.appendingPathComponent("clone").path
+        try UpdateWorker.writeSource(s, commit: ids[0])
+        try makeApp(installed, commit: ids[0])
+        let store = DeskStore(dir: dir.appendingPathComponent("desk")), u = Updater(installed: installed), d = DeskFleet(store: store, updater: u)
+        XCTAssertNil(d.target)
+        XCTAssertEqual(d.relays(), [])
+        await d.check()
+        let t = FleetPlan.Target(commit: ids[1], release: "1.5.0")
+        XCTAssertEqual(d.target, t)
+        XCTAssertNil(d.problem)
+        let version = await d.deskVersion()
+        XCTAssertEqual(ReleaseVersion(version)?.commit, ids[0])
+        let standing = await d.standing(.relay, commit: ids[0], t)
+        XCTAssertEqual(standing, .behind)
+        XCTAssertFalse(d.crashed(t))
+        try Data(ids[1].utf8).write(to: UpdateWorker.failedCommitURL)
+        XCTAssertTrue(d.crashed(t))
+
+        let gone = await d.run(.ask("rk"), t) {}
+        XCTAssertEqual(gone, .failed("this Mac is no longer paired with it", next: nil))
+        // The tree has no install.sh: the build of the desk fails, and the installed app stays.
+        let failed = await d.run(.installDesk, t) {}
+        XCTAssertEqual(failed, .failed("the commit has no install.sh", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
+        XCTAssertTrue(isApp(installed, ids[0]))
+        let mac = await d.run(.installMacRelay("rk"), t) {}
+        guard case .needsYou = mac else { return XCTFail("\(mac)") }
+
+        var r = FleetPlan.Rollout(target: t)
+        r.parts = [.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, detail: FleetPlan.phoneAway)]
+        d.save(r)
+        XCTAssertEqual(d.load(), r)
+        XCTAssertEqual(u.phoneNote, "iPhone app: waiting: Connect or unlock your iPhone")
+        // "Install and restart" updates every part.
+        var all = 0
+        u.updateAll = { all += 1 }
+        await u.install(ids[1])
+        XCTAssertEqual(all, 1)
+
+        try sh("mv r away")
+        await d.check()
+        XCTAssertEqual(d.problem, "The last check for a release failed. The log has the reason")
+        XCTAssertEqual(d.target, t, "the last answer stays")
     }
 
     // MARK: The LaunchAgent

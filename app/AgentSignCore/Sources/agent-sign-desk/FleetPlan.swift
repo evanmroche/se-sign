@@ -486,7 +486,7 @@ enum FleetPlan {
 
     /// The checks before the action passed: the row says what runs now.
     static func began(_ a: Action, in r: inout Rollout) {
-        guard let i = r.parts.firstIndex(where: { $0.id == a.part }) else { return }
+        guard let i = r.parts.firstIndex(where: { $0.id == a.part }), r.parts[i].since != nil else { return }
         say(&r.parts[i], .updating, a.progress)
     }
 

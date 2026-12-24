@@ -169,7 +169,7 @@ final class FleetState: ObservableObject {
     private func run(_ a: FleetPlan.Action) {
         guard let t = rollout.target, running[a.part] == nil else { return }
         running[a.part] = Task {
-            let o = await worker.run(a, t) { [weak self] in self?.change { FleetPlan.began(a, in: &$0) } }
+            let o = await worker.run(a, t) { self.change { FleetPlan.began(a, in: &$0) } }
             running[a.part] = nil
             results += 1
             change { FleetPlan.apply(o, of: a, for: t, to: &$0, now: worker.now) }
