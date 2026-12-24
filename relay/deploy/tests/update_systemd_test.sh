@@ -168,10 +168,14 @@ echo "ok: relay stopped in the check"
 
 crash_on
 E=$(commit "Agent Sign release: crashes, and the updater is killed")
-# Some kernels kill "finish" too. The second round does that on each kernel.
+# Some kernels kill "finish" too. The second round does that on each kernel. The third round also kills
+# the first try of agent-sign-update-recover.service.
 # shellcheck disable=SC2016 # the shell in the container expands it
 kill_finish='[Service]\nExecStopPost=\nExecStopPost=+/bin/sh -c "kill -KILL $$$$"\n'
-for round in "killed install" "killed install, and a killed finish"; do
+# shellcheck disable=SC2016
+kill_recover='[Service]\nRestartSec=5\nExecStartPre=/bin/sh -c "[ -e /run/killed ] || { touch /run/killed; kill -KILL $$$$; }"\n'
+conf_d=/etc/systemd/system/agent-sign-update
+for round in "killed install" "killed install, and a killed finish" "killed install, finish, and recovery"; do
   in_c 'rm /etc/agent-sign/update/last-check'
   wait_for_swap
   in_c 'systemctl kill -s KILL agent-sign-update'
@@ -185,9 +189,13 @@ for round in "killed install" "killed install, and a killed finish"; do
   eq "$(installed)" "$C" "$round: installed"; eq "$(answers)" "pending 0" "$round: relay"
   status_has "the install of $E was interrupted"
   echo "ok: $round"
-  in_c "printf '$kill_finish' > /etc/systemd/system/agent-sign-update.service.d/kill.conf && systemctl daemon-reload"
+  case $round in
+    "killed install") in_c "printf '$kill_finish' > $conf_d.service.d/kill.conf" ;;
+    *finish) in_c "mkdir -p $conf_d-recover.service.d && printf '$kill_recover' > $conf_d-recover.service.d/kill.conf" ;;
+    *) in_c "[ -e /run/killed ] && rm $conf_d.service.d/kill.conf $conf_d-recover.service.d/kill.conf" || fail "the recovery was not killed" ;;
+  esac
+  in_c 'systemctl daemon-reload'
 done
-in_c 'rm /etc/systemd/system/agent-sign-update.service.d/kill.conf && systemctl daemon-reload'
 
 wait_for_swap
 "${docker[@]}" kill "$name" >/dev/null
