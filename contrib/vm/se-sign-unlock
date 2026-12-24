@@ -14,7 +14,8 @@
 # 5. "One time" (the Mac's yk-ca card): the certificate lets the login start within 2 minutes,
 #    and its key ID ends in " once". The master closes 60 seconds after its last session ends
 #    (ControlPersist counts idle time), so it serves one stretch of work, not a time window.
-#    It never outlives ONCE_MAX, and the server's session cap ends it at MAX_AGE.
+#    It never outlives ONCE_MAX. The server's session cap has its own ONCE_MAX and allows one
+#    connection per certificate, so keep the two values the same.
 #
 # Settings, from the environment or else /etc/se-sign/unlock.conf (KEY=value lines):
 #   SE_SIGN_HOST        HOST        SSH host alias of the server          (default: server)
@@ -22,7 +23,7 @@
 #   SE_SIGN_SOCK        SOCK        the relay's agent socket              (default: /run/se-sign/agent.sock)
 #   SE_SIGN_CA_KEY      CA_KEY      paired CA key, or a comma list such as yk-ca,ssh-ca:
 #                                   every device gets it, first approval wins (default: ssh-ca)
-#   SE_SIGN_ONCE_MAX    ONCE_MAX    seconds a one-time master stays up    (default: 14700, 4h05m)
+#   SE_SIGN_ONCE_MAX    ONCE_MAX    seconds a one-time master stays up    (default: 900, 15 min)
 #   SE_SIGN_UNLOCK_CONF names another config file.
 # The ssh config file is read with -F, so ~/.ssh/config is never read. Keep it root-owned.
 set -eu
@@ -47,7 +48,7 @@ SOCK=${SOCK:-/run/se-sign/agent.sock}
 CA_KEY=${SE_SIGN_CA_KEY:-$(conf_get "$CONF" CA_KEY)}
 CA_KEY=${CA_KEY:-ssh-ca}
 ONCE_MAX=${SE_SIGN_ONCE_MAX:-$(conf_get "$CONF" ONCE_MAX)}
-ONCE_MAX=${ONCE_MAX:-14700}
+ONCE_MAX=${ONCE_MAX:-900}
 SE_SIGN=/usr/local/bin/se-sign
 LOCK=$(cd "$(dirname "$0")" && pwd)/se-sign-lock
 
@@ -62,7 +63,26 @@ case "$ONCE_MAX" in ''|*[!0-9]*) die "bad ONCE_MAX: $ONCE_MAX" ;; esac
 [ -x "$SE_SIGN" ] || die "no $SE_SIGN"
 UNIT=se-sign-autolock-$HOST
 
-ssh_() { ssh -F "$SSH_CONFIG" "$@"; }
+# File descriptor 9 holds the lock below. The master must not inherit it, or it would hold the
+# lock for the whole window.
+ssh_() { ssh -F "$SSH_CONFIG" "$@" 9>&-; }
+
+# Check the place of the control socket before the phone is asked. Otherwise ssh finds the
+# problem only after the approval.
+ctl=$(ssh_ -G "$HOST" | sed -n 's/^controlpath //p')
+case "$ctl" in
+  /*) ;;
+  *) die "$SSH_CONFIG sets no ControlPath for $HOST. See contrib/vm/50-se-sign.conf" ;;
+esac
+ctldir=$(dirname "$ctl")
+[ -d "$ctldir" ] && [ -w "$ctldir" ] && [ -x "$ctldir" ] ||
+  die "cannot make the control socket in $ctldir. If it is a /run/user folder, run as root: loginctl enable-linger $(id -un)"
+
+# One unlock at a time for this host. A second one would open a connection of its own, which
+# se-sign-lock and the lock timer do not know. An approval takes about a minute at most.
+command -v flock >/dev/null 2>&1 || die "no flock (package util-linux)"
+exec 9>>"$ctl.lock"
+flock -w 150 9 || die "another se-sign-unlock for $HOST is still running"
 
 if ssh_ -O check "$HOST" 2>/dev/null; then
   echo "Already unlocked. Run se-sign-lock first to start a new window."
@@ -75,7 +95,7 @@ arm_autolock() {
     systemctl --user stop "$UNIT.timer" 2>/dev/null || true
     systemctl --user reset-failed "$UNIT.service" "$UNIT.timer" 2>/dev/null || true
     if systemd-run --user --quiet --unit="$UNIT" --on-active="${1}s" \
-      --setenv=SE_SIGN_HOST="$HOST" --setenv=SE_SIGN_SSH_CONFIG="$SSH_CONFIG" "$LOCK" 2>/dev/null; then
+      --setenv=SE_SIGN_HOST="$HOST" --setenv=SE_SIGN_SSH_CONFIG="$SSH_CONFIG" "$LOCK" 2>/dev/null 9>&-; then
       return 0
     fi
   fi
@@ -110,6 +130,10 @@ else
   [ "$until" -gt "$now" ] || die "the certificate has no usable end time"
   secs=$((until - now))
   persist=$secs
+fi
+if ssh_ -O check "$HOST" 2>/dev/null; then
+  echo "Something else opened a connection to $HOST during the approval. The new certificate is not used."
+  exit 0
 fi
 # This key only. Never the relay's other keys, and never a forwarded agent.
 set -- -o ControlMaster=yes -o ControlPersist="${persist}s" -o IdentityAgent=none -o IdentitiesOnly=yes \
