@@ -303,15 +303,17 @@ final class DeskTests: XCTestCase {
     /// Blocks in ask until dismiss() is called, then says that it timed out.
     final class Waits: DeskApprover, @unchecked Sendable {
         let sem = DispatchSemaphore(value: 0)
-        private(set) var asked = false
-        private(set) var dismissed = false
+        private let lock = NSLock()
+        private var _asked = false, _dismissed = false
+        var asked: Bool { lock.withLock { _asked } }
+        var dismissed: Bool { lock.withLock { _dismissed } }
         func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
-            asked = true
+            lock.withLock { _asked = true }
             _ = sem.wait(timeout: .now() + timeout)
             return .timedOut
         }
         func tellRefused(_ review: Review, reason: String) {}
-        func dismiss() { dismissed = true; sem.signal() }
+        func dismiss() { lock.withLock { _dismissed = true }; sem.signal() }
     }
 
     /// "Ask everywhere, first Approve wins" (design: "Signing with whichever device answers
