@@ -1645,7 +1645,8 @@ public final class DeskSigner: @unchecked Sendable {
     }
 
     /// Shows the card and signs. The caller holds the card turn. While the card or a Touch ID
-    /// prompt is up, a watcher closes it when the request ends elsewhere.
+    /// prompt is up, a watcher closes it when the request ends elsewhere, and a timer closes it at
+    /// the deadline.
     private func showCard(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, seen: Seen, relay: Relay,
                           client: RelayClient, waited: Bool) async -> CardEnd {
         // Another card was up before this one: the request may be over. Every other card waits
@@ -1663,9 +1664,17 @@ public final class DeskSigner: @unchecked Sendable {
                 approver.dismiss()
             }
         }
-        let timer = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0, seen.deadline.timeIntervalSinceNow) * 1_000_000_000))
-            if !Task.isCancelled { prompt.cancel() }
+        // Not part of the watcher: a relay that does not answer can hold a call for a long time.
+        // The clocks of the card's own timeout and of one long sleep stop while the Mac sleeps. So
+        // this looks at the time of day again and again, and closes a card that is still up.
+        let timer = Task { [approver, watchInterval] in
+            while !Task.isCancelled {
+                let left = max(0, seen.deadline.timeIntervalSinceNow)
+                try? await Task.sleep(nanoseconds: left > 0 ? min(watchInterval, UInt64(left * 1_000_000_000)) : watchInterval)
+                guard !Task.isCancelled, Date() >= seen.deadline else { continue }
+                prompt.cancel()
+                approver.dismiss()
+            }
         }
         let end = await askAndSign(r, data: data, key: key, seen: seen, relay: relay, ended: ended, prompt: prompt)
         watcher.cancel()

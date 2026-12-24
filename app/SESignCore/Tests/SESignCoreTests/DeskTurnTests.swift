@@ -71,6 +71,32 @@ final class DeskTurnTests: XCTestCase {
         XCTAssertEqual(during, 1, "the next card was up during the dismiss")
     }
 
+    /// The Mac slept: the card's own timeout stood still, its deadline is over, and its relay does
+    /// not answer yet. The desk closes the card, so the next one can show.
+    func testACardWhoseDeadlinePassedClosesWithoutItsRelay() async throws {
+        let a = try q.relay("a"), b = try q.relay("b")
+        let d = q.desk()
+        nonisolated(unsafe) var held: TimeInterval = 0
+        q.owner.onAsk = { [q] r in
+            guard r.title == "one" else { return .approved }
+            let start = Date()
+            q.owner.waitForDismiss(15)
+            held = Date().timeIntervalSince(start)
+            return .timedOut
+        }
+        q.add("one", to: a, subject: "one", seconds: 3)
+        d.startPolls()
+        try await q.wait("the first card") { self.q.owner.cardCount == 1 }
+        // Each call to the relay takes longer than the card may.
+        FakeRelays.locked { a.script = { _ in .lost(20) } }
+        q.add("two", to: b, subject: "two", seconds: 30)
+        d.startPolls()
+        try await q.wait("the second answer", 12) { self.q.state("two", b) == "approved" }
+        XCTAssertEqual(q.owner.titles, ["one", "two"])
+        XCTAssertLessThan(held, 6)
+        XCTAssertEqual(q.answers(a).count, 0)
+    }
+
     /// The request ends while the card is up, and the owner approves before the card closes. The
     /// desk does not go on to the signature, so a YubiKey does not ask for a touch.
     func testNoSignatureForARequestThatEndedDuringTheCard() async throws {
