@@ -210,10 +210,12 @@ final class LinuxE2ETests: XCTestCase {
         XCTAssertEqual(r.key, "git")
         XCTAssertEqual(v.status, .approvable, "\(v.status)")
         XCTAssertEqual(v.title, "Signed through the phone")
-        // The remote reaches the card without its token, and the folder waits for details.
+        // The remote reaches the card without its token. The relay runs as a user of its own, with no
+        // ptrace access to the agent's processes, so it cannot read the folder and the card has none.
         XCTAssertEqual(r.remote, "https://github.com/acme/widgets.git")
         XCTAssertTrue(v.rows.contains { $0.label == "Repo" && $0.value == "github.com/acme/widgets" && $0.style == .vmSays })
-        XCTAssertTrue(v.rows.contains { $0.label == "Folder" && $0.value == "/tmp/repo" && $0.style == .vmSays })
+        XCTAssertEqual(r.caller?.cwd ?? "", "")
+        XCTAssertFalse(v.rows.contains { $0.label == "Folder" })
         let data = try XCTUnwrap(Data(base64Encoded: r.data))
         _ = try await client.answer(r.id, approve: true, signature: SSHSignature.ecdsaP256Blob(raw: try Self.git.signature(for: data).rawRepresentation))
         try await finish(p)
