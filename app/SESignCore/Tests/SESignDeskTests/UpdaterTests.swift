@@ -232,6 +232,51 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertThrowsError(try UpdateWorker.check(s, pending: nil)) { XCTAssertEqual(($0 as? UpdateError)?.refused, true) }
     }
 
+    /// The marker counts only when the whole commit object was read. The end of a very long
+    /// message can look like a commit of its own.
+    func testAVeryLongCommitIsNoRelease() throws {
+        let tail = "tree 1\n\nSE Sign release: x\n"
+        let limit = UpdateWorker.outputLimit
+        let ids = try sh(repoScript + """
+        { printf 'Fix a typo\\n\\n'; head -c \(limit) /dev/zero | tr '\\0' a; printf '\\ntree 1\\n\\nSE Sign release: x\\n'
+          head -c \(limit - tail.utf8.count) /dev/zero | tr '\\0' '\\n'; } > ../msg
+        git -c user.signingkey="$(cd .. && pwd)/k1" commit -q --allow-empty -S --cleanup=verbatim -F ../msg; git rev-parse HEAD
+        """)
+        try pin("k1")
+        let s = source(ids[0])
+        XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[1]))
+        // The test commit is as meant: its last bytes alone are a release.
+        try sh("git -C r cat-file commit \(ids[1]) | tail -c \(limit) > end")
+        XCTAssertTrue(UpdateLogic.isRelease(try Data(contentsOf: dir.appendingPathComponent("end"))))
+        XCTAssertThrowsError(try UpdateWorker.isRelease(s, commit: ids[1])) { XCTAssertEqual(($0 as? UpdateError)?.refused, true, "\($0)") }
+    }
+
+    func testStdoutIsWholeOrNothing() {
+        let e = ["PATH": "/usr/bin:/bin"], limit = UpdateWorker.outputLimit
+        func bytes(_ n: Int) -> (status: Int32, count: Int) {
+            let r = UpdateWorker.spawn("/bin/sh", ["-c", "head -c \(n) /dev/zero"], env: e, timeout: 30, stdoutOnly: true)
+            return (r.status, r.raw.count)
+        }
+        XCTAssertEqual(bytes(limit).status, 0)
+        XCTAssertEqual(bytes(limit).count, limit)
+        XCTAssertEqual(bytes(limit + 1).status, UpdateWorker.outputTooLong)
+        XCTAssertEqual(bytes(limit + 1).count, 0)
+    }
+
+    /// Git that cannot check a signature is a failure, not a refusal of the commit.
+    func testABrokenGitIsNoRefusal() throws {
+        let id = try sh(repoScript)[0]
+        try pin("k1")
+        try sh("mv r away")
+        XCTAssertTrue(UpdateWorker.verifySignature(source(id), commit: id, signers: UpdateWorker.signersURL).failed)
+        XCTAssertThrowsError(try UpdateWorker.isRelease(source(id), commit: id)) { XCTAssertEqual(($0 as? UpdateError)?.refused, false) }
+        try sh("mv away r")
+        try pin("k2")
+        let v = UpdateWorker.verifySignature(source(id), commit: id, signers: UpdateWorker.signersURL)
+        XCTAssertFalse(v.ok)
+        XCTAssertFalse(v.failed)
+    }
+
     // MARK: The staged app
 
     func testSelfCheckRunsTheStagedApp() throws {
@@ -334,10 +379,55 @@ final class UpdateWorkerTests: XCTestCase {
         let before = try pinned()
         UpdateWorker.pinSigners(source(ids[2]), commit: ids[2])
         XCTAssertEqual(try pinned(), before, "the new file does not verify its own commit")
-        XCTAssertNotNil(UpdateWorker.signersNote(source(ids[2])))
+        let note = try XCTUnwrap(UpdateWorker.signersNote(source(ids[2])))
+        XCTAssertTrue(note.contains("a key that is in both files"), note)
+        XCTAssertFalse(note.contains("--repin"), note)
         UpdateWorker.pinSigners(source(ids[3]), commit: ids[3])
         XCTAssertNil(UpdateWorker.signersNote(source(ids[3])))
         XCTAssertNotEqual(try pinned(), before)
+    }
+
+    /// As install.sh leaves it, when the pinned file does not verify HEAD.
+    func testPinThatDoesNotVerifyThisVersionNeedsRepin() throws {
+        let ids = try sh(repoScript + "s k2 > allowed_signers; c k2 foreign")
+        try pin("k1")
+        let note = try XCTUnwrap(UpdateWorker.signersNote(source(ids[1])))
+        XCTAssertTrue(note.contains("./install.sh --mac --repin"), note)
+        XCTAssertFalse(note.contains("next release"), note)
+    }
+
+    /// A pin that failed stays pending, and a later start finishes it.
+    func testFailedPinStaysPending() throws {
+        let ids = try sh(repoScript + "s k2 >> allowed_signers; c k1 add")
+        try pin("k1")
+        let s = source(ids[1]), before = try pinned()
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        try sh("mv r away")
+        UpdateWorker.finishPin(s)
+        XCTAssertEqual(try pinned(), before)
+        XCTAssertEqual(UpdateWorker.readCommit(UpdateWorker.pendingPinURL), ids[1])
+
+        // An update that does not go through keeps it, too.
+        try makeApp(installed, commit: a)
+        try fm.createDirectory(at: UpdateWorker.sourceURL.appendingPathComponent("x"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try UpdateWorker.replace(installed, with: staged(b), base: source(a), commit: b, proven: true))
+        XCTAssertEqual(UpdateWorker.readCommit(UpdateWorker.pendingPinURL), ids[1])
+
+        try sh("mv away r")
+        UpdateWorker.finishPin(s)
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.pendingPinURL.path))
+        XCTAssertEqual(try pinned().split(separator: "\n").count, 2)
+    }
+
+    /// A refused pin does not stay pending: a new try gives the same answer.
+    func testRefusedPinIsNotPending() throws {
+        let ids = try sh(repoScript + "s k2 > allowed_signers; c k1 swap; git rm -q --cached allowed_signers; mv allowed_signers ../as; c k1 none")
+        try pin("k1")
+        XCTAssertEqual(UpdateWorker.pinSigners(source(ids[1]), commit: ids[1]), .refused)
+        XCTAssertEqual(UpdateWorker.pinSigners(source(ids[2]), commit: ids[2]), .refused, "no allowed_signers")
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        UpdateWorker.finishPin(source(ids[1]))
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.pendingPinURL.path))
     }
 
     /// The pin does not move for a commit that the pinned file does not trust, or after a rollback.

@@ -222,6 +222,7 @@ enum UpdateWorker {
     private final class Collector: @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data()
+        private var cut = false
         private let limit: Int
         let done = DispatchSemaphore(value: 0)
 
@@ -230,7 +231,16 @@ enum UpdateWorker {
         func append(_ chunk: Data) {
             lock.lock(); defer { lock.unlock() }
             data.append(chunk)
-            if data.count > limit { data.removeFirst(data.count - limit) }
+            if data.count > limit {
+                data.removeFirst(data.count - limit)
+                cut = true
+            }
+        }
+
+        /// True: the start of the output is gone.
+        var isCut: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return cut
         }
 
         var isEmpty: Bool {
@@ -249,11 +259,16 @@ enum UpdateWorker {
         }
     }
 
+    /// The most output that `spawn` keeps, and its status when a `stdoutOnly` tool wrote more.
+    static let outputLimit = 1 << 20
+    static let outputTooLong: Int32 = -2
+
     /// Runs a tool in a new process group, with no input. Its stdout and stderr go to one pipe,
     /// which a background queue reads. After `timeout`, it kills the whole group. A child that
     /// holds the pipe open cannot block past the timeout. `echo`: copy the output to the log
     /// as it comes, and return only its tail. `stdoutOnly`: stderr goes to /dev/null, and `raw`
-    /// holds stdout as it came, not trimmed.
+    /// holds all of stdout as it came, not trimmed. More than `outputLimit` bytes give the status
+    /// `outputTooLong` and no `raw`: a caller that parses the output never gets a part of it.
     static func spawn(_ path: String, _ args: [String], env: [String: String], cwd: String? = nil,
                       timeout: TimeInterval, echo: Bool = false,
                       stdoutOnly: Bool = false) -> (status: Int32, output: String, timedOut: Bool, raw: Data) {
@@ -300,7 +315,7 @@ enum UpdateWorker {
         }
 
         let leader = pid
-        let out = Collector(limit: echo ? 8192 : 1 << 20)
+        let out = Collector(limit: echo ? 8192 : outputLimit)
         DispatchQueue.global().async {
             let size = 65536
             var buf = [UInt8](repeating: 0, count: size)
@@ -339,6 +354,7 @@ enum UpdateWorker {
         // The low 7 bits: the signal that stopped it, 0 for a normal exit.
         let sig = st & 0x7f
         if sig != 0 { return (-1, "stopped by signal \(sig). \(text)", false, raw) }
+        if stdoutOnly, out.isCut { return (outputTooLong, "more than \(outputLimit) bytes of output", false, Data()) }
         return ((st >> 8) & 0xff, text, false, raw)
     }
 
@@ -449,6 +465,7 @@ enum UpdateWorker {
         guard a.status == 0 else { throw UpdateError("git merge-base failed: \(a.output)") }
         log("fast-forward ok: \(s.commit)..\(newest)")
         let v = verifySignature(s, commit: newest, signers: signersURL)
+        guard !v.failed else { throw UpdateError("git verify-commit failed: \(v.output)") }
         guard v.ok else {
             log("verify-commit \(newest) refused: \(v.output)")
             throw UpdateError(UpdateLogic.untrusted, refused: true)
@@ -458,32 +475,41 @@ enum UpdateWorker {
     }
 
     /// True when `commit` is a release (`UpdateLogic.isRelease`). It throws when it cannot read
-    /// the commit.
+    /// the commit, and it refuses a commit object that is too long to read in full.
     static func isRelease(_ s: UpdateLogic.Source, commit: String) throws -> Bool {
         let c = gitRaw(s, ["cat-file", "commit", commit])
+        guard c.status != outputTooLong else {
+            throw UpdateError("The message of commit \(UpdateLogic.short(commit)) is too long to check", refused: true)
+        }
         guard c.status == 0 else { throw UpdateError("cannot read commit \(commit)") }
         return UpdateLogic.isRelease(c.raw)
     }
 
-    /// The stdout of an isolated git, as it is: no stderr, and no trimming.
+    /// The stdout of an isolated git, as it is: no stderr, and no trimming. Too much of it gives
+    /// the status `outputTooLong`.
     static func gitRaw(_ s: UpdateLogic.Source, _ args: [String]) -> (status: Int32, raw: Data) {
         let r = spawn(gitPath, ["-C", s.repo] + isolatedConfig + args, env: gitEnv(isolated: true),
                       timeout: 120, stdoutOnly: true)
         return (r.status, r.raw)
     }
 
-    /// The content of the plain file `path` in `commit`. nil: no such plain file, or git failed.
-    static func file(_ s: UpdateLogic.Source, commit: String, path: String) -> Data? {
+    /// The content of the plain file `path` in `commit`. nil: no such plain file, or it is longer
+    /// than `outputLimit`. It throws when git fails.
+    static func file(_ s: UpdateLogic.Source, commit: String, path: String) throws -> Data? {
         let t = gitRaw(s, ["ls-tree", commit, "--", path])
-        guard t.status == 0, t.raw.starts(with: Data("100644 blob ".utf8)) else { return nil }
+        guard t.status == 0 else { throw UpdateError("cannot list \(path) in \(commit) (\(t.status))") }
+        guard t.raw.starts(with: Data("100644 blob ".utf8)) else { return nil }
         let b = gitRaw(s, ["cat-file", "blob", "\(commit):\(path)"])
-        guard b.status == 0, b.raw.count < 1 << 20 else { return nil }
+        guard b.status != outputTooLong else { return nil }
+        guard b.status == 0 else { throw UpdateError("cannot read \(path) in \(commit) (\(b.status))") }
         return b.raw
     }
 
     /// `git verify-commit` against `signers` only. An SSH signature only: the other formats run
     /// /usr/bin/false. minTrustLevel=fully: a valid signature of a key that is not in the file fails.
-    static func verifySignature(_ s: UpdateLogic.Source, commit: String, signers: URL) -> (ok: Bool, output: String) {
+    /// `failed`: git did not finish the check (a timeout, a signal, a git error), so it is no answer.
+    static func verifySignature(_ s: UpdateLogic.Source, commit: String,
+                                signers: URL) -> (ok: Bool, failed: Bool, output: String) {
         let v = git(s, ["-c", "gpg.format=ssh",
                         "-c", "gpg.ssh.allowedSignersFile=\(signers.path)",
                         "-c", "gpg.ssh.program=/usr/bin/ssh-keygen",
@@ -493,7 +519,8 @@ enum UpdateWorker {
                         "-c", "gpg.minTrustLevel=fully",
                         "verify-commit", commit])
         let ok = v.status == 0 && v.output.contains("Good \"git\" signature for ")
-        return (ok, "(\(v.status)) \(v.output)")
+        // verify-commit exits with 1 when it refuses the commit.
+        return (ok, v.status != 0 && v.status != 1, "(\(v.status)) \(v.output)")
     }
 
     /// True: the iPhone app's files differ between `phone` and `newest`. nil: unknown.
@@ -724,7 +751,7 @@ enum UpdateWorker {
     static var failedCommitURL: URL { configDir.appendingPathComponent("failed-commit") }
 
     /// The commit whose allowed_signers an install still has to pin. A stop between the swap and
-    /// the pin leaves it, and the next start finishes the pin.
+    /// the pin leaves it, and so does a pin that failed. The next start tries the pin again.
     static var pendingPinURL: URL { configDir.appendingPathComponent("pin-pending") }
 
     /// The commit in failed-commit, when it is a full commit ID.
@@ -855,6 +882,8 @@ enum UpdateWorker {
             && readCommit(previousCommitURL) != nil
         // The marker goes first: a stage that is swapped is never used again.
         removeMarker()
+        // A pin that failed for an earlier install stays pending when this one does not go through.
+        let pending = try? Data(contentsOf: pendingPinURL)
         do { try Data((commit + "\n").utf8).write(to: pendingPinURL, options: .atomic) } catch {
             throw UpdateError("cannot write \(pendingPinURL.path): \(error.localizedDescription)")
         }
@@ -874,7 +903,11 @@ enum UpdateWorker {
                 log("cannot delete \(old.path): \(error.localizedDescription)")
             }
         } catch {
-            try? fm.removeItem(at: pendingPinURL)
+            if let pending {
+                try? pending.write(to: pendingPinURL, options: .atomic)
+            } else {
+                try? fm.removeItem(at: pendingPinURL)
+            }
             throw error
         }
     }
@@ -955,25 +988,34 @@ enum UpdateWorker {
         return true
     }
 
-    /// The allowed_signers of `commit`, as the pinned file holds it. nil: no such plain file.
-    static func signers(_ s: UpdateLogic.Source, commit: String) -> Data? {
-        guard var content = file(s, commit: commit, path: "allowed_signers") else { return nil }
+    /// The allowed_signers of `commit`, as the pinned file holds it. nil: no such plain file. It
+    /// throws when git fails.
+    static func signers(_ s: UpdateLogic.Source, commit: String) throws -> Data? {
+        guard var content = try file(s, commit: commit, path: "allowed_signers") else { return nil }
         if content.last != UInt8(ascii: "\n") { content.append(UInt8(ascii: "\n")) }
         return content
     }
 
     /// Set when the pinned signers are not the allowed_signers of the installed commit. For
-    /// example, a key that the commit removes signed the commit itself, so the old file stays.
+    /// example, a key that the commit removes signed the commit itself, so the old file stays. A
+    /// pinned file that does not verify the installed commit needs --repin, as install.sh says.
     static func signersNote(_ s: UpdateLogic.Source) -> String? {
-        guard let content = signers(s, commit: s.commit), content != (try? Data(contentsOf: signersURL)) else { return nil }
-        return "The trusted signing keys are not the ones in this version's allowed_signers. "
-            + "Sign the next release with a key that stays in that file"
+        guard let content = try? signers(s, commit: s.commit), content != (try? Data(contentsOf: signersURL)) else { return nil }
+        let note = "The trusted signing keys are not the ones in this version's allowed_signers"
+        let v = verifySignature(s, commit: s.commit, signers: signersURL)
+        if v.failed { return note }
+        return note + (v.ok ? ". Sign the next release with a key that is in both files"
+            : ", and they do not verify this version. If you trust it, run ./install.sh --mac --repin")
     }
 
-    /// At start: when an install stopped before it pinned the signers of its commit, pin them now.
-    /// Only for the commit of that install: a rollback must not bring an older signers file back.
+    /// After the swap, and at start when an install left its pin pending: pins the signers of the
+    /// commit. Only for the commit of that install: a rollback must not bring an older signers file
+    /// back. A pin that failed stays pending.
     static func finishPin(_ s: UpdateLogic.Source) {
-        if let c = readCommit(pendingPinURL), c == s.commit { pinSigners(s, commit: c) }
+        if let c = readCommit(pendingPinURL), c == s.commit, pinSigners(s, commit: c) == .failed {
+            log("the pin of \(c) stays pending: the next start tries it again")
+            return
+        }
         try? FileManager.default.removeItem(at: pendingPinURL)
     }
 
@@ -986,23 +1028,40 @@ enum UpdateWorker {
         }
         let installed = home.appendingPathComponent("Library/LaunchAgents/\(bundleID).plist")
         guard let now = try? Data(contentsOf: installed),
-              let template = file(s, commit: s.commit, path: "app/desk/\(bundleID).plist") else { return nil }
+              let template = try? file(s, commit: s.commit, path: "app/desk/\(bundleID).plist") else { return nil }
         // As app/desk/install.sh fills it in.
         let filled = String(decoding: template, as: UTF8.self).replacingOccurrences(of: "HOME_DIR", with: home.path)
         guard let want = dict(Data(filled.utf8)), dict(now) != want else { return nil }
         return "This version has a new LaunchAgent. Run ./install.sh --mac to finish the update"
     }
 
+    enum PinResult {
+        case pinned
+        /// The commit's allowed_signers is not to be pinned: a new try gives the same answer.
+        case refused
+        /// Git or a file operation failed: a new try can work.
+        case failed
+    }
+
     /// After the swap: the pinned signers become the commit's allowed_signers, but only when the
     /// pinned file verifies the commit, and the new file verifies it too. Else the old file stays.
-    static func pinSigners(_ s: UpdateLogic.Source, commit: String) {
-        guard let content = signers(s, commit: commit) else {
-            log("cannot read a plain allowed_signers in \(commit): the pinned file stays")
-            return
+    @discardableResult
+    static func pinSigners(_ s: UpdateLogic.Source, commit: String) -> PinResult {
+        let content: Data
+        do {
+            guard let c = try signers(s, commit: commit) else {
+                log("no plain allowed_signers in \(commit): the pinned file stays")
+                return .refused
+            }
+            content = c
+        } catch {
+            log("\(UpdateError.text(error)): the pinned file stays")
+            return .failed
         }
-        guard verifySignature(s, commit: commit, signers: signersURL).ok else {
-            log("the pinned allowed_signers does not verify \(commit): the pinned file stays")
-            return
+        let old = verifySignature(s, commit: commit, signers: signersURL)
+        guard old.ok else {
+            log("the pinned allowed_signers does not verify \(commit) \(old.output): the pinned file stays")
+            return old.failed ? .failed : .refused
         }
         let fm = FileManager.default
         let temp = configDir.appendingPathComponent("allowed_signers.new-\(UUID().uuidString)")
@@ -1010,18 +1069,19 @@ enum UpdateWorker {
         guard fm.createFile(atPath: temp.path, contents: content,
                             attributes: [.posixPermissions: 0o600]) else {
             log("cannot write \(temp.path): the pinned file stays")
-            return
+            return .failed
         }
         let v = verifySignature(s, commit: commit, signers: temp)
         guard v.ok else {
             log("the new allowed_signers does not verify \(commit) \(v.output): the pinned file stays")
-            return
+            return v.failed ? .failed : .refused
         }
         guard rename(temp.path, signersURL.path) == 0 else {
             log("cannot replace \(signersURL.path): \(String(cString: strerror(errno)))")
-            return
+            return .failed
         }
         log("pinned the allowed_signers of \(commit)")
+        return .pinned
     }
 }
 
