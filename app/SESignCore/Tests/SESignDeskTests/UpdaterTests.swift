@@ -206,6 +206,43 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: tree.appendingPathComponent("f").path))
     }
 
+    /// A commit after the installed one revokes k2. The pinned file still has k2, and a later commit
+    /// puts it back.
+    func testARevokedKeyInstallsNothing() throws {
+        // Signed by the pinned key, unsigned with a trusted commit after it, or signed by a key
+        // that a trusted commit added.
+        for revoke in ["s k1 > allowed_signers; c k1 revoke",
+                       "s k1 > allowed_signers; c '' revoke; c k1 vouch",
+                       "s k3 >> allowed_signers; c k1 add; { s k1; s k3; } > allowed_signers; c k3 revoke"] {
+            try sh("rm -rf r k1* k2* k3*; ssh-keygen -q -t ed25519 -N '' -f k3")
+            let ids = try sh(repoScript + """
+            { s k1; s k2; } > allowed_signers; c k1 both
+            \(revoke)
+            { s k1; s k2; } > allowed_signers; c k2 'SE Sign release: again'
+            c k1 'SE Sign release: good'
+            """)
+            try pin("k1", "k2")
+            let s = source(ids[1]), n = ids.count
+            XCTAssertThrowsError(try UpdateWorker.verify(s, newest: ids[n - 2]), revoke) {
+                XCTAssertEqual(($0 as? UpdateError)?.refused, true, "\($0)")
+                XCTAssertTrue("\($0)".contains("revoked the key"), "\($0)")
+            }
+            XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[n - 1]), "k1 is in each file")
+        }
+    }
+
+    /// Anyone with push rights can make an unsigned commit. It must not stop the releases after it.
+    func testAnUntrustedCommitRevokesNothing() throws {
+        let ids = try sh(repoScript + """
+        s k2 > allowed_signers; c '' unsigned
+        git rm -q --cached allowed_signers; mv allowed_signers ../gone; c k2 stranger
+        s k1 > allowed_signers; c k1 'SE Sign release: repaired'
+        """)
+        try pin("k1")
+        XCTAssertTrue(try UpdateWorker.verify(source(ids[0]), newest: ids[3]))
+        XCTAssertThrowsError(try UpdateWorker.verify(source(ids[0]), newest: ids[2]))
+    }
+
     /// A signed commit with no marker is no failure and no candidate. A marker does not replace
     /// the signature.
     func testCheckOffersOnlyReleases() throws {

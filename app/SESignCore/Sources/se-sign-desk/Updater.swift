@@ -330,7 +330,7 @@ enum UpdateWorker {
     }
 
     /// True: `newest` is a fast-forward of the installed commit and is signed by a key in the
-    /// pinned allowed_signers. False: `newest` is older than the installed commit. Else it throws.
+    /// pinned allowed_signers, and no commit between them revoked that key. False: `newest` is older than the installed commit. Else it throws.
     static func verify(_ s: UpdateLogic.Source, newest: String) throws -> Bool {
         guard UpdateLogic.isCommit(newest) else { throw UpdateError("bad commit \(newest)") }
         let a = git(s, ["merge-base", "--is-ancestor", s.commit, newest])
@@ -352,7 +352,63 @@ enum UpdateWorker {
             throw UpdateError(UpdateLogic.untrusted, refused: true)
         }
         log("signature ok: \(v.output)")
+        if let c = try revocation(s, of: newest) {
+            log("\(c) revoked the key that signed \(newest)")
+            throw UpdateError("Commit \(UpdateLogic.short(c)) revoked the key that signed the newest commit", refused: true)
+        }
         return true
+    }
+
+    /// A commit after the installed one can revoke a key, and the pinned file does not know that
+    /// yet. Returns a trusted commit on the way to `newest` whose allowed_signers does not hold the
+    /// key that signed `newest`, or nil.
+    ///
+    /// Trusted: signed by a key in the pinned file, or in the allowed_signers of a trusted commit
+    /// before it. A commit that nobody trusted signed can be from anyone with push rights. It must
+    /// not count, or it could stop all later updates.
+    static func revocation(_ s: UpdateLogic.Source, of newest: String) throws -> String? {
+        func commits(_ args: [String]) throws -> [String] {
+            let r = gitRaw(s, ["rev-list", "--topo-order", "--reverse"] + args)
+            guard r.status == 0 else { throw UpdateError("git rev-list failed (\(r.status))") }
+            return String(decoding: r.raw, as: UTF8.self).split(separator: "\n").map(String.init).filter { $0 != newest }
+        }
+        func signed(_ commit: String, by signers: URL) throws -> Bool {
+            let v = verifySignature(s, commit: commit, signers: signers)
+            guard !v.failed else { throw UpdateError("git verify-commit failed: \(v.output)") }
+            return v.ok
+        }
+        let range = "\(s.commit)..\(newest)"
+        let changes = try commits(["--full-history", range, "--", "allowed_signers"])
+        guard !changes.isEmpty else { return nil }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("se-sign-desk-signers-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Each different allowed_signers, and whether it holds the key that signed `newest`. A
+        // commit with no plain file counts as one with an empty file: it holds no key.
+        var known: [Data: (file: URL, holds: Bool)] = [:]
+        func signersFile(_ commit: String) throws -> (file: URL, holds: Bool) {
+            let content = try signers(s, commit: commit) ?? Data()
+            if let k = known[content] { return k }
+            let file = dir.appendingPathComponent("\(known.count)")
+            try content.write(to: file)
+            let k = (file: file, holds: try signed(newest, by: file))
+            known[content] = k
+            return k
+        }
+        // The usual case: no change removes the key.
+        guard try changes.contains(where: { try !signersFile($0).holds }) else { return nil }
+        // Every commit counts now, oldest first: a trusted commit also vouches for a change in an
+        // unsigned commit before it.
+        var trusted = [signersURL]
+        for c in try commits([range]) {
+            guard try trusted.contains(where: { try signed(c, by: $0) }) else { continue }
+            let f = try signersFile(c)
+            if !f.holds { return c }
+            if !trusted.contains(f.file) { trusted.append(f.file) }
+        }
+        return nil
     }
 
     /// True when `commit` is a release (`UpdateLogic.isRelease`). It throws when it cannot read
