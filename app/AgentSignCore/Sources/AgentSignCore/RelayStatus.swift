@@ -100,18 +100,27 @@ public struct RelayStatus: Decodable, Sendable {
         public var version: String?
         /// When the relay last took a call of the device.
         public var seen: Int?
+        /// What the app says about itself: "xcode", "testflight", or "appstore", its build number, and
+        /// when it stops working. Nil: an older app or relay, or no end.
+        public var channel: String?
+        public var build: String?
+        public var ends: Int?
 
-        enum CodingKeys: String, CodingKey { case device, version, seen }
+        enum CodingKeys: String, CodingKey { case device, version, seen, channel, build, ends }
 
-        public init(device: String, version: String? = nil, seen: Int? = nil) {
+        public init(device: String, version: String? = nil, seen: Int? = nil, channel: String? = nil, build: String? = nil, ends: Int? = nil) {
             self.device = device
             self.version = version
             self.seen = seen
+            self.channel = channel
+            self.build = build
+            self.ends = ends
         }
 
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
-            self.init(device: c.text(.device) ?? "", version: c.text(.version), seen: c.time(.seen))
+            self.init(device: c.text(.device) ?? "", version: c.text(.version), seen: c.time(.seen),
+                      channel: c.text(.channel), build: c.text(.build), ends: c.time(.ends))
         }
     }
 

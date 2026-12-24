@@ -691,7 +691,7 @@ final class FleetPlanTests: XCTestCase {
         for k in [Plan.Kind.relay, .macRelay, .desk, .phone] {
             // The Mac scripts read the version there. check-app.sh comes with the script that calls it.
             XCTAssertTrue(Plan.paths(k).contains { "relay/deploy/version.sh".hasPrefix($0) })
-            for p in Plan.paths(k) where p != "app/check-app.sh" { XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(p).path), p) }
+            for p in Plan.paths(k) { XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(p).path), p) }
         }
     }
 }

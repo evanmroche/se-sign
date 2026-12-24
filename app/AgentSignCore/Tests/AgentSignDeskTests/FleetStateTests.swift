@@ -99,7 +99,6 @@ private final class Worker: FleetWorker {
     func status(_ id: String) async throws -> RelayStatus {
         statusCalls[id, default: 0] += 1
         let r = relay(id)
-        RelayStatus.Device.stub = w.app
         if r.proxy {
             var e = RelayError("the server answered without a valid relay signature (HTTP 502)")
             e.unsigned = true
@@ -111,6 +110,7 @@ private final class Worker: FleetWorker {
             throw e
         }
         var devices: [[String: Any]] = [["device": "iPhone", "version": "\(releases[w.phone]!)+\(w.phone)", "seen": w.phoneSeen], ["device": "mac-desk", "version": "", "seen": 0]]
+        if let a = w.app { devices[0].merge(["channel": a.channel, "build": a.build, "ends": a.ends]) { $1 } }
         if let p = w.pad { devices.append(["device": "iPad", "version": "\(releases[p.commit]!)+\(p.commit)", "seen": p.seen]) }
         let d: [String: Any] = ["version": releases[r.commit]!, "commit": r.commit, "os": r.linux ? "linux" : "darwin", "started": 1, "protocol": 1, "extra": true,
                                 "update": ["mode": r.linux ? r.mode : "local", "state": r.state, "target": r.target, "error": r.error, "checked": r.checked],
