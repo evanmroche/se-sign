@@ -4,17 +4,19 @@ Approve SSH logins and git signatures for AI coding agents from your iPhone, wit
 never leave the Secure Enclave.
 
 An agent on a server runs `ssh` or `git commit -S` as usual. SE Sign's relay answers as the
-agent's `ssh-agent`. Your phone gets a notification, checks what is about to be signed, and
-shows it: the host and user for a login (verified from the server's `session-bind` signature),
+agent's `ssh-agent`. Your phone gets a notification, checks the bytes that it will sign, and
+shows them: the host and user for a login (verified from the server's `session-bind` signature),
 or the commit for a git signature (verified by hashing the payload). You approve with Face ID,
 and the Secure Enclave signs.
 
 - **Keys stay in hardware.** P-256 keys in the iPhone's Secure Enclave, passcode-bound, this
-  device only, never backed up or exported. Face ID on every signature.
+  device only, never backed up or exported. Every signature needs Face ID.
 - **The phone checks, the server only asks.** Text the server could fake is labeled as its
   claim. A request whose bytes do not match what is shown is refused.
 - **Time-limited access.** For SSH, pick 15 minutes to 8 hours on the card. The phone signs an
-  OpenSSH certificate, and the server enforces the end time.
+  OpenSSH certificate, and the SSH server refuses new logins after the end time. The session cap in
+  `contrib/` also ends open sessions then. On the Mac, **One time** gives one session of 15 minutes
+  at most, on a server with the session cap.
 - **More than one signer.** A Mac can pair as a second device and sign with a YubiKey (touch) or
   its own Secure Enclave (Touch ID). A login goes to the device that holds its key. A git
   signature goes to every device at once, and the first answer wins: the phone stays quiet for
@@ -32,9 +34,9 @@ agent on a server  --ssh-agent protocol-->  se-sign relay  --push-->  iPhone
                                                  +--- HTTPS (signed) ----+
 ```
 
-The relay never holds a private key. Every API call from the phone is signed by a Secure
-Enclave transport key, and every relay response is signed by the relay's Ed25519 key, which the
-phone pins at pairing. The full contract is [docs/design.md](docs/design.md).
+The relay never holds a signing key. A Secure Enclave transport key signs every API call from the
+phone, for that one relay. The relay's Ed25519 key, which the phone pins at pairing, signs every
+response. The full contract is [docs/design.md](docs/design.md).
 
 ## Parts
 
@@ -45,13 +47,15 @@ phone pins at pairing. The full contract is [docs/design.md](docs/design.md).
 | `contrib/` | Example host-side scripts: an unlock helper that uses certificates, and a session cap that ends sessions at the certificate's end time. |
 | `e2e/` | A Linux test: containers with OpenSSH 9.6 and 10.0 run the relay, a login, an unlock, and git signing. |
 | `docs/design.md` | The design and the wire contract. |
+| `docs/operations.md` | How to install, update, back up, recover, monitor, and remove SE Sign. |
 
 ## Requirements
 
 - An iPhone with Face ID on iOS 17 or later, and an Apple Developer account (push needs one).
 - A server reachable from the phone over HTTPS. A private network such as Tailscale plus a
   reverse proxy works well. The relay itself speaks plain HTTP behind the proxy.
-- Go 1.26.12 or later for the relay. Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for the app.
+- Go 1.26.12 or later for the relay (an older Go, from 1.21, can download it). Xcode and
+  [XcodeGen](https://github.com/yonaskolb/XcodeGen) for the app.
 
 ## Quick start
 
@@ -62,20 +66,29 @@ Every part builds from source on your Mac. There are no binary releases.
 2. **Install.** Run `./install.sh` from the repo root. It asks which parts to install, or takes
    `--mac`, `--phone`, `--relay`, or `--all`. Add `--dry-run` to see each step first. It checks
    the tools it needs and tells you how to fix what is missing.
-3. **The relay on a server.** Build it (`cd relay && go build ./cmd/...`), then on the server run
-   `relay/deploy/install.sh <name> <https URL> <proxy IP> <user>`. Put your APNs key in
-   `/etc/se-sign/apns.p8` for push. `./install.sh --relay` installs a relay on the Mac instead.
-4. **Pair.** `sudo se-sign pair` on the server prints a link. Open it on the phone.
-5. **Use it.** Point the agent at the relay: `SSH_AUTH_SOCK=/run/se-sign/agent.sock`. For git,
-   run `se-sign-git-setup` and sign with `git commit -S`.
+3. **The relay on a server.** Build the bundle with `relay/deploy/build.sh`. For an ARM server, set
+   `GOARCH=arm64`. The script refuses a tree with changes that are not committed. Copy the folder
+   `relay/dist/se-sign-<version>-linux-<arch>` to the server. In that folder, run
+   `sudo ./install.sh <name> <https URL> <proxy IP> <user>`. `./install.sh --relay` in the repo root
+   installs a relay on the Mac instead.
+4. **Push.** Do the steps in [relay/README.md](relay/README.md#push). Without them the phone gets no
+   notification, and a request waits only in the app.
+5. **Pair.** `sudo se-sign pair` on the server prints a link. Open it on the phone.
+6. **Use it.** Log in again as the agent user, so that the new group `se-sign` counts. Point the
+   agent at the relay: `SSH_AUTH_SOCK=/run/se-sign/agent.sock`. For git, run `se-sign-git-setup`
+   and sign with `git commit -S`.
+7. **Prepare for a loss.** Keep a second way in to your servers, and make a backup of the relay. See
+   [docs/operations.md](docs/operations.md).
 
-Details: [relay/README.md](relay/README.md), [app/README.md](app/README.md).
+Details: [docs/operations.md](docs/operations.md), [relay/README.md](relay/README.md),
+[app/README.md](app/README.md), [contrib/README.md](contrib/README.md).
 
 ## Status
 
 SE Sign is a personal project, shared as is. It runs daily for one person, on one iPhone and one
-Mac. Expect rough edges, and read the code before you trust it with real access. Issues and pull
-requests are welcome; answers may be slow.
+Mac. Read the code before you trust it with real access. Only the newest release gets fixes.
+[CHANGELOG.md](CHANGELOG.md) lists the changes. Issues and pull requests are welcome, but answers
+may be slow. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## Security
 
