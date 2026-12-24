@@ -33,11 +33,11 @@ type Device struct {
 	Keys         map[string]string `json:"keys"`
 	Paired       int64             `json:"paired"`
 	// Relay is the relay's name when the device paired. The device builds its
-	// certificates with that name. Empty in a file from an older relay.
+	// certificates with that name. A file can lack it.
 	Relay string `json:"relay,omitempty"`
-	// Auth is 2 once a call with the v2 signed text verified. The relay then
-	// refuses v1 from this device.
-	Auth int `json:"auth,omitempty"`
+	// Version is what the device said it runs in its last call, and Seen is when it first said so.
+	Version string `json:"version,omitempty"`
+	Seen    int64  `json:"seen,omitempty"`
 	// Calls holds the nonces of the last calls that changed this entry, so that
 	// a restart does not let one of them work again.
 	Calls []appliedCall `json:"calls,omitempty"`
@@ -47,6 +47,7 @@ type Device struct {
 	transport *ecdsa.PublicKey
 	tkRaw     []byte      // the 65-byte X9.63 point
 	keys      []pairedKey // sorted by name
+	lastCall  *int64      // when the last good call came, or Seen after a restart. Copies share it. Guard it with Server.mu.
 }
 
 // appliedCall is one call that changed the device's entry.
@@ -140,7 +141,8 @@ func (p *Device) check() error {
 		seen[string(blob)] = true
 		keys = append(keys, pairedKey{name: n, pub: pub, blob: blob, comment: comment})
 	}
-	p.transport, p.tkRaw, p.keys = tk, raw, keys
+	p.transport, p.tkRaw, p.keys, p.lastCall = tk, raw, keys, new(int64)
+	*p.lastCall = p.Seen
 	return nil
 }
 

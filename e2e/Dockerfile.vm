@@ -17,4 +17,5 @@ COPY unlock.conf /etc/agent-sign/unlock.conf
 COPY 50-agent-sign.conf /etc/ssh/ssh_config.d/50-agent-sign.conf
 COPY config.json /etc/agent-sign/config.json
 COPY start-vm /usr/local/bin/start-vm
+COPY fake-updater /usr/local/sbin/fake-updater
 CMD ["/usr/local/bin/start-vm"]

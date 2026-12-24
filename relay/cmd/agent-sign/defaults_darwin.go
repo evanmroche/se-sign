@@ -28,6 +28,9 @@ func defaultLog() string {
 	return filepath.Join(home, "Library", "Logs", "agent-sign.log")
 }
 
+// defaultUpdateState is empty: the desk on this Mac installs the relay.
+const defaultUpdateState = ""
+
 // defaultAgentMode keeps the agent socket to the user's uid. Agents run as
 // that user on the Mac, so no group needs it.
 const defaultAgentMode = 0o600

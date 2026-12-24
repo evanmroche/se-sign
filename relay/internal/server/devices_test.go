@@ -523,11 +523,14 @@ func TestPairAnswerNamesTheBody(t *testing.T) {
 		h.relayPub = key // raw checks the signature of the answer
 		sent = phone.body(code)
 		st, b := h.raw("POST", "/v1/pair", change(sent), nil)
-		var r map[string]string
-		if err := json.Unmarshal(b, &r); st != 200 || err != nil || r["rk"] != h.s.RK() || r["relay"] != "test-relay" {
+		var r struct {
+			Relay, RK string
+			Body      string `json:"body_sha256"`
+		}
+		if err := json.Unmarshal(b, &r); st != 200 || err != nil || r.RK != h.s.RK() || r.Relay != "test-relay" {
 			t.Fatalf("pair: %d %s", st, b)
 		}
-		return sent, r["body_sha256"]
+		return sent, r.Body
 	}
 	hexSum := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 

@@ -156,68 +156,16 @@ func TestVerifyPassesThrough(t *testing.T) {
 	}
 }
 
-// pickAgent answers the payload extension with SUCCESS and the pick extension
-// with pickReply (a whole message). It sends each message it got on ch.
-func pickAgent(t *testing.T, pickReply []byte) (string, chan []byte) {
-	dir, err := os.MkdirTemp("/tmp", "sesg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "a.sock")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
+// payloadAgent takes the payload and refuses the rest. It sends each message it got on ch.
+func payloadAgent(t *testing.T) (string, chan []byte) {
 	ch := make(chan []byte, 8)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				for {
-					var lb [4]byte
-					if _, err := io.ReadFull(c, lb[:]); err != nil {
-						return
-					}
-					msg := make([]byte, binary.BigEndian.Uint32(lb[:]))
-					if _, err := io.ReadFull(c, msg); err != nil {
-						return
-					}
-					ch <- msg
-					reply := []byte{5}
-					r := sshwire.NewReader(msg[1:])
-					switch string(r.String()) {
-					case extPayload:
-						reply = []byte{6}
-					case extPick:
-						reply = pickReply
-					}
-					c.Write(append(sshwire.AppendUint32(nil, uint32(len(reply))), reply...))
-				}
-			}(c)
+	return funcAgent(t, func(msg []byte) []byte {
+		ch <- msg
+		if r := sshwire.NewReader(msg[1:]); string(r.String()) == extPayload {
+			return []byte{6}
 		}
-	}()
-	return sock, ch
-}
-
-// keyKeygen writes a script that records its arguments, and the contents and
-// mode of the file after -f.
-func keyKeygen(t *testing.T) (script, argsOut, keyOut string) {
-	dir := t.TempDir()
-	argsOut = filepath.Join(dir, "args")
-	keyOut = filepath.Join(dir, "key")
-	script = filepath.Join(dir, "ssh-keygen")
-	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsOut + "\n" +
-		"while [ $# -gt 0 ]; do if [ \"$1\" = -f ]; then cat \"$2\" > " + keyOut + " 2>/dev/null; ls -l \"$2\" 2>/dev/null | cut -c1-10 >> " + keyOut + "; fi; shift; done\n"
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return script, argsOut, keyOut
+		return []byte{5}
+	}), ch
 }
 
 func runEnv(t *testing.T, sock, keygen string, env []string, args ...string) error {
@@ -235,89 +183,12 @@ func runEnv(t *testing.T, sock, keygen string, env []string, args ...string) err
 	return cmd.Run()
 }
 
-func testKey(t *testing.T) ssh.PublicKey {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, _ := ssh.NewPublicKey(&k.PublicKey)
-	return p
-}
-
 // noGitConfig keeps the test from reading the developer's git config.
 var noGitConfig = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=/nonexistent"}
 
-func TestPickReplacesKeyFile(t *testing.T) {
-	picked := testKey(t)
-	reply := sshwire.AppendString([]byte{6}, []byte("yk-git"))
-	reply = sshwire.AppendString(reply, picked.Marshal())
-	sock, ch := pickAgent(t, reply)
-	keygen, argsOut, keyOut := keyKeygen(t)
-	orig := filepath.Join(t.TempDir(), "orig.pub")
-	os.WriteFile(orig, []byte("ssh-ed25519 AAAA orig\n"), 0o600)
-	pf := payloadFile(t, "tree abc\n")
-	env := append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...)
-	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", orig, "-U", pf); err != nil {
-		t.Fatal(err)
-	}
-	// The payload went first, then the pick.
-	want := sshwire.AppendString([]byte{27}, []byte(extPayload))
-	want = sshwire.AppendString(want, []byte("tree abc\n"))
-	if got := <-ch; string(got) != string(want) {
-		t.Fatalf("first message %q", got)
-	}
-	want = sshwire.AppendString([]byte{27}, []byte(extPick))
-	want = sshwire.AppendString(want, []byte("yk-git,git"))
-	if got := skipSignAny(ch); string(got) != string(want) {
-		t.Fatalf("second message %q", got)
-	}
-	args, _ := os.ReadFile(argsOut)
-	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
-	if len(lines) != 8 || lines[4] != "-f" || lines[5] == orig || lines[6] != "-U" || lines[7] != pf {
-		t.Fatalf("ssh-keygen args %q", lines)
-	}
-	key, _ := os.ReadFile(keyOut)
-	k := strings.Split(strings.TrimSpace(string(key)), "\n")
-	wantLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(picked))) + " agent-sign-yk-git"
-	if len(k) != 2 || k[0] != wantLine || k[1] != "-rw-------" {
-		t.Fatalf("key file %q", k)
-	}
-	// The temp key file is gone.
-	if _, err := os.Stat(lines[5]); err == nil {
-		t.Fatal("temp key file left behind")
-	}
-}
-
-func TestPickFromGitConfig(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("no git")
-	}
-	picked := testKey(t)
-	reply := sshwire.AppendString([]byte{6}, []byte("git"))
-	reply = sshwire.AppendString(reply, picked.Marshal())
-	sock, ch := pickAgent(t, reply)
-	keygen, _, keyOut := keyKeygen(t)
-	cfg := filepath.Join(t.TempDir(), "gitconfig")
-	os.WriteFile(cfg, []byte("[agent-sign]\n\tprefer = yk-git,git\n"), 0o600)
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + cfg, "HOME=/nonexistent", "AGENT_SIGN_PREFER="}
-	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "orig", "-U", payloadFile(t, "x")); err != nil {
-		t.Fatal(err)
-	}
-	<-ch
-	want := sshwire.AppendString([]byte{27}, []byte(extPick))
-	want = sshwire.AppendString(want, []byte("yk-git,git"))
-	if got := skipSignAny(ch); string(got) != string(want) {
-		t.Fatalf("pick message %q", got)
-	}
-	key, _ := os.ReadFile(keyOut)
-	if !strings.HasPrefix(string(key), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(picked)))) {
-		t.Fatalf("key file %q", key)
-	}
-}
-
 func TestNoPreferenceKeepsKey(t *testing.T) {
-	sock, ch := pickAgent(t, []byte{5})
-	keygen, argsOut, _ := keyKeygen(t)
+	sock, ch := payloadAgent(t)
+	keygen, argsOut := fakeKeygen(t)
 	pf := payloadFile(t, "x")
 	args := []string{"-Y", "sign", "-n", "git", "-f", "orig", "-U", pf}
 	env := append([]string{"AGENT_SIGN_PREFER="}, noGitConfig...)
@@ -336,24 +207,27 @@ func TestNoPreferenceKeepsKey(t *testing.T) {
 	}
 }
 
-func TestPickFailureKeepsKey(t *testing.T) {
-	bad := map[string][]byte{
-		"failure":   {5},
-		"truncated": {6, 0, 0, 0, 9, 'x'},
-		"bad blob":  sshwire.AppendString(sshwire.AppendString([]byte{6}, []byte("git")), []byte("junk")),
-	}
-	for name, reply := range bad {
+// With no device to ask, the configured key signs. The preference can come from git's config.
+func TestNoKeyOfThePreferenceKeepsKey(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	os.WriteFile(cfg, []byte("[agent-sign]\n\tprefer = yk-git,git\n"), 0o600)
+	for name, env := range map[string][]string{
+		"environment": append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...),
+		"git config":  {"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + cfg, "HOME=/nonexistent", "AGENT_SIGN_PREFER="},
+	} {
 		t.Run(name, func(t *testing.T) {
-			sock, ch := pickAgent(t, reply)
-			keygen, argsOut, _ := keyKeygen(t)
-			pf := payloadFile(t, "x")
-			args := []string{"-Y", "sign", "-n", "git", "-f", "orig", "-U", pf}
-			env := append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...)
+			sock, ch := payloadAgent(t)
+			keygen, argsOut := fakeKeygen(t)
+			args := []string{"-Y", "sign", "-n", "git", "-f", "orig", "-U", payloadFile(t, "x")}
 			if err := runEnv(t, sock, keygen, env, args...); err != nil {
 				t.Fatal(err)
 			}
-			if m := <-ch; !strings.Contains(string(m), extPayload) {
-				t.Fatalf("payload not sent first: %q", m)
+			if m := <-ch; string(m) != payloadMsg("x", "") {
+				t.Fatalf("first message %q", m)
+			}
+			want := sshwire.AppendString(sshwire.AppendString([]byte{27}, []byte(extSignAny)), []byte("yk-git,git"))
+			if m := <-ch; !strings.HasPrefix(string(m), string(want)) || len(ch) != 0 {
+				t.Fatalf("second message %q, %d more", m, len(ch))
 			}
 			got, _ := os.ReadFile(argsOut)
 			if strings.TrimSpace(string(got)) != strings.Join(args, "\n") {
@@ -363,9 +237,9 @@ func TestPickFailureKeepsKey(t *testing.T) {
 	}
 }
 
-func TestVerifyNeverPicks(t *testing.T) {
-	sock, ch := pickAgent(t, []byte{5})
-	keygen, argsOut, _ := keyKeygen(t)
+func TestVerifyIgnoresThePreference(t *testing.T) {
+	sock, ch := payloadAgent(t)
+	keygen, argsOut := fakeKeygen(t)
 	args := []string{"-Y", "verify", "-n", "git", "-f", "allowed", "-I", "me", "-s", "sig"}
 	env := append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...)
 	if err := runEnv(t, sock, keygen, env, args...); err != nil {
@@ -379,19 +253,6 @@ func TestVerifyNeverPicks(t *testing.T) {
 	got, _ := os.ReadFile(argsOut)
 	if strings.TrimSpace(string(got)) != strings.Join(args, "\n") {
 		t.Fatalf("ssh-keygen args %q", got)
-	}
-}
-
-func TestPickKeygenExitCode(t *testing.T) {
-	picked := testKey(t)
-	reply := sshwire.AppendString(sshwire.AppendString([]byte{6}, []byte("git")), picked.Marshal())
-	sock, _ := pickAgent(t, reply)
-	script := filepath.Join(t.TempDir(), "ssh-keygen")
-	os.WriteFile(script, []byte("#!/bin/sh\nexit 3\n"), 0o755)
-	env := append([]string{"AGENT_SIGN_PREFER=git"}, noGitConfig...)
-	err := runEnv(t, sock, script, env, "-Y", "sign", "-n", "git", "-f", "orig", "-U", payloadFile(t, "x"))
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 {
-		t.Fatalf("exit: %v", err)
 	}
 }
 
@@ -482,7 +343,7 @@ func TestSignAnyWritesAVerifiableSignature(t *testing.T) {
 	}
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	sock, got := signAnyAgent(t, k)
-	keygen, argsOut, _ := keyKeygen(t)
+	keygen, argsOut := fakeKeygen(t)
 	pf := payloadFile(t, "tree abc\nauthor A <a@b> 1 +0000\n\nRace\n")
 	env := append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...)
 	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "/nonexistent.pub", "-U", pf); err != nil {
@@ -525,7 +386,7 @@ func TestSignAnyNotApprovedSignsNothing(t *testing.T) {
 		}
 		return []byte{5}
 	})
-	keygen, argsOut, _ := keyKeygen(t)
+	keygen, argsOut := fakeKeygen(t)
 	pf := payloadFile(t, "tree abc\n")
 	env := append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...)
 	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "/x.pub", pf); err == nil {
@@ -558,7 +419,7 @@ func TestSignAnyBadSignatureSignsNothing(t *testing.T) {
 		}
 		return []byte{5}
 	})
-	keygen, _, _ := keyKeygen(t)
+	keygen, _ := fakeKeygen(t)
 	pf := payloadFile(t, "tree abc\n")
 	env := append([]string{"AGENT_SIGN_PREFER=yk-git,git"}, noGitConfig...)
 	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "/x.pub", pf); err == nil {
@@ -566,17 +427,6 @@ func TestSignAnyBadSignatureSignsNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(pf + ".sig"); err == nil {
 		t.Fatal("a signature file was written")
-	}
-}
-
-// skipSignAny returns the next message on ch that is not a sign-any (which pickAgent refuses,
-// as an older relay does).
-func skipSignAny(ch chan []byte) []byte {
-	for {
-		m := <-ch
-		if !strings.Contains(string(m), extSignAny) {
-			return m
-		}
 	}
 }
 
@@ -635,58 +485,6 @@ func TestSignSendsRemote(t *testing.T) {
 				t.Fatalf("agent got %q", got)
 			}
 		})
-	}
-}
-
-// A relay that refuses the remote (an older relay) gets the payload alone.
-func TestSignRemoteRefusedSendsPayloadAlone(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "sesg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "a.sock")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	alone := payloadMsg("x", "")
-	ch := make(chan string, 4)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			var lb [4]byte
-			if _, err := io.ReadFull(c, lb[:]); err == nil {
-				msg := make([]byte, binary.BigEndian.Uint32(lb[:]))
-				io.ReadFull(c, msg)
-				ch <- string(msg)
-				reply := byte(5)
-				if string(msg) == alone {
-					reply = 6
-				}
-				c.Write([]byte{0, 0, 0, 1, reply})
-			}
-			c.Close()
-		}
-	}()
-	keygen, out := fakeKeygen(t)
-	repo := gitRepo(t, "origin", "https://github.com/acme/widgets")
-	env := append([]string{"AGENT_SIGN_PREFER=", "TEST_DIR=" + repo}, noGitConfig...)
-	if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "k", payloadFile(t, "x")); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-ch; got != payloadMsg("x", "https://github.com/acme/widgets") {
-		t.Fatalf("first message %q", got)
-	}
-	if got := <-ch; got != alone {
-		t.Fatalf("second message %q", got)
-	}
-	if _, err := os.Stat(out); err != nil {
-		t.Fatal("ssh-keygen did not run")
 	}
 }
 

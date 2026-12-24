@@ -3,23 +3,14 @@ package server
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
 	"time"
-
-	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
-// Presence and pick limits from the design.
+// Presence limits from the design.
 const (
-	presenceFresh    = 20 * time.Second // an older report counts as inactive
-	maxPresenceKeys  = 16
-	maxPickNames     = 8
-	extPick          = "pick@agent-sign.evanmroche.com"
-	maxPickContents  = maxPickNames * 33
-	pickReasonActive = "active"
-	pickReasonFall   = "fallback"
+	presenceFresh   = 20 * time.Second // an older report counts as inactive
+	maxPresenceKeys = 16
 )
 
 // presence is the last report of one device, with the relay's receive time.
@@ -116,76 +107,4 @@ func (s *Server) prunePresenceLocked() {
 			delete(s.presence, d)
 		}
 	}
-}
-
-// parsePickNames reads the candidate list "a,b,c".
-func parsePickNames(contents []byte) ([]string, error) {
-	r := sshwire.NewReader(contents)
-	list := r.String()
-	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents {
-		return nil, errors.New("bad pick contents")
-	}
-	names := strings.Split(string(list), ",")
-	if len(names) > maxPickNames {
-		return nil, errors.New("too many candidates")
-	}
-	for _, n := range names {
-		if !keyNameRE.MatchString(n) {
-			return nil, errors.New("bad candidate name")
-		}
-	}
-	return names, nil
-}
-
-// pick handles pick@agent-sign.evanmroche.com. It answers SUCCESS, string key name,
-// string public key blob for the first candidate whose device is active and
-// lists that key, else for the last candidate that is a paired key. No valid
-// candidate: FAILURE. It makes no request and needs no phone.
-func (s *Server) pick(st *agentConn, contents []byte) []byte {
-	c := st.caller
-	names, err := parsePickNames(contents)
-	if err != nil {
-		s.logLimited(c.UID, "pick user=%s uid=%d pid=%d exe=%q candidates=- chosen=- reason=%q", c.User, c.UID, c.PID, c.Exe, err.Error())
-		return failure
-	}
-	now := s.Now()
-	s.mu.Lock()
-	var chosen *pairedKey
-	reason := "no paired candidate"
-	for _, n := range names {
-		for _, d := range s.devices {
-			if k := d.findName(n); k != nil && s.activeLocked(d, n, now) {
-				chosen, reason = k, pickReasonActive
-				break
-			}
-		}
-		if chosen != nil {
-			break
-		}
-	}
-	if chosen == nil {
-		for i := len(names) - 1; i >= 0 && chosen == nil; i-- {
-			for _, d := range s.devices {
-				if k := d.findName(names[i]); k != nil {
-					chosen, reason = k, pickReasonFall
-					break
-				}
-			}
-		}
-	}
-	var name string
-	var blob []byte
-	if chosen != nil {
-		name, blob = chosen.name, chosen.blob
-	}
-	s.mu.Unlock()
-
-	cands := strings.Join(names, ",")
-	if chosen == nil {
-		s.logLimited(c.UID, "pick user=%s uid=%d pid=%d exe=%q candidates=%s chosen=- reason=%q", c.User, c.UID, c.PID, c.Exe, cands, reason)
-		return failure
-	}
-	s.logLimited(c.UID, "pick user=%s uid=%d pid=%d exe=%q candidates=%s chosen=%s reason=%s", c.User, c.UID, c.PID, c.Exe, cands, name, reason)
-	out := sshwire.AppendString([]byte{agentSuccess}, []byte(name))
-	return sshwire.AppendString(out, blob)
 }

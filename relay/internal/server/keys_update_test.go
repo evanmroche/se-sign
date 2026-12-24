@@ -162,6 +162,7 @@ func TestUpdateKeysRefusals(t *testing.T) {
 	b := newSigner(t, "desk", "yk-git")
 	h.mustPair(a)
 	h.mustPair(b)
+	h.pendingAs(a) // the first call stores the version
 	path := filepath.Join(h.s.stateDir, "pairing.json")
 	before, _ := os.ReadFile(path)
 	unchanged := func(what string) {
@@ -218,12 +219,12 @@ func TestUpdateKeysRefusals(t *testing.T) {
 }
 
 func TestUpdateKeysPrunesPresence(t *testing.T) {
-	h, _, desk := pickSetup(t)
+	h, _, desk := pairTwo(t)
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git","mac-git"]}`); st != 200 {
 		t.Fatal("report")
 	}
-	if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
-		t.Fatalf("before: %q", n)
+	if !h.active("yk-git") {
+		t.Fatal("before: not active")
 	}
 	// The desk deletes yk-git and keeps mac-git.
 	delete(desk.keys, "yk-git")
@@ -245,16 +246,16 @@ func TestUpdateKeysPrunesPresence(t *testing.T) {
 		t.Fatalf("presence after update: %d %+v", n, p)
 	}
 	// The report still counts for the kept key.
-	if n, _ := h.pickName("mac-git,git"); n != "mac-git" {
-		t.Fatalf("after update: %q", n)
+	if !h.active("mac-git") {
+		t.Fatal("after update: not active")
 	}
-	if n, _ := h.pickName("yk-git,git"); n != "git" {
-		t.Fatalf("removed key picked: %q", n)
+	if h.active("yk-git") {
+		t.Fatal("the removed key is active")
 	}
 }
 
 func TestUpdateKeysAddedKeyDropsPresence(t *testing.T) {
-	h, _, desk := pickSetup(t)
+	h, _, desk := pairTwo(t)
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git","mac-git"]}`); st != 200 {
 		t.Fatal("report")
 	}

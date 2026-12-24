@@ -176,9 +176,12 @@ func (h *harness) pair() {
 	if st != 200 {
 		h.t.Fatalf("pair: %d %s", st, body)
 	}
-	var r map[string]string
+	var r struct {
+		Relay, RK string
+		Protocol  int
+	}
 	json.Unmarshal(body, &r)
-	if r["relay"] != "test-relay" || r["rk"] != RK(key) {
+	if r.Relay != "test-relay" || r.RK != RK(key) || r.Protocol != 1 {
 		h.t.Fatalf("pair response %s", body)
 	}
 }
@@ -187,6 +190,8 @@ type authOpts struct {
 	key   *ecdsa.PrivateKey
 	time  int64
 	nonce string
+	// rk is the relay that the call is for, and version what the device says it runs.
+	rk, version string
 }
 
 func (h *harness) headers(method, path string, body []byte, o authOpts) http.Header {
@@ -201,9 +206,15 @@ func (h *harness) headers(method, path string, body []byte, o authOpts) http.Hea
 		rand.Read(n)
 		o.nonce = base64.RawURLEncoding.EncodeToString(n)
 	}
+	if o.rk == "" {
+		o.rk = h.s.RK()
+	}
+	if o.version == "" {
+		o.version = "1.0.0+dev"
+	}
 	ts := strconv.FormatInt(o.time, 10)
 	bs := sha256.Sum256(body)
-	msg := "agent-sign-phone-v1\n" + method + "\n" + path + "\n" + ts + "\n" + o.nonce + "\n" + hex.EncodeToString(bs[:])
+	msg := "agent-sign-phone-v1\n" + o.rk + "\n" + method + "\n" + path + "\n" + ts + "\n" + o.nonce + "\n" + o.version + "\n" + hex.EncodeToString(bs[:])
 	sum := sha256.Sum256([]byte(msg))
 	der, err := ecdsa.SignASN1(rand.Reader, o.key, sum[:])
 	if err != nil {
@@ -212,6 +223,7 @@ func (h *harness) headers(method, path string, body []byte, o authOpts) http.Hea
 	hd := http.Header{}
 	hd.Set("Agent-Sign-Time", ts)
 	hd.Set("Agent-Sign-Nonce", o.nonce)
+	hd.Set("Agent-Sign-Version", o.version)
 	hd.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 	return hd
 }

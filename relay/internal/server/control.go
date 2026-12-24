@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -25,8 +26,8 @@ import (
 //	pair:    {"ok":true,"link":"agentsign://pair?...","rk":"<16 hex characters>"}
 //	unpair:  {"ok":true}
 //	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...,
-//	          "push_ok":false,"push_at":...,"push_error":"<text>"}]}
-//	status:  {"ok":true,"pending":0}
+//	          "version":"1.4.0+<commit>","seen":...,"seen_saved":true,"push_ok":false,"push_at":...,"push_error":"<text>"}]}
+//	status:  {"ok":true,"pending":0,"version":"1.4.0+<commit>","update":{"mode":"on","state":"idle",...}}
 //	health:  {"ok":true,"problems":["<text>",...]}
 //	error:   {"ok":false,"error":"<text>"}
 
@@ -40,6 +41,9 @@ type ControlReply struct {
 	Devices *[]DeviceInfo `json:"devices,omitempty"`
 	// Pending is the number of requests that wait for a device. Only status sets it.
 	Pending *int `json:"pending,omitempty"`
+	// Version is the relay's own, and Update is the updater's state. Only status sets them.
+	Version string      `json:"version,omitempty"`
+	Update  *UpdateInfo `json:"update,omitempty"`
 	// Problems lists what is known to be wrong. Only health sets it.
 	Problems *[]string `json:"problems,omitempty"`
 	Error    string    `json:"error,omitempty"`
@@ -52,6 +56,11 @@ type DeviceInfo struct {
 	Keys        []string `json:"keys"`
 	Push        bool     `json:"push"`
 	Paired      int64    `json:"paired"`
+	Version     string   `json:"version"` // "" before its first call
+	Seen        int64    `json:"seen"`    // its last call, or 0 before its first call
+	// SeenSaved says that Seen comes from pairing.json: the device has not called since the
+	// relay started, and its last call can be later than Seen.
+	SeenSaved bool `json:"seen_saved,omitempty"`
 	// The last push to this device since the relay started. Left out when there was none.
 	PushOK    *bool  `json:"push_ok,omitempty"`
 	PushAt    int64  `json:"push_at,omitempty"`
@@ -111,7 +120,8 @@ func (s *Server) handleControl(c net.Conn) {
 		reply(ControlReply{OK: true, Devices: &list})
 	case cmd == "status":
 		n := s.PendingCount()
-		reply(ControlReply{OK: true, Pending: &n})
+		u := s.updateInfo()
+		reply(ControlReply{OK: true, Pending: &n, Version: s.Version + "+" + s.Commit, Update: &u})
 	case cmd == "health":
 		list := s.Problems()
 		reply(ControlReply{OK: true, Problems: &list})
@@ -247,6 +257,9 @@ func (s *Server) Devices() []DeviceInfo {
 			Keys:        names,
 			Push:        d.APNsToken != "",
 			Paired:      d.Paired,
+			Version:     d.Version,
+			Seen:        *d.lastCall,
+			SeenSaved:   *d.lastCall != 0 && *d.lastCall < s.started.Unix(),
 		}
 		if p := s.pushes[d.Device]; p != nil {
 			ok := p.reason == ""
@@ -345,14 +358,15 @@ func pushReason(err error) string {
 	if err == nil {
 		return ""
 	}
-	text := strings.Map(func(c rune) rune {
+	return cmp.Or(oneLine(err.Error()), "unknown error")
+}
+
+// oneLine cuts text to a short line with no control characters.
+func oneLine(text string) string {
+	return clip(strings.Map(func(c rune) rune {
 		if unicode.IsControl(c) {
 			return ' '
 		}
 		return c
-	}, err.Error())
-	if text == "" {
-		text = "unknown error"
-	}
-	return clip(text, 200)
+	}, text), 200)
 }

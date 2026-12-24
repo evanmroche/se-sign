@@ -127,7 +127,7 @@ func TestStopFailsPendingRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if out, _ := r.command("status", "-run", r.run).Output(); string(out) == "pending 1\n" {
+		if out, _ := r.command("status", "-run", r.run).Output(); strings.HasPrefix(string(out), "pending 1\n") {
 			break
 		}
 		if time.Now().After(end) {

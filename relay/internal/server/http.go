@@ -16,12 +16,16 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
+
+// protocol is the version of this contract. A part that meets a higher number asks for an update.
+const protocol = 1
 
 // maxBody caps every request body from the phone.
 const maxBody = 64 << 10
@@ -67,7 +71,7 @@ func (s *Server) fail(w http.ResponseWriter, path string, status int, text strin
 // it would move the border between path and body.
 func knownPath(path string) bool {
 	switch path {
-	case "/v1/pair", "/v1/token", "/v1/keys", "/v1/presence", "/v1/device", "/v1/requests":
+	case "/v1/pair", "/v1/token", "/v1/keys", "/v1/presence", "/v1/device", "/v1/requests", "/v1/status", "/v1/update":
 		return true
 	}
 	rest, ok := strings.CutPrefix(path, "/v1/requests/")
@@ -165,6 +169,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if method(http.MethodDelete) && auth() {
 			s.handleRemove(w, path, from, body)
 		}
+	case path == "/v1/status":
+		if method(http.MethodGet) && auth() {
+			s.writeJSON(w, path, http.StatusOK, s.status())
+		}
+	case path == "/v1/update":
+		if method(http.MethodPost) && auth() {
+			s.handleUpdate(w, path, from.dev, body)
+		}
 	case path == "/v1/requests":
 		if method(http.MethodGet) && auth() {
 			s.mu.Lock()
@@ -208,32 +220,34 @@ func validID(id string) bool {
 
 // phoneCall is a phone call that passed authPhone.
 type phoneCall struct {
-	dev   *Device
-	nonce [16]byte
-	time  int64
+	dev     *Device
+	nonce   [16]byte
+	time    int64
+	version string // what the device says it runs. For display only.
 }
 
 // Why authPhone refuses a call. The texts go to the journal.
 const (
 	refusedHeaders = "missing or bad auth headers"
 	refusedSig     = "no paired device made the signature"
-	refusedOldAuth = "v1 signature from a device that uses v2"
 	refusedClock   = "clock differs by more than 120 seconds"
 	refusedNonce   = "nonce used before"
 )
 
-// phoneMessage is the text a device signs for a call. v2 names the relay, so
+// versionRE is "<release>+<commit>", the program that makes a call. A build that names no commit
+// has "dev" in its place.
+var versionRE = regexp.MustCompile(`^[A-Za-z0-9.+-]+\+([0-9a-f]{40}|dev)$`)
+
+const maxVersion = 80
+
+// phoneMessage is the text a device signs for a call. It names the relay, so
 // that one relay cannot send a call on to another.
-func (s *Server) phoneMessage(v2 bool, method, path, ts, nonce string, body []byte) []byte {
-	head := "agent-sign-phone-v1\n"
-	if v2 {
-		head = "agent-sign-phone-v2\n" + s.rk + "\n"
-	}
+func (s *Server) phoneMessage(method, path, ts, nonce, version string, body []byte) []byte {
 	sum := sha256.Sum256(body)
-	return []byte(head + method + "\n" + path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]))
+	return []byte(strings.Join([]string{"agent-sign-phone-v1", s.rk, method, path, ts, nonce, version, hex.EncodeToString(sum[:])}, "\n"))
 }
 
-// authPhone checks the phone's three headers and returns the device whose
+// authPhone checks the phone's four headers and returns the device whose
 // transport key made the signature. On a refusal it returns the reason. It
 // enforces the signature, the 120-second clock window, and single use of each nonce.
 func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
@@ -255,48 +269,35 @@ func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
 	if err != nil || len(der) == 0 {
 		return call, refusedHeaders
 	}
-	call.nonce, call.time = [16]byte(nb), t
+	version := r.Header.Get("Agent-Sign-Version")
+	if len(version) > maxVersion || !versionRE.MatchString(version) {
+		return call, refusedHeaders
+	}
+	call.nonce, call.time, call.version = [16]byte(nb), t, version
 	s.mu.Lock()
 	ds := s.devices
 	s.mu.Unlock()
-	// The headers name no device and no version. Try v2 for each device (at most
-	// 4), then v1.
-	v2 := true
-	find := func() *Device {
-		sum := sha256.Sum256(s.phoneMessage(v2, r.Method, r.URL.Path, ts, nonce, body))
-		for _, d := range ds {
-			if ecdsa.VerifyASN1(d.transport, sum[:], der) {
-				return d
-			}
-		}
-		return nil
-	}
-	dev := find()
-	if dev == nil {
-		v2 = false
-		dev = find()
-	}
-	if dev == nil {
+	// The headers name no device, so try the key of each one (at most 4).
+	sum := sha256.Sum256(s.phoneMessage(r.Method, r.URL.Path, ts, nonce, call.version, body))
+	i := slices.IndexFunc(ds, func(d *Device) bool { return ecdsa.VerifyASN1(d.transport, sum[:], der) })
+	if i < 0 {
 		return call, refusedSig
 	}
 	now := s.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	why := ""
-	call.dev, why = s.admitLocked(dev, call, v2, now)
+	call.dev, why = s.admitLocked(ds[i], call, now)
 	return call, why
 }
 
 // admitLocked accepts a call whose signature verified with dev's transport key.
 // It returns the current entry of the device, or why it refuses the call.
-func (s *Server) admitLocked(dev *Device, call phoneCall, v2 bool, now time.Time) (*Device, string) {
+func (s *Server) admitLocked(dev *Device, call phoneCall, now time.Time) (*Device, string) {
 	// The device may have changed or gone while we checked.
 	cur := s.currentDeviceLocked(dev.tkRaw)
 	if cur == nil {
 		return nil, refusedSig
-	}
-	if !v2 && cur.Auth >= 2 {
-		return nil, refusedOldAuth
 	}
 	if d := now.Unix() - call.time; d > clockSkew || d < -clockSkew {
 		return nil, refusedClock
@@ -306,9 +307,10 @@ func (s *Server) admitLocked(dev *Device, call phoneCall, v2 bool, now time.Time
 		return nil, refusedNonce
 	}
 	s.nonces[call.nonce] = now.Add(nonceKeep)
-	if v2 && cur.Auth < 2 {
+	*cur.lastCall = now.Unix()
+	if cur.Version != call.version {
 		nd := *cur
-		nd.Auth = 2
+		nd.Version, nd.Seen = call.version, now.Unix()
 		next := s.swappedLocked(cur, &nd)
 		s.applyLocked(next)
 		s.publishLocked(next, cur, &nd)
@@ -431,7 +433,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string,
 	// The signed answer names the exact body the relay took, with its one-time code. The device
 	// compares it with the body it sent, so a proxy cannot change a key on the way.
 	sum := sha256.Sum256(body)
-	s.writeJSON(w, path, http.StatusOK, map[string]string{"relay": s.cfg.Name, "rk": s.rk, "body_sha256": hex.EncodeToString(sum[:])})
+	s.writeJSON(w, path, http.StatusOK, map[string]any{"relay": s.cfg.Name, "rk": s.rk, "body_sha256": hex.EncodeToString(sum[:]), "protocol": protocol})
 }
 
 // handleToken updates the push token of the device that signed the call.

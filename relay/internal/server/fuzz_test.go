@@ -39,7 +39,6 @@ func fuzzMessages(f *testing.F) [][]byte {
 		signMsg(sg.PublicKey(), sshsigData([]byte("x"))),
 		ext(extSessionBind, bindBytes(blob, []byte("sess"), ssh.Marshal(sig))),
 		ext(extPayload, sshwire.AppendString(sshwire.AppendString(nil, []byte("tree")), []byte("https://example.com/r"))),
-		ext(extPick, sshwire.AppendString(nil, []byte("yk,k"))),
 		certExtMsg("k", blob),
 		signAnyMsg("yk,k", sshsigData([]byte("x"))),
 		certAnyMsg("yk,k", blob),
@@ -112,7 +111,6 @@ func FuzzReadFrame(f *testing.F) {
 func FuzzParsers(f *testing.F) {
 	f.Add(sshsigData([]byte("x")))
 	f.Add(ssh.Marshal(&ssh.Signature{Format: "ssh-ed25519", Blob: make([]byte, 64)}))
-	f.Add(sshwire.AppendString(nil, []byte("yk-git,git")))
 	f.Add([]byte("https://example.com/\u202e"))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		if sig, err := parseSignature(in); err == nil {
@@ -123,16 +121,6 @@ func FuzzParsers(f *testing.F) {
 		}
 		if h := sshsigHash(in); h != nil && (len(h) != 64 || !bytes.HasSuffix(in, h)) {
 			t.Fatalf("hash %x", h)
-		}
-		if names, err := parsePickNames(in); err == nil {
-			if len(names) == 0 || len(names) > maxPickNames {
-				t.Fatalf("names %q", names)
-			}
-			for _, n := range names {
-				if !keyNameRE.MatchString(n) {
-					t.Fatalf("name %q", n)
-				}
-			}
 		}
 		if r := cleanRemote(in); r != "" {
 			if r != string(in) || len(r) > maxRemote || !utf8.ValidString(r) {

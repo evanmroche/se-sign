@@ -4,9 +4,8 @@
 // and the repo's remote, then runs ssh-keygen with the same arguments. When agent-sign.prefer (or
 // $AGENT_SIGN_PREFER) is set, it asks the relay to sign with whichever of those
 // keys the owner approves first (sign-any@agent-sign.evanmroche.com) and writes the
-// signature file itself. A relay without sign-any gets the older pick
-// (pick@agent-sign.evanmroche.com) and ssh-keygen. Every other mode goes straight to
-// ssh-keygen.
+// signature file itself. When the relay can ask for none of them, ssh-keygen signs with the
+// configured key. Every other mode goes straight to ssh-keygen.
 package main
 
 import (
@@ -32,7 +31,6 @@ import (
 const (
 	defaultKeygen = "/usr/bin/ssh-keygen"
 	extPayload    = "payload@agent-sign.evanmroche.com"
-	extPick       = "pick@agent-sign.evanmroche.com"
 	extSignAny    = "sign-any@agent-sign.evanmroche.com"
 	agentFailure  = 5
 	agentExtFail  = 28
@@ -64,40 +62,17 @@ func main() {
 			case err == nil:
 				os.Exit(0)
 			case errors.Is(err, errNoSignAny):
-				// An older relay: pick a key, then ssh-keygen.
+				fmt.Fprintln(os.Stderr, "agent-sign-git: the relay asked no device for agent-sign.prefer, signing with the configured key")
 			default:
 				// The request was made and not approved. Do not ask again another way.
 				fmt.Fprintln(os.Stderr, "agent-sign-git:", err)
 				os.Exit(1)
 			}
 		}
-		if tmp := pickKey(args); tmp != "" {
-			// The temp key file must go after ssh-keygen ends, so run it as a
-			// child, not with exec.
-			code := runKeygen(keygen, args)
-			os.Remove(tmp)
-			os.Exit(code)
-		}
 	}
 	err := syscall.Exec(keygen, append([]string{keygen}, args...), os.Environ())
 	fmt.Fprintln(os.Stderr, "agent-sign-git: cannot run ssh-keygen:", err)
 	os.Exit(1)
-}
-
-// runKeygen runs ssh-keygen and returns its exit code.
-func runKeygen(keygen string, args []string) int {
-	cmd := exec.Command(keygen, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err := cmd.Run()
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-		return 0
-	case errors.As(err, &ee) && ee.ExitCode() > 0:
-		return ee.ExitCode()
-	}
-	fmt.Fprintln(os.Stderr, "agent-sign-git: cannot run ssh-keygen:", err)
-	return 1
 }
 
 // preference returns $AGENT_SIGN_PREFER, else git's agent-sign.prefer, else "".
@@ -190,84 +165,8 @@ func cleanRemote(u string) string {
 	return u
 }
 
-// keyArg returns the index of the -f value in args, or -1.
-func keyArg(args []string) int {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-f" {
-			return i + 1
-		}
-	}
-	return -1
-}
-
-// pickKey asks the agent for the preferred key. On success it writes the key
-// to a private temp file, puts that file in place of the -f value in args,
-// and returns its path. On any failure it changes nothing and returns "".
-func pickKey(args []string) string {
-	pref := preference()
-	if pref == "" {
-		return ""
-	}
-	i := keyArg(args)
-	if i < 0 {
-		return ""
-	}
-	name, blob, err := askPick(pref)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "agent-sign-git: no pick (%v), signing with the configured key\n", err)
-		return ""
-	}
-	pub, err := ssh.ParsePublicKey(blob)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-sign-git: the picked key does not parse, signing with the configured key")
-		return ""
-	}
-	f, err := os.CreateTemp("", ".agent-sign-git-key-*")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "agent-sign-git: cannot write the picked key:", err)
-		return ""
-	}
-	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) + " agent-sign-" + name + "\n"
-	// CreateTemp makes the file 0600.
-	if _, err := f.WriteString(line); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return ""
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return ""
-	}
-	args[i] = f.Name()
-	return f.Name()
-}
-
-// askPick sends pick@agent-sign.evanmroche.com and returns the chosen name and blob.
-func askPick(pref string) (string, []byte, error) {
-	msg := []byte{agentExt}
-	msg = sshwire.AppendString(msg, []byte(extPick))
-	msg = sshwire.AppendString(msg, []byte(pref))
-	reply, err := roundTrip(msg)
-	if err != nil {
-		return "", nil, err
-	}
-	if len(reply) == 0 || reply[0] != agentSuccess {
-		return "", nil, errors.New("the agent refused the pick")
-	}
-	r := sshwire.NewReader(reply[1:])
-	name := r.String()
-	blob := r.String()
-	if r.Done() != nil || len(name) == 0 || len(blob) == 0 {
-		return "", nil, errors.New("bad pick reply")
-	}
-	return string(name), blob, nil
-}
-
 // roundTrip sends one agent message on a new connection and returns the reply.
-func roundTrip(msg []byte) ([]byte, error) { return roundTripWait(msg, 15*time.Second) }
-
-// roundTripWait is roundTrip with its own deadline.
-func roundTripWait(msg []byte, wait time.Duration) ([]byte, error) {
+func roundTrip(msg []byte, wait time.Duration) ([]byte, error) {
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
 		return nil, errors.New("SSH_AUTH_SOCK is not set")
@@ -285,8 +184,7 @@ func isSign(args []string) bool {
 	return false
 }
 
-// sendPayload sends the payload and the repo's remote. A relay older than the remote
-// refuses the extra field, so a refusal with a remote is tried once more without it.
+// sendPayload sends the payload and the repo's remote.
 func sendPayload(path string) error {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -302,23 +200,13 @@ func sendPayload(path string) error {
 	if len(payload) > maxPayload {
 		return errors.New("payload file is over 1 MiB")
 	}
-	if r := remote(); r != "" {
-		if err := sendPayloadMsg(payload, r); err == nil {
-			return nil
-		}
-	}
-	return sendPayloadMsg(payload, "")
-}
-
-// sendPayloadMsg sends one payload extension: string payload, then string remote if not "".
-func sendPayloadMsg(payload []byte, remote string) error {
 	msg := []byte{agentExt}
 	msg = sshwire.AppendString(msg, []byte(extPayload))
 	msg = sshwire.AppendString(msg, payload)
-	if remote != "" {
-		msg = sshwire.AppendString(msg, []byte(remote))
+	if r := remote(); r != "" {
+		msg = sshwire.AppendString(msg, []byte(r))
 	}
-	reply, err := roundTrip(msg)
+	reply, err := roundTrip(msg, 15*time.Second)
 	if err != nil {
 		return err
 	}
@@ -329,8 +217,8 @@ func sendPayloadMsg(payload []byte, remote string) error {
 	return nil
 }
 
-// errNoSignAny means the relay did not take sign-any (an older relay, or nothing it could ask).
-var errNoSignAny = errors.New("the relay cannot sign-any")
+// errNoSignAny means the relay asked no device: none can use the keys now, or a limit applies.
+var errNoSignAny = errors.New("the relay asked no device")
 
 // signArgs reads the namespace (-n) and the file to sign from "ssh-keygen -Y sign" arguments.
 // It takes exactly one file, which is not the key file, so that nothing but the message goes to
@@ -435,7 +323,7 @@ func signAny(ns, file, pref string) error {
 	req = sshwire.AppendString(req, data)
 	req = sshwire.AppendUint32(req, 0)
 	// The relay answers after timeout_seconds at the latest, which is at most 70.
-	reply, err := roundTripWait(req, 90*time.Second)
+	reply, err := roundTrip(req, 90*time.Second)
 	if err != nil {
 		return err
 	}

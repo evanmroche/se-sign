@@ -53,6 +53,8 @@ const (
 	maxRemote   = 512
 	maxMsg      = maxPayload + 1024
 	maxSignData = 64 << 10
+	maxNames    = 8 // candidate names in one list
+	maxNameList = maxNames * 33
 	maxBinds    = 16
 	maxSessID   = 128
 	// maxKeyBlob caps one public key or signature blob. x/crypto accepts RSA up to 16384 bits, about 2 KiB.
@@ -359,8 +361,6 @@ func (s *Server) handleAgentMsg(st *agentConn, msg []byte) []byte {
 			return s.storePayload(st, contents)
 		case extCert:
 			return s.certify(st, contents)
-		case extPick:
-			return s.pick(st, contents)
 		case extSignAny:
 			return s.signAny(st, contents)
 		case extCertAny:
@@ -589,7 +589,7 @@ func (s *Server) certAny(st *agentConn, contents []byte) []byte {
 	r := sshwire.NewReader(contents)
 	list := r.String()
 	blob := r.String()
-	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents || len(blob) > maxKeyBlob {
+	if r.Done() != nil || len(list) == 0 || len(list) > maxNameList || len(blob) > maxKeyBlob {
 		s.refuse(st, "bad cert-any request")
 		return failure
 	}
@@ -622,7 +622,7 @@ func (s *Server) certAny(st *agentConn, contents []byte) []byte {
 // each device holds that it may be asked for now. why is set when there is none.
 func (s *Server) anyTargets(list string) ([]target, string) {
 	names := strings.Split(list, ",")
-	if len(names) > maxPickNames {
+	if len(names) > maxNames {
 		return nil, "too many candidates"
 	}
 	now := s.Now()
@@ -673,7 +673,7 @@ func (s *Server) findTargetsLocked(find func(*Device) *pairedKey) []target {
 }
 
 // currentTargetsLocked returns ts with the current entry of each device, or nil when a device
-// or its key is gone. A save of a token or a mark makes a new entry for the same device.
+// or its key is gone. A save of a token or a version makes a new entry for the same device.
 func (s *Server) currentTargetsLocked(ts []target) []target {
 	out := make([]target, len(ts))
 	for i, t := range ts {
@@ -1007,7 +1007,7 @@ func (s *Server) signAny(st *agentConn, contents []byte) []byte {
 	list := r.String()
 	data := r.String()
 	flags := r.Uint32()
-	if r.Done() != nil || len(list) == 0 || len(list) > maxPickContents || len(data) > maxSignData {
+	if r.Done() != nil || len(list) == 0 || len(list) > maxNameList || len(data) > maxSignData {
 		s.refuse(st, "bad sign-any request")
 		return failure
 	}

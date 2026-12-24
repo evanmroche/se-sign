@@ -95,13 +95,14 @@ func FuzzHTTP(f *testing.F) {
 			rand.Read(n)
 			nonce, ts := base64.RawURLEncoding.EncodeToString(n), strconv.FormatInt(now.Unix(), 10)
 			bs := sha256.Sum256(body)
-			sum := sha256.Sum256([]byte(strings.Join([]string{"agent-sign-phone-v1", method, path, ts, nonce, hex.EncodeToString(bs[:])}, "\n")))
+			sum := sha256.Sum256([]byte(strings.Join([]string{"agent-sign-phone-v1", s.rk, method, path, ts, nonce, "1.0.0+dev", hex.EncodeToString(bs[:])}, "\n")))
 			der, err := ecdsa.SignASN1(rand.Reader, transport, sum[:])
 			if err != nil {
 				panic(err) // a P-256 key always signs
 			}
 			req.Header.Set("Agent-Sign-Time", ts)
 			req.Header.Set("Agent-Sign-Nonce", nonce)
+			req.Header.Set("Agent-Sign-Version", "1.0.0+dev")
 			req.Header.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 		}
 		w := httptest.NewRecorder()
@@ -144,6 +145,9 @@ func FuzzHTTP(f *testing.F) {
 		{"POST", "/v1/keys", `{"keys":{"git":"` + authorizedLine(pub, "git") + `"}}`, 0},
 		{"POST", "/v1/pair", string(pair), 200},
 		{"DELETE", "/v1/device", "", 0},
+		{"GET", "/v1/status", "", 200},
+		{"POST", "/v1/update", "", 409},
+		{"POST", "/v1/update", "{}", 400},
 		{"GET", "/v1/requests/a\nb", "", 0},
 	} {
 		// These answers prove that the inputs get to the code behind the first checks.

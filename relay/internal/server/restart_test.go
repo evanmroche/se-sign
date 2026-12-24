@@ -16,7 +16,7 @@ import (
 
 // A token that Apple refused stays a known problem after a restart, until a new token comes.
 func TestDroppedTokenSurvivesRestart(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	h.notePush("iphone", fmt.Errorf("apns: status 400: %w", apns.ErrUnregistered))
 	before := h.s.Problems()
 	h2 := newHarnessDir(t, nil, h.s.stateDir)
@@ -46,7 +46,7 @@ func TestDroppedTokenSurvivesRestart(t *testing.T) {
 
 // A new pairing ends the problem too, and a device that never had a token has none.
 func TestDroppedTokenAndPairing(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	desk := newSigner(t, "quiet", "k3")
 	desk.token = ""
 	h.mustPair(desk)
@@ -57,10 +57,9 @@ func TestDroppedTokenAndPairing(t *testing.T) {
 	}
 }
 
-// A file from an older relay has no relay name. The first start stores it, so that a
-// later rename is noticed.
+// A file can lack the relay name. The first start stores it, so that a later rename is noticed.
 func TestRenameAfterOldFile(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	path := h.s.pairingPath()
 	b, _ := os.ReadFile(path)
 	var f struct {
@@ -92,7 +91,7 @@ func TestRenameAfterOldFile(t *testing.T) {
 
 // The sweeper saves a failed unpair. The owner's second command then succeeds as well.
 func TestSweeperSavesUnpair(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	fix := breakSaves(t, h)
 	if err := h.s.UnpairDevice("desk"); err == nil {
 		t.Fatal("unpair reported success")
@@ -125,7 +124,7 @@ func TestDirSyncErrorCounts(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root can read every directory")
 	}
-	h, _, desk := pickSetup(t)
+	h, _, desk := pairTwo(t)
 	// Without the read bit, files can change, but the directory cannot be opened to sync it.
 	if err := os.Chmod(h.s.stateDir, 0o300); err != nil {
 		t.Fatal(err)
@@ -150,7 +149,7 @@ func TestDirSyncErrorCounts(t *testing.T) {
 
 // The clock window is 120 seconds on both sides.
 func TestClockWindow(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	base := time.Now()
 	h.s.Now = func() time.Time { return base }
 	for off, want := range map[int64]int{-121: 401, -120: 200, 120: 200, 121: 401} {

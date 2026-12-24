@@ -51,7 +51,7 @@ func parseSignAny(t *testing.T, b []byte) (string, []byte, []byte) {
 }
 
 func TestSignAnyFirstApprovalWins(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	fp := &fakePusher{ch: make(chan string, 4)}
 	h.s.Push = fp
 	payload := []byte("tree 1\nauthor A <a@b> 1 +0000\n\nRace\n")
@@ -102,7 +102,7 @@ func TestSignAnyFirstApprovalWins(t *testing.T) {
 }
 
 func TestClearPushOnlyForBannersSent(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	h.s.escalateAfter = 2 * time.Second
 	fp := &fakePusher{ch: make(chan string, 16)}
 	h.s.Push = fp
@@ -124,7 +124,7 @@ func TestClearPushOnlyForBannersSent(t *testing.T) {
 }
 
 func TestClearPushOnExpiry(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	h.s.Timeout = 300 * time.Millisecond
 	fp := &fakePusher{ch: make(chan string, 16)}
 	h.s.Push = fp
@@ -139,7 +139,7 @@ func TestClearPushOnExpiry(t *testing.T) {
 }
 
 func TestSignAnyDenyEndsAll(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	data := sshsigData([]byte("x"))
 	ch := h.asyncSignAny("yk-git,git", data)
 	rd := h.waitPendingAs(desk)
@@ -157,7 +157,7 @@ func TestSignAnyDenyEndsAll(t *testing.T) {
 }
 
 func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	h.s.escalateAfter = 400 * time.Millisecond
 	fp := &fakePusher{ch: make(chan string, 4)}
 	h.s.Push = fp
@@ -205,7 +205,7 @@ func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
 }
 
 func TestSignAnySkipsAKeyThatCannotSign(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	// The YubiKey is out: the fresh report does not list yk-git.
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["mac-git"]}`); st != 200 {
 		t.Fatal("report")
@@ -223,7 +223,7 @@ func TestSignAnySkipsAKeyThatCannotSign(t *testing.T) {
 }
 
 func TestSignAnyRefusals(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	// Not an sshsig blob, no valid candidate, bad contents: FAILURE, no request.
 	for name, msg := range map[string][]byte{
 		"login data":   signAnyMsg("yk-git,git", []byte("not sshsig")),
@@ -238,7 +238,7 @@ func TestSignAnyRefusals(t *testing.T) {
 }
 
 func TestSignAnyCountsOncePerUID(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	data := sshsigData([]byte("w"))
 	var chs []chan []byte
 	for i := 0; i < maxPendingPerUID; i++ {
@@ -287,6 +287,50 @@ func pushFor(fp *fakePusher, id string, wait time.Duration) bool {
 			}
 		case <-end:
 			return false
+		}
+	}
+}
+
+// The limits of the candidate list, the same for sign-any and cert-any. A name that breaks the
+// pattern is skipped, and a list that breaks a limit makes no request, also with a good name in it.
+func TestCandidateListLimits(t *testing.T) {
+	h, phone, desk := pairTwo(t)
+	calls := map[string]func(list string) []byte{
+		"sign-any": func(list string) []byte { return signAnyMsg(list, sshsigData([]byte("x"))) },
+		"cert-any": func(list string) []byte { return certAnyMsg(list, ed25519Pub(t).Marshal()) },
+	}
+	long := strings.Repeat("a", 32)
+	eight := "git" + strings.Repeat(","+long, 7)
+	for call, msg := range calls {
+		refused := func(what string, m []byte, why string) {
+			t.Helper()
+			n := strings.Count(h.logs.String(), why)
+			if b := h.rawAgent(m); !bytes.Equal(b, failure) {
+				t.Errorf("%s: %s: %x", call, what, b)
+			}
+			if strings.Count(h.logs.String(), why) != n+1 {
+				t.Errorf("%s: %s: no line with %q", call, what, why)
+			}
+			if len(h.pendingAs(phone))+len(h.pendingAs(desk)) != 0 {
+				t.Errorf("%s: %s: made a request", call, what)
+			}
+		}
+		refused("9 names", msg("git,a,b,c,d,e,f,g,h"), "too many candidates")
+		refused("a long list", msg("git,"+strings.Repeat("a", maxNameList-3)), "bad "+call+" request")
+		refused("no list", msg(""), "bad "+call+" request")
+		refused("trailing bytes", append(msg("git"), 0), "bad "+call+" request")
+		refused("only bad names", msg(",GIT,git ,"+long+"a"), "no candidate key can sign now")
+		for _, list := range []string{eight, "a,,git,", long + "a,git"} {
+			ch := make(chan []byte, 1)
+			go func() { ch <- h.rawAgent(msg(list)) }()
+			r := h.waitPendingAs(phone)
+			if r.Key != "git" {
+				t.Errorf("%s: %s: asked for %q", call, list, r.Key)
+			}
+			if st, b := h.answerAs(phone, r.ID, false, ""); st != 200 {
+				t.Fatalf("deny: %d %s", st, b)
+			}
+			waitReply(t, ch)
 		}
 	}
 }

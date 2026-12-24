@@ -78,7 +78,7 @@ func TestSlowReaderHoldsNoLock(t *testing.T) {
 
 // The timer of a request stops while the machine sleeps. The wall clock decides.
 func TestAnswerAfterExpires(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	data := sshsigData([]byte("p"))
 	start := time.Now()
 	ch := h.asyncSignAny("yk-git,git", data)
@@ -110,7 +110,7 @@ func TestAnswerAfterExpires(t *testing.T) {
 
 // The sweep ends such a request, so the client does not wait for a stopped timer.
 func TestSweepEndsExpired(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	ch := asyncSign(h.client(), phone.pub("login"), []byte("x"))
 	r := h.waitPendingAs(phone)
 	h.s.Now = func() time.Time { return time.Unix(r.Expires, 0) }
@@ -123,7 +123,7 @@ func TestSweepEndsExpired(t *testing.T) {
 
 // answer itself checks the time, also when no sweep ran before it.
 func TestAnswerChecksExpires(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	ch := asyncSign(h.client(), phone.pub("login"), []byte("x"))
 	r := h.waitPendingAs(phone)
 	h.s.Now = func() time.Time { return time.Unix(r.Expires, 0) }
