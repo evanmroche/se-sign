@@ -175,7 +175,8 @@ final class FakeRelay: @unchecked Sendable {
         case .endless:
             guard put(head(200, ["Connection": "close"])) else { return false }
             let block = Data(repeating: 0x20, count: 1 << 16)
-            while put(block) {}
+            // At full speed, Linux's URLSession delays the new calls of every session.
+            while put(block) { Thread.sleep(forTimeInterval: 0.001) }
             return false
         case .silent:
             var b = Data()
