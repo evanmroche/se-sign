@@ -11,6 +11,8 @@ protocol FleetWorker: AnyObject {
     var automatic: Bool { get }
     /// The newest release that the desk has verified.
     var target: FleetPlan.Target? { get }
+    /// This process has checked the branch, and the last check that ended did not refuse it.
+    var checked: Bool { get }
     /// Why the desk cannot find a newer release now.
     var problem: String? { get }
     func relays() -> [FleetPlan.Paired]
@@ -134,14 +136,15 @@ final class FleetState: ObservableObject {
         var actions: [FleetPlan.Action] = []
         change {
             $0.problem = worker.problem
-            actions = FleetPlan.step(&$0, target: worker.target, seen: seen, automatic: worker.automatic, running: Set(running.keys), now: now)
+            actions = FleetPlan.step(&$0, target: worker.target, seen: seen, automatic: worker.automatic, checked: worker.checked,
+                                     running: Set(running.keys), now: now)
         }
         for a in actions { run(a) }
     }
 
-    /// For tests: waits for the questions and the actions that run now.
-    func settle() async {
-        while let t = asking.values.first ?? running.values.first { await t.value }
+    /// For tests: waits for the questions, and for the actions until only `asleep` of them run.
+    func settle(_ asleep: () -> Int) async {
+        while !asking.isEmpty || running.count > asleep() { await Task.yield() }
     }
 
     private func ask(_ r: FleetPlan.Paired, _ now: Date) {
@@ -156,7 +159,8 @@ final class FleetState: ObservableObject {
             do {
                 look.status = try await worker.status(r.id)
                 look.answer = .yes
-            } catch let e as RelayError where !e.unreachable {
+            } catch let e as RelayError where !e.unreachable && !e.unsigned {
+                // An unsigned answer comes from a proxy in front of a relay that does not run.
                 look.answer = .error(e.description)
             } catch {
                 look.answer = .away
@@ -199,9 +203,10 @@ final class FleetState: ObservableObject {
         await add(desk)
         // The iPhone has a row while a relay knows it. A relay that did not answer yet can know it.
         let known = relays.compactMap { looks[$0.id]?.status }
-        let phone = FleetPlan.phone(in: known.flatMap(\.devices)), old = part(FleetPlan.phoneID)
+        let old = part(FleetPlan.phoneID), phone = FleetPlan.phone(in: known.flatMap(\.devices), old)
         if phone != nil || (old != nil && known.count < relays.count) {
-            await add(.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, version: phone.map { FleetPlan.phoneVersion($0, old) } ?? ""))
+            await add(.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, version: phone.map { FleetPlan.phoneVersion($0, old, t) } ?? "",
+                            device: phone?.device))
         }
         return out
     }

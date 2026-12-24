@@ -40,8 +40,11 @@ public struct RelayStatus: Decodable, Sendable {
     public var protocolNumber: Int
     public var update: Update
     public var devices: [Device]
+    /// How many requests wait on the relay, for any device. nil: the relay does not say. The relay
+    /// does not send it yet, and the relay client needs this field too.
+    public var pending: Int?
 
-    enum CodingKeys: String, CodingKey { case version, commit, os, started, protocolNumber = "protocol", update, devices }
+    enum CodingKeys: String, CodingKey { case version, commit, os, started, protocolNumber = "protocol", update, devices, pending }
 }
 
 extension RelayClient {

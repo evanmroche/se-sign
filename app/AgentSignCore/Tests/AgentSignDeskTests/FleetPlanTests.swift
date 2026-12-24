@@ -11,7 +11,7 @@ final class FleetPlanTests: XCTestCase {
     var t: Plan.Target { .init(commit: new, release: "1.5.0") }
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var r = Plan.Rollout()
-    var automatic = true
+    var automatic = true, checked = true
     var running: Set<String> = []
 
     func update(_ state: String, mode: String = "on", target: String = "", error: String = "", checked: Int = 1) -> RelayStatus.Update {
@@ -38,7 +38,7 @@ final class FleetPlanTests: XCTestCase {
     @discardableResult
     func step(_ seen: Plan.Seen..., after: TimeInterval = 5, target: Plan.Target? = nil) -> [Plan.Action] {
         now += after
-        return Plan.step(&r, target: target ?? t, seen: seen, automatic: automatic, running: running, now: now)
+        return Plan.step(&r, target: target ?? t, seen: seen, automatic: automatic, checked: checked, running: running, now: now)
     }
 
     func apply(_ o: Plan.Outcome, _ a: Plan.Action, for target: Plan.Target? = nil) { Plan.apply(o, of: a, for: target ?? t, to: &r, now: now) }
@@ -104,6 +104,50 @@ final class FleetPlanTests: XCTestCase {
         check("desk", .waiting, "No relay answers")
         check("iphone", .waiting, "No relay answers")
         XCTAssertEqual(step(relay(answer: .away), relay(.current, id: "rk2"), desk(), phone()), [.installDesk], "one relay is enough")
+        // A relay that answers with an error did not show that it works.
+        r = .init()
+        XCTAssertEqual(step(relay(answer: .error("x")), relay(answer: .away, id: "rk2"), desk(), phone()), [])
+        check("desk", .waiting, "No relay answers")
+        XCTAssertEqual(step(relay(answer: .error("x")), relay(.current, id: "rk2"), desk(), phone()), [.installDesk])
+    }
+
+    /// An old target can be from a key that the owner has revoked. Relays check that themselves.
+    func testNothingStartsHereBeforeAGoodCheck() {
+        checked = false
+        XCTAssertEqual(step(relay(), mac(), desk(), phone()), [.ask("rk1")])
+        r = .init()
+        XCTAssertEqual(step(mac(), desk(), phone()), [])
+        for id in ["rkm", "desk", "iphone"] { check(id, .waiting, "Waits for a good check") }
+        checked = true
+        XCTAssertEqual(step(mac(), desk(), phone()), [.installMacRelay("rkm")])
+    }
+
+    /// A step that is put off for a moment keeps its place in the order, but not for ever.
+    func testAStepThatWaitsHoldsUpTheNext() {
+        for (seen, a, next, detail) in [([mac(), desk()], Plan.Action.installMacRelay("rkm"), Plan.Action.installDesk, "Waits for the relays"),
+                                        ([desk(), phone()], .installDesk, .buildPhone, "Waits for Agent Sign Desk")] {
+            r = .init()
+            func go(_ after: TimeInterval) -> [Plan.Action] {
+                now += after
+                return Plan.step(&r, target: t, seen: seen, automatic: true, running: [], now: now)
+            }
+            XCTAssertEqual(go(5), [a])
+            for _ in 0..<9 {
+                apply(.waiting("Waits for an open request"), a)
+                XCTAssertEqual(go(5), [])
+                check(next.part, .waiting, detail)
+                XCTAssertEqual(go(295), [a])
+            }
+            apply(.waiting("Waits for an open request"), a)
+            XCTAssertEqual(go(5), [next], "after 45 minutes")
+        }
+        // A part that needs a person does not hold up the others.
+        r = .init()
+        step(mac(), desk())
+        apply(.waiting("x"), .installMacRelay("rkm"))
+        XCTAssertEqual(step(mac(), desk(), after: 300), [.installMacRelay("rkm")])
+        apply(.needsYou("a", next: "b"), .installMacRelay("rkm"))
+        XCTAssertEqual(step(mac(), desk()), [.installDesk])
     }
 
     func testADeskWithNoRelaysUpdatesItself() { XCTAssertEqual(step(desk()), [.installDesk]) }
@@ -148,7 +192,7 @@ final class FleetPlanTests: XCTestCase {
         step(relay())
         let u = update("failed", target: new, error: "the new relay did not answer", checked: 2)
         step(relay(.behind, u))
-        check("rk1", .failed, "did not keep the update: the new relay did not answer", "Retry")
+        check("rk1", .failed, "did not keep the update: the new relay did not answer", "sudo agent-sign-update enable \(new)")
         XCTAssertNil(part().nextTry)
         XCTAssertEqual(step(relay(.behind, u), after: 86400), [])
         XCTAssertEqual(part().failures, 1, "the same failure counts once")
@@ -161,6 +205,14 @@ final class FleetPlanTests: XCTestCase {
         check("rk1", .updating, "Asked")
         step(relay(.behind, u), after: 120)
         check("rk1", .failed, "did not keep")
+        // Root on the server allowed it again.
+        XCTAssertEqual(step(relay(.behind, update("idle", checked: 2))), [.ask("rk1")])
+        step(relay(.behind, u))
+        check("rk1", .failed, "did not keep")
+        automatic = false
+        XCTAssertEqual(step(relay(.behind, update("idle", checked: 2))), [])
+        check("rk1", .needsYou, "is available")
+        automatic = true
         // A newer release starts again.
         XCTAssertEqual(step(relay(.behind, u), target: .init(commit: String(repeating: "c", count: 40), release: "1.6.0")), [.ask("rk1")])
     }
@@ -198,7 +250,26 @@ final class FleetPlanTests: XCTestCase {
             step(s, after: 1)
             check("rk1", .failed, want)
             XCTAssertNotNil(part().next)
+            // The relay still says the same a day later.
+            for _ in 0..<288 {
+                XCTAssertEqual(step(s, desk(.current), after: 300), [])
+                check("rk1", .failed, want)
+            }
+            XCTAssertEqual(part().failures, 1)
         }
+        // It goes on after all. The others do not wait for its later tries.
+        r = .init()
+        step(relay(.behind, update("building")), desk())
+        XCTAssertEqual(step(relay(.behind, update("building")), desk(), after: 2701), [.installDesk])
+        apply(.failed("x", next: nil), .installDesk)
+        XCTAssertEqual(step(relay(.behind, update("installing")), desk(), after: 300), [.installDesk])
+        check("rk1", .updating, "Installing")
+        // The owner starts it again, so the others wait again.
+        r = .init()
+        step(relay(.behind, update("building")))
+        step(relay(.behind, update("building")), after: 2701)
+        XCTAssertTrue(Plan.retry("vm", in: &r))
+        XCTAssertEqual(step(relay(.behind, update("building")), desk()), [.ask("rk1")])
     }
 
     /// The relay's own timer started an update of an older release. The desk asks after it.
@@ -223,10 +294,14 @@ final class FleetPlanTests: XCTestCase {
         let p = part()
         apply(.done, .ask("rk1"))
         XCTAssertEqual(part(), p)
+        // The answer was lost, and the relay can build already.
         apply(.waiting("The relay did not answer"), .ask("rk1"))
-        check("rk1", .waiting, "did not answer")
-        XCTAssertEqual(step(relay(), after: 299), [])
+        check("rk1", .updating, "did not answer")
+        XCTAssertEqual(step(relay(), desk(), after: 659), [])
+        check("desk", .waiting, "Waits for the relays")
         XCTAssertEqual(step(relay(), after: 1), [.ask("rk1")])
+        apply(.failed("updates are off", next: nil), .ask("rk1"))
+        check("rk1", .failed, "updates are off")
         apply(.failed("x", next: nil), .ask("gone"))
     }
 
@@ -246,10 +321,39 @@ final class FleetPlanTests: XCTestCase {
         check("rkm", .updating, "answer again")
         step(mac(answer: .away), after: 301)
         check("rkm", .failed, "does not answer with the new version", "agent-sign.log")
+        XCTAssertEqual(step(mac(), after: 86400), [], "not again by itself")
+        check("rkm", .failed, "does not answer with the new version")
+        r = .init()
         XCTAssertEqual(step(mac(.unknown), after: 400), [])
         check("rkm", .needsYou, "development build", "Retry")
         XCTAssertTrue(Plan.retry("rkm", in: &r))
         XCTAssertEqual(step(mac(.unknown)), [.installMacRelay("rkm")])
+    }
+
+    /// The script of the desk before the restart can still run, so nothing starts before the relay answers.
+    func testMacRelayAfterARestart() {
+        XCTAssertEqual(step(mac()), [.installMacRelay("rkm")])
+        XCTAssertEqual(step(mac(answer: .none), desk()), [])
+        check("desk", .waiting, "Waits for the relays")
+        XCTAssertEqual(step(mac(.current), desk()), [])
+        check("rkm", .updating, "Checking that it stays up")
+        XCTAssertEqual(step(mac(.current), desk(), after: 60), [.installDesk])
+    }
+
+    func testAStoppedStepWaitsForTheOwner() {
+        for state in [Plan.State.failed, .needsYou] {
+            r = .init()
+            automatic = true
+            step(mac())
+            apply(.stopped(state, "It did not work", next: "Choose Retry"), .installMacRelay("rkm"))
+            for answer in [Plan.Answer.yes, .away] {
+                XCTAssertEqual(step(mac(answer: answer), after: 86400), [])
+                check("rkm", state, "It did not work", "Retry")
+            }
+            XCTAssertEqual(step(mac(), desk()), [.installDesk], "it does not stop the others")
+            Plan.updateAll(&r)
+            XCTAssertEqual(step(mac()), [.installMacRelay("rkm")])
+        }
     }
 
     func testDeskThatDoesNotRestartFails() {
@@ -437,14 +541,48 @@ final class FleetPlanTests: XCTestCase {
         func d(_ name: String, _ version: String?, _ seen: Int) -> RelayStatus.Device {
             try! JSONDecoder().decode(RelayStatus.Device.self, from: JSONSerialization.data(withJSONObject: ["device": name, "version": version ?? "", "seen": seen] as [String: Any]))
         }
-        XCTAssertNil(Plan.phone(in: [d("mac-desk", "1.4.0+\(old)", 9)]))
-        XCTAssertEqual(Plan.phone(in: [d("iPhone", "", 9), d("iPhone", "1.4.0+\(old)", 3), d("Evan's iPhone", "1.5.0+\(new)", 5)])?.seen, 5)
+        XCTAssertNil(Plan.phone(in: [d("mac-desk", "1.4.0+\(old)", 9)], nil))
+        XCTAssertEqual(Plan.phone(in: [d("iPhone", "", 9), d("iPhone", "1.4.0+\(old)", 3), d("My iPhone", "1.5.0+\(new)", 5)], nil)?.seen, 5)
         var p = Plan.Part(id: "iphone", name: "iPhone", kind: .phone, version: "1.5.0+\(new)")
-        XCTAssertEqual(Plan.phoneVersion(d("iPhone", "1.4.0+\(old)", 5), p), "1.4.0+\(old)")
+        XCTAssertEqual(Plan.phoneVersion(d("iPhone", "1.4.0+\(old)", 5), p, t), "1.4.0+\(old)")
+        // Two devices: the row stays with one, whichever calls last.
+        let pad = d("iPad", "1.4.0+\(old)", 99)
+        XCTAssertEqual(Plan.phone(in: [pad, d("iPhone", "1.4.0+\(old)", 3)], p)?.device, "iPhone")
+        XCTAssertEqual(Plan.phone(in: [d("iPhone", "1.5.0+\(new)", 3), d("iPhone", "1.4.0+\(old)", 2)], p)?.seen, 3)
+        XCTAssertEqual(Plan.phone(in: [d("iPhone", nil, 9), d("iPhone", "1.4.0+\(old)", 2)], p)?.seen, 2)
+        p.device = "iPad"
+        XCTAssertEqual(Plan.phone(in: [pad, d("iPhone", "1.4.0+\(old)", 100)], p)?.device, "iPad")
+        // The one with the version that the desk installed is the one of build.env.
+        p.installedCommit = new
+        XCTAssertEqual(Plan.phone(in: [pad, d("iPhone", "1.5.0+\(new)", 3)], p)?.device, "iPhone")
+        XCTAssertEqual(Plan.phoneVersion(pad, p, t), "1.4.0+\(old)", "without a time, the report counts")
         p.installed = Date(timeIntervalSince1970: 1000)
-        XCTAssertEqual(Plan.phoneVersion(d("iPhone", "1.4.0+\(old)", 1599), p), p.version, "from before the install")
-        XCTAssertEqual(Plan.phoneVersion(d("iPhone", "1.4.0+\(old)", 1600), p), "1.4.0+\(old)")
-        XCTAssertEqual(Plan.phoneVersion(d("iPhone", nil, 1600), nil), "")
+        XCTAssertEqual(Plan.phoneVersion(pad, p, t), "1.5.0+\(new)")
+        let t = Plan.Target(commit: String(repeating: "c", count: 40), release: "1.6.0")
+        XCTAssertEqual(Plan.phoneVersion(d("iPhone", "1.4.0+\(old)", 1599), p, t), p.version, "from before the install")
+        XCTAssertEqual(Plan.phoneVersion(d("iPhone", "1.4.0+\(old)", 1600), p, t), "1.4.0+\(old)")
+        XCTAssertEqual(Plan.phoneVersion(d("iPhone", nil, 1600), nil, t), "")
+    }
+
+    func testPhoneHold() {
+        XCTAssertNil(Plan.phoneHold([("vm", 0), ("mac", 0)]))
+        XCTAssertTrue(Plan.phoneHold([])!.contains("No relay answers"))
+        XCTAssertEqual(Plan.phoneHold([("vm", nil), ("mac", 1)]), "Waits for an open request on mac")
+        XCTAssertEqual(Plan.phoneHold([("vm", nil), ("mac", 0)]), "vm does not say if a request is open. Update vm first")
+    }
+
+    /// The desk installs a release one time. Retry installs it again.
+    func testRetryInstallsTheIPhoneAppAgain() {
+        step(phone())
+        let b = Plan.Build(commit: new, path: "/x.app")
+        apply(.done, .installPhone(b))
+        XCTAssertEqual(step(phone(.current), after: 86400), [])
+        XCTAssertTrue(Plan.retry("iphone", in: &r))
+        XCTAssertEqual(step(phone(.current)), [.buildPhone])
+        apply(.built(b), .buildPhone)
+        XCTAssertEqual(step(phone(.current)), [.installPhone(b)])
+        apply(.done, .installPhone(b))
+        XCTAssertEqual(step(phone(.current)), [])
     }
 
     func testPhoneSetup() {

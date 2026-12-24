@@ -58,7 +58,10 @@ enum FleetPlan {
         var since: Date?
         /// When the desk asked the relay, or when an install on this Mac ended and its answer is due.
         var asked: Date?
-        /// What the relay's updater said before the desk asked. The same text later is no news.
+        /// Since when a step on this Mac is put off, for example by an open approval card.
+        var held: Date?
+        /// What the relay's updater said before the desk asked, or when its time ended. The same text
+        /// later is no news.
         var before: String?
         /// Since when the part answers with the target.
         var good: Date?
@@ -73,7 +76,11 @@ enum FleetPlan {
         var profileEnds: Date?
         var renewAt: Date?
         var renewTried: Date?
-        /// When the desk installed `version`. The relays know it only after the new app calls them.
+        /// The name of the iPhone on the relays. Another iPhone or iPad does not change the row.
+        var device: String?
+        /// The commit that the desk installed last, and when. The relays know it only after the new
+        /// app calls them.
+        var installedCommit: String?
         var installed: Date?
 
         /// The name for `agent-sign-desk update retry <part>`.
@@ -82,7 +89,8 @@ enum FleetPlan {
         /// The same part for another target. What is on the iPhone does not change with it.
         func reset() -> Part {
             var p = Part(id: id, name: name, kind: kind, version: version)
-            (p.build, p.profileEnds, p.renewAt, p.renewTried, p.installed) = (build, profileEnds, renewAt, renewTried, installed)
+            (p.build, p.profileEnds, p.renewAt, p.renewTried) = (build, profileEnds, renewAt, renewTried)
+            (p.device, p.installedCommit, p.installed) = (device, installedCommit, installed)
             return p
         }
     }
@@ -107,10 +115,11 @@ enum FleetPlan {
     enum Answer: Equatable {
         /// Not asked yet in this process.
         case none
+        /// It gave its status.
         case yes
-        /// No route answered.
+        /// No route answered, or only something in front of the relay did.
         case away
-        /// It answered with an error.
+        /// The relay itself answered with an error.
         case error(String)
     }
 
@@ -133,6 +142,8 @@ enum FleetPlan {
         var answer = Answer.yes
         /// The relay's updater.
         var update: RelayStatus.Update?
+        /// iPhone only: its name on the relays.
+        var device: String?
         /// Desk only: this target crashed at launch, and the desk rolled it back.
         var crashed = false
     }
@@ -170,12 +181,16 @@ enum FleetPlan {
         case waiting(String)
         case needsYou(String, next: String)
         case failed(String, next: String?)
+        /// Another try gives the same result, or needs a person first. Only the owner starts one.
+        case stopped(State, String, next: String)
     }
 
     static let deskID = "desk", phoneID = "iphone"
     /// How long a relay must answer with the target before its update counts as done.
     static let settleTime: TimeInterval = 60
     static let relayTimeout: TimeInterval = 45 * 60
+    /// How long a step that is put off on this Mac holds up the parts after it.
+    static let holdTime: TimeInterval = 45 * 60
     /// How long an old answer of the relay's updater may still be from before the desk asked.
     static let staleTime: TimeInterval = 120
     /// A relay starts its updater at most once in 10 minutes. After this time the desk asks again.
@@ -203,13 +218,16 @@ enum FleetPlan {
     // MARK: One step
 
     /// Takes what the desk sees, updates every part, and returns what to start now. `running`: the
-    /// parts whose action runs in this process. Any step can run twice without harm.
-    static func step(_ r: inout Rollout, target: Target?, seen: [Seen], automatic: Bool, running: Set<String>, now: Date) -> [Action] {
+    /// parts whose action runs in this process. `checked` false: this process has not checked the
+    /// branch, or the last check refused it, so nothing starts on this Mac. Any step can run twice
+    /// without harm.
+    static func step(_ r: inout Rollout, target: Target?, seen: [Seen], automatic: Bool, checked: Bool = true, running: Set<String>, now: Date) -> [Action] {
         take(target, &r)
         r.parts = seen.map { s in
             var p = r.parts.first { $0.id == s.id } ?? Part(id: s.id, name: s.name, kind: s.kind)
             (p.name, p.kind) = (s.name, s.kind)
             if !s.version.isEmpty { p.version = s.version }
+            p.device = s.device ?? p.device
             return p
         }
         guard let t = r.target else {
@@ -230,10 +248,12 @@ enum FleetPlan {
                 let busy = seen.contains { !($0.kind == .relay) && running.contains($0.id) } || actions.contains { if case .ask = $0 { false } else { true } }
                 let before = r.parts.indices.filter { order(seen[$0].kind) < order(kind) }
                 var hold: String?
-                if before.contains(where: { unsettled(r.parts[$0], seen[$0]) }) {
-                    hold = kind == .phone && !before.contains { seen[$0].kind.isRelay && unsettled(r.parts[$0], seen[$0]) }
+                if !checked {
+                    hold = "Waits for a good check of the release"
+                } else if before.contains(where: { unsettled(r.parts[$0], seen[$0], now) }) {
+                    hold = kind == .phone && !before.contains { seen[$0].kind.isRelay && unsettled(r.parts[$0], seen[$0], now) }
                         ? "Waits for Agent Sign Desk" : "Waits for the relays"
-                } else if !kind.isRelay, !relays.isEmpty, !relays.contains(where: { seen[$0].answer != .away }) {
+                } else if !kind.isRelay, !relays.isEmpty, !relays.contains(where: { seen[$0].answer == .yes }) {
                     hold = "No relay answers, so the update stops here"
                 } else if busy {
                     hold = "Waits for another step on this Mac"
@@ -248,8 +268,12 @@ enum FleetPlan {
     private static func order(_ k: Kind) -> Int { [.relay: 0, .macRelay: 1, .desk: 2, .phone: 3][k]! }
 
     /// True while the parts after this one wait for it. A part that failed, is away, or needs a
-    /// person does not hold up the others.
-    private static func unsettled(_ p: Part, _ s: Seen) -> Bool { p.since != nil || s.answer == .none }
+    /// person does not hold up the others. So a Linux relay holds them up only in its first try.
+    private static func unsettled(_ p: Part, _ s: Seen, _ now: Date) -> Bool {
+        if s.answer == .none { return true }
+        if p.since != nil { return p.kind != .relay || p.failures == 0 }
+        return p.held.map { abs(now.timeIntervalSince($0)) < holdTime } ?? false
+    }
 
     /// Starts an update to `target`, when it is another one.
     static func take(_ target: Target?, _ r: inout Rollout) {
@@ -301,19 +325,24 @@ enum FleetPlan {
             return nil
         }
         func ask() -> Action {
-            (p.since, p.asked, p.before) = (p.since ?? now, now, news(u))
+            // Its own work before the question does not count.
+            (p.since, p.asked, p.before) = (p.asked == nil ? now : p.since ?? now, now, news(u))
             (p.forced, p.stopped, p.nextTry) = (false, false, nil)
             say(&p, .updating, Action.ask(p.id).progress)
             return .ask(p.id)
         }
         if p.forced { return ask() }
+        // The updater does not name a failed release any more, so root on the server allowed it again.
+        if p.stopped, u.state == "idle" { (p.stopped, p.failures, p.nextTry, p.state) = (false, 0, nil, .waiting) }
         let asked = p.asked.map { now.timeIntervalSince($0) } ?? .infinity
         // The relay's answer can be older than the question.
         let old = p.since != nil && news(u) == p.before
         if ["checking", "building", "waiting", "installing"].contains(u.state) {
-            if p.stopped { return nil }
+            // The same work as when its time ended stays failed.
+            if p.stopped || (p.since == nil && p.state == .failed && p.before == news(u)) { return nil }
             p.since = p.since ?? now
             if late {
+                p.before = news(u)
                 fail(&p, u.state == "waiting" ? "A request stayed open on \(p.name) for 45 minutes" : "\(p.name) did not finish in 45 minutes",
                      next: "Look at \(p.name): sudo agent-sign-update status", now: now)
             } else if u.state == "waiting" {
@@ -327,7 +356,7 @@ enum FleetPlan {
             if p.stopped { return nil }
             p.stopped = true
             fail(&p, "\(p.name) did not keep the update: \(reason(u) ?? "no reason given")",
-                 next: "On \(p.name), run: sudo agent-sign-update status. Then choose Retry", now: now)
+                 next: "To allow it again, run on \(p.name): sudo agent-sign-update enable \(t.commit)", now: now)
             return nil
         }
         if p.since != nil, p.asked != nil {
@@ -356,7 +385,7 @@ enum FleetPlan {
 
     /// A part that this Mac builds and installs: its own relay, the desk, and the iPhone app.
     private static func local(_ p: inout Part, _ s: Seen, _ t: Target, may: Bool, hold: String?, running: Bool, now: Date) -> Action? {
-        let renew = p.kind == .phone && s.standing == .current && renewDue(p, now)
+        let renew = p.kind == .phone && s.standing == .current && (renewDue(p, now) || (p.forced && p.installedCommit == t.commit))
         if s.standing == .current, !renew, !running {
             if p.kind == .macRelay, s.answer != .yes {
                 p.good = nil
@@ -373,9 +402,10 @@ enum FleetPlan {
             }
             return nil
         }
-        if running { return nil }
+        // A script of an earlier desk can still install the relay, so its first answer counts first.
+        if running || s.answer == .none { return nil }
+        if p.stopped && !p.forced && !s.crashed { return nil }
         if p.kind == .macRelay, s.answer != .yes, p.since == nil {
-            if s.answer == .none { return nil }
             say(&p, .waiting, "Cannot reach \(p.name)", next: "Start the relay on this Mac")
             return nil
         }
@@ -383,6 +413,7 @@ enum FleetPlan {
             if let a = p.asked {
                 // Installed. It must answer with the new version now.
                 if now.timeIntervalSince(a) > answerTime {
+                    p.stopped = p.kind == .macRelay
                     fail(&p, p.kind == .desk ? "Agent Sign Desk did not restart" : "\(p.name) does not answer with the new version",
                          next: p.kind == .desk ? "Quit and open Agent Sign Desk" : "Look at ~/Library/Logs/agent-sign.log", now: now)
                 }
@@ -400,7 +431,6 @@ enum FleetPlan {
             say(&p, .failed, "This version crashed at launch, so the desk put the old one back", next: "Wait for the next release, or choose Retry")
             return nil
         }
-        if p.stopped && !p.forced { return nil }
         guard may else {
             if renew, let ends = p.profileEnds {
                 say(&p, .needsYou, "The app on the iPhone stops working on \(date(ends))", next: everything)
@@ -442,10 +472,13 @@ enum FleetPlan {
             r.parts[i].since = nil
             return
         }
-        // The relay's own status says how it goes on.
-        if case .ask = a, case .done = o { return }
         var p = r.parts[i]
         defer { r.parts[i] = p }
+        if case .ask = a {
+            // The relay's own status says how it goes on, also when only the answer was lost.
+            if case .done = o { return }
+            if case .waiting(let why) = o { return say(&p, .updating, why) }
+        }
         if case .installPhone(let b) = a, case .done = o {
             // The profile of the new app counts from now on.
             (p.renewTried, p.installed) = (now, now)
@@ -456,6 +489,7 @@ enum FleetPlan {
             }
             p.build = nil
             p.version = "\(t.release)+\(t.commit)"
+            p.installedCommit = t.commit
             finish(&p)
             return
         }
@@ -471,16 +505,21 @@ enum FleetPlan {
             say(&p, .updating, "The app is built")
         case .waiting(let why):
             p.since = nil
+            p.held = p.held ?? now
             p.nextTry = now.addingTimeInterval(lookAgain)
             say(&p, .waiting, why)
         case .needsYou(let why, let next):
-            p.since = nil
+            (p.since, p.held) = (nil, nil)
             p.nextTry = now.addingTimeInterval(lookAgain)
             say(&p, .needsYou, why, next: next)
         case .failed(let why, let next):
             fail(&p, clean(why), next: next, now: now)
             // The kept app can be the cause.
             if case .installPhone = a, p.failures > 1 { p.build = nil }
+        case .stopped(let state, let why, let next):
+            p.stopped = true
+            fail(&p, clean(why), next: next, now: now)
+            p.state = state
         }
     }
 
@@ -496,7 +535,7 @@ enum FleetPlan {
     static func updateAll(_ r: inout Rollout) {
         r.owner = true
         for i in r.parts.indices where r.parts[i].since == nil {
-            if r.parts[i].state == .failed { retry(&r.parts[i]) }
+            if r.parts[i].state == .failed || r.parts[i].stopped { retry(&r.parts[i]) }
             r.parts[i].nextTry = nil
         }
     }
@@ -518,6 +557,7 @@ enum FleetPlan {
         for i in r.parts.indices {
             r.parts[i].since? += time
             r.parts[i].asked? += time
+            r.parts[i].held? += time
             r.parts[i].good = nil
         }
     }
@@ -538,13 +578,13 @@ enum FleetPlan {
 
     private static func fail(_ p: inout Part, _ why: String, next: String?, now: Date) {
         p.failures += 1
-        (p.since, p.asked, p.good, p.forced) = (nil, nil, nil, false)
+        (p.since, p.asked, p.held, p.good, p.forced) = (nil, nil, nil, nil, false)
         p.nextTry = p.stopped ? nil : now.addingTimeInterval(UpdateLogic.retryDelay(failures: p.failures))
         say(&p, .failed, why, next: next)
     }
 
     private static func finish(_ p: inout Part) {
-        (p.since, p.asked, p.before, p.good, p.nextTry) = (nil, nil, nil, nil, nil)
+        (p.since, p.asked, p.held, p.before, p.good, p.nextTry) = (nil, nil, nil, nil, nil, nil)
         (p.failures, p.stopped, p.forced) = (0, false, false)
         say(&p, .current, "")
     }
@@ -728,18 +768,38 @@ enum FleetPlan {
         return (made, ends)
     }
 
-    /// The iPhone among the devices of every relay: the report that is the newest. iOS gives each
-    /// app the plain name "iPhone" or "iPad" for its device.
-    static func phone(in devices: [RelayStatus.Device]) -> RelayStatus.Device? {
-        func rank(_ d: RelayStatus.Device) -> (Int, Int) { ((d.version ?? "").isEmpty ? 0 : 1, d.seen ?? 0) }
-        return devices.filter { d in ["iphone", "ipad"].contains { d.device.lowercased().contains($0) } }.max { rank($0) < rank($1) }
+    /// The iPhone among the devices of every relay. The newest report of each name counts. The one
+    /// that runs what the desk installed is the iPhone of build.env, and the row then stays with its
+    /// name. iOS gives each app the plain name "iPhone" or "iPad" for its device.
+    static func phone(in devices: [RelayStatus.Device], _ p: Part?) -> RelayStatus.Device? {
+        func commit(_ d: RelayStatus.Device) -> String? { ReleaseVersion(d.version ?? "")?.commit }
+        func rank(_ d: RelayStatus.Device) -> [Int] {
+            [p?.installedCommit != nil && commit(d) == p?.installedCommit ? 1 : 0, d.device == p?.device ? 1 : 0, (d.version ?? "").isEmpty ? 0 : 1,
+             d.device.lowercased().contains("iphone") ? 1 : 0, d.seen ?? 0]
+        }
+        func newer(_ a: RelayStatus.Device, _ b: RelayStatus.Device) -> RelayStatus.Device {
+            let e = (a.version ?? "").isEmpty
+            return e == (b.version ?? "").isEmpty ? ((a.seen ?? 0) < (b.seen ?? 0) ? b : a) : e ? b : a
+        }
+        let known = devices.filter { d in ["iphone", "ipad"].contains { d.device.lowercased().contains($0) } }
+        return Dictionary(known.map { ($0.device, $0) }, uniquingKeysWith: newer).values
+            .max { (rank($0) + [0]).lexicographicallyPrecedes(rank($1) + [$0.device > $1.device ? 1 : 0]) }
     }
 
-    /// The version that counts for the iPhone. A report from before the desk installed the app is
-    /// old news, and the clocks can differ by some minutes.
-    static func phoneVersion(_ d: RelayStatus.Device, _ p: Part?) -> String {
-        if let p, let at = p.installed, TimeInterval(d.seen ?? 0) < at.timeIntervalSince1970 + 600 { return p.version }
+    /// The version that counts for the iPhone. The desk installs a release only once, so a report
+    /// cannot start it again. After an install, a report from before it is old news, and the clocks
+    /// can differ by some minutes.
+    static func phoneVersion(_ d: RelayStatus.Device, _ p: Part?, _ t: Target?) -> String {
+        if let p, let at = p.installed, p.installedCommit == t?.commit || TimeInterval(d.seen ?? 0) < at.timeIntervalSince1970 + 600 { return p.version }
         return d.version ?? ""
+    }
+
+    /// Why the iPhone app cannot be replaced now. `relays`: the name of each relay that answers, and
+    /// how many requests wait there. nil: the relay does not say.
+    static func phoneHold(_ relays: [(name: String, pending: Int?)]) -> String? {
+        if relays.isEmpty { return "No relay answers, so a request can be open on the iPhone" }
+        if let r = relays.first(where: { ($0.pending ?? 0) > 0 }) { return "Waits for an open request on \(r.name)" }
+        return relays.first { $0.pending == nil }.map { "\($0.name) does not say if a request is open. Update \($0.name) first" }
     }
 
     // MARK: The command line

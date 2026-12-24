@@ -12,6 +12,8 @@ private let releases = [c0: "1.4.0", c1: "1.5.0", c2: "1.6.0"]
 private final class World {
     final class Relay {
         var commit = c0, mode = "on", state = "idle", target = "", error = "", checked = 1
+        /// proxy: `tailscale serve` answers for a relay that does not run.
+        var proxy = false, pending = 0
         var up = true, linux = true, asks = 0
         /// The updater ends at this time, and `result` says how.
         var ends: Date?
@@ -23,6 +25,14 @@ private final class World {
     var relays: [String: Relay] = ["vm": Relay(), "vm2": Relay()]
     var desk = c0, phone = c0, phoneSeen = 1
     var phoneThere = true
+    /// Another device with the app: its commit, and when it called.
+    var pad: (commit: String, seen: Int)?
+    /// An approval card is open on the desk.
+    var card = false
+    /// The install script of the relay on this Mac. It goes on when the desk stops.
+    var script: (relay: Relay, commit: String, ends: Date)?
+    /// Actions that take time.
+    var asleep: [(ends: Date, by: Worker, wake: CheckedContinuation<Void, Never>)] = []
     var disk: Data?
     var log: [String] = []
 
@@ -30,6 +40,13 @@ private final class World {
     func pass(_ s: TimeInterval) {
         now += s
         for r in relays.values { finish(r) }
+        if let s = script, now >= s.ends { (s.relay.commit, script) = (s.commit, nil) }
+        let due = asleep.filter { now >= $0.ends }
+        asleep.removeAll { now >= $0.ends }
+        for a in due {
+            a.by.asleep -= 1
+            a.wake.resume()
+        }
     }
 
     private func finish(_ r: Relay) {
@@ -55,6 +72,9 @@ private final class Worker: FleetWorker {
     var result: ((FleetPlan.Action) -> FleetPlan.Outcome?) = { _ in nil }
     /// The process is dead: nothing it does counts.
     var dead = false
+    /// The number of actions that wait for the clock.
+    var asleep = 0
+    var checked = true
 
     init(_ w: World) {
         self.w = w
@@ -70,14 +90,21 @@ private final class Worker: FleetWorker {
     func status(_ id: String) async throws -> RelayStatus {
         statusCalls[id, default: 0] += 1
         let r = relay(id)
+        if r.proxy {
+            var e = RelayError("the server answered without a valid relay signature (HTTP 502)")
+            e.unsigned = true
+            throw e
+        }
         guard r.up else {
             var e = RelayError("no answer")
             e.unreachable = true
             throw e
         }
+        var devices: [[String: Any]] = [["device": "iPhone", "version": "\(releases[w.phone]!)+\(w.phone)", "seen": w.phoneSeen], ["device": "mac-desk", "version": "", "seen": 0]]
+        if let p = w.pad { devices.append(["device": "iPad", "version": "\(releases[p.commit]!)+\(p.commit)", "seen": p.seen]) }
         let d: [String: Any] = ["version": releases[r.commit]!, "commit": r.commit, "os": r.linux ? "linux" : "darwin", "started": 1, "protocol": 1, "extra": true,
                                 "update": ["mode": r.linux ? r.mode : "local", "state": r.state, "target": r.target, "error": r.error, "checked": r.checked],
-                                "devices": [["device": "iPhone", "version": "\(releases[w.phone]!)+\(w.phone)", "seen": w.phoneSeen], ["device": "mac-desk", "version": "", "seen": 0]]]
+                                "devices": devices, "pending": r.pending]
         return try JSONDecoder().decode(RelayStatus.self, from: JSONSerialization.data(withJSONObject: d))
     }
 
@@ -107,21 +134,36 @@ private final class Worker: FleetWorker {
             r.asks += 1
             if r.ends == nil { (r.state, r.ends) = ("building", w.now + 120) }
         case .installMacRelay(let id):
+            if w.script != nil { return .waiting("earlier script") }
             began()
-            relay(id).commit = t.commit
+            await sleep(60)
+            if w.card { return .waiting("card") }
+            w.script = (relay(id), t.commit, w.now + 60)
+            await sleep(60)
         case .installDesk:
             began()
-            w.desk = t.commit
+            await sleep(90)
+            if w.card { return .waiting("card") }
+            if !dead { w.desk = t.commit }
         case .buildPhone:
             began()
+            await sleep(120)
             return .built(.init(commit: t.commit, path: "/kept.app", profileMade: w.now, profileEnds: w.now + 365 * 86400))
         case .installPhone:
             guard w.phoneThere else { return .waiting(FleetPlan.phoneAway) }
             began()
+            await sleep(20)
+            if w.card { return .waiting("card") }
+            if let why = FleetPlan.phoneHold(w.relays.filter { $0.value.up }.map { ($0.key, $0.value.pending) }) { return .waiting(why) }
             // The relays hear of it only when the app calls them.
-            w.phone = t.commit
+            if !dead { w.phone = t.commit }
         }
         return .done
+    }
+
+    private func sleep(_ s: TimeInterval) async {
+        asleep += 1
+        await withCheckedContinuation { w.asleep.append((w.now + s, self, $0)) }
     }
 }
 
@@ -150,7 +192,8 @@ final class FleetStateTests: XCTestCase {
         while w.now < end, !done() {
             w.pass(5)
             await f.tick()
-            await f.settle()
+            let d = self.d!
+            await f.settle { d.asleep }
             if d.running != w.desk { boot(automatic: d.automatic) }
         }
     }
@@ -291,11 +334,137 @@ final class FleetStateTests: XCTestCase {
         w.phoneThere = true
         await run(600) { allDone }
         XCTAssertTrue(allDone)
-        // An old app that calls a relay later is a real old app.
+        // A report of an old app does not start the same release again. Retry does.
         w.phone = c0
         w.phoneSeen = Int(w.now.timeIntervalSince1970) + 3600
-        await run(600) { d.actions.filter { $0 == .buildPhone }.count == 2 }
+        await run(6 * 3600)
+        XCTAssertEqual(d.actions.filter { $0 == .buildPhone }.count, 1)
+        XCTAssertTrue(f.retry("iphone"))
+        await run(600) { w.phone == c1 }
+        XCTAssertEqual(w.phone, c1)
         XCTAssertEqual(d.actions.filter { $0 == .buildPhone }.count, 2)
+    }
+
+    /// An iPad with an old app calls after the iPhone, all day.
+    func testAnotherDeviceStartsNothing() async {
+        begin()
+        for _ in 0..<(86400 / 60) {
+            w.phoneSeen = Int(w.now.timeIntervalSince1970)
+            w.pad = (c0, w.phoneSeen + 1)
+            await run(60)
+        }
+        XCTAssertEqual(d.actions.filter { $0 == .buildPhone }.count, 1)
+        XCTAssertTrue(allDone, f.overall)
+        XCTAssertEqual(part("iphone").device, "iPhone")
+        // One more for the next release.
+        w.newest = c2
+        await d.check()
+        await run(3600) { allDone }
+        XCTAssertTrue(allDone, f.overall)
+        await run(3600)
+        XCTAssertEqual(d.actions.filter { $0 == .buildPhone }.count, 1, "this desk started with the new release")
+    }
+
+    /// The release stops every relay, and only the proxy in front of them answers.
+    func testAllRelaysDeadBehindTheirProxy() async {
+        begin()
+        await run(30)
+        for r in w.relays.values { r.proxy = true }
+        await run(3 * 3600)
+        XCTAssertEqual(deskAndPhone, [c0, c0])
+        XCTAssertEqual(state("rk-vm"), .failed)
+        XCTAssertTrue(part("desk").detail.contains("No relay answers"))
+        XCTAssertFalse(part("rk-vm").next!.contains("pair"))
+        for r in w.relays.values { r.proxy = false }
+        await run(3600) { allDone }
+        XCTAssertTrue(allDone, f.overall)
+    }
+
+    func testRelayThatBuildsForEver() async {
+        begin()
+        w.relays["vm"]!.state = "building"
+        w.relays["vm"]!.ends = .distantFuture
+        await run(3000)
+        XCTAssertEqual(state("rk-vm"), .failed)
+        let lines = w.log.filter { $0.hasPrefix("vm ") }.count
+        await run(6 * 3600)
+        XCTAssertEqual(state("rk-vm"), .failed)
+        XCTAssertEqual(w.log.filter { $0.hasPrefix("vm ") }.count, lines, "the row does not change")
+        XCTAssertEqual(deskAndPhone, [c1, c1])
+    }
+
+    /// The desk stops while the script installs the relay on this Mac. The script goes on.
+    func testRestartWhileTheRelayScriptRuns() async {
+        for wait in [65, 80, 100, 120] {
+            begin()
+            w.relays = ["mac": World.Relay()]
+            w.relays["mac"]!.linux = false
+            await run(3600) { !d.actions.isEmpty }
+            await run(TimeInterval(wait))
+            let ran = w.script != nil
+            boot()
+            await run(30)
+            XCTAssertEqual(d.actions.filter { $0 == .installMacRelay("rk-mac") }.count, ran ? 1 : 0, "at \(wait) s")
+            await run(3600) { allDone }
+            XCTAssertTrue(allDone, "at \(wait) s: \(f.overall)")
+        }
+    }
+
+    func testACardThatOpensDuringAStep() async {
+        for step in ["mac", "desk", "iphone"] {
+            begin()
+            w.relays["vm2"]!.linux = false
+            func now() -> Bool {
+                switch d.actions.last {
+                case .installMacRelay: return step == "mac"
+                case .installDesk: return step == "desk"
+                case .installPhone: return step == "iphone"
+                default: return false
+                }
+            }
+            await run(3600, until: now)
+            XCTAssertTrue(now(), step)
+            w.card = true
+            await run(1800)
+            XCTAssertEqual(w.phone, c0, step)
+            XCTAssertEqual(w.desk, step == "iphone" ? c1 : c0, step)
+            XCTAssertEqual(w.relays["vm2"]!.commit, step == "mac" ? c0 : c1, step)
+            w.card = false
+            await run(3600) { allDone }
+            XCTAssertTrue(allDone, f.overall)
+        }
+        // A request that only the iPhone can answer.
+        begin()
+        w.relays["vm"]!.pending = 1
+        await run(3600)
+        XCTAssertEqual(deskAndPhone, [c1, c0])
+        XCTAssertEqual(part("iphone").detail, "Waits for an open request on vm")
+        w.relays["vm"]!.pending = 0
+        await run(3600) { allDone }
+        XCTAssertTrue(allDone, f.overall)
+    }
+
+    func testNothingStartsHereBeforeAGoodCheck() async {
+        begin()
+        d.checked = false
+        await run(3600)
+        XCTAssertEqual(w.relays["vm"]!.commit, c1)
+        XCTAssertEqual(deskAndPhone, [c0, c0])
+        d.checked = true
+        await run(3600) { allDone }
+        XCTAssertTrue(allDone, f.overall)
+    }
+
+    /// The next release comes while Xcode runs.
+    func testNewerReleaseDuringTheIPhoneBuild() async {
+        begin()
+        await run(3600) { d.actions.last == .buildPhone }
+        await run(30)
+        w.newest = c2
+        await d.check()
+        await run(7200) { allDone }
+        XCTAssertEqual(f.overall, "Everything is up to date (1.6.0)")
+        XCTAssertEqual(deskAndPhone, [c2, c2])
     }
 
     func testBuildFailure() async {
@@ -310,7 +479,7 @@ final class FleetStateTests: XCTestCase {
         XCTAssertEqual(f.overall, "Update 1.5.0: 3 of 4 done, 1 failed")
         d.result = { _ in nil }
         f.retry("iphone")
-        await run(60)
+        await run(600) { allDone }
         XCTAssertTrue(allDone)
     }
 
@@ -376,11 +545,12 @@ final class FleetStateTests: XCTestCase {
         for _ in 0..<400 {
             w.pass(5)
             other.now = w.now
+            other.pass(0)
             (other.phone, other.phoneSeen) = (w.phone, w.phoneSeen)
             await f.tick()
             await f2.tick()
-            await f.settle()
-            await f2.settle()
+            await f.settle { self.d.asleep }
+            await f2.settle { d2.asleep }
             w.phone = max(w.phone, other.phone)
             if w.desk != d.running { boot() }
             d2.running = other.desk

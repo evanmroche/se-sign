@@ -568,6 +568,8 @@ final class UpdateWorkerTests: XCTestCase {
                        "/usr/bin/pmset": "Now drawing from 'AC Power'", "/usr/bin/codesign": ""]
         var failing: Set<String> = []
         var phone = "disconnected", locked = false, installed = "1.5.0", pending = "pending 0"
+        /// The answers of `phoneHold`, one for each question. Empty: nothing is open.
+        var holds: [String?] = []
         var idle = true, began = 0, has: Set<String> = ["go", "xcodegen"]
 
         func spawn(_ path: String, _ args: [String], _ env: [String: String], _ cwd: String?, _ timeout: TimeInterval, _ echo: Bool) -> (status: Int32, output: String) {
@@ -588,15 +590,16 @@ final class UpdateWorkerTests: XCTestCase {
 
     private func steps(_ t: Tools, _ s: UpdateLogic.Source, _ commit: String) -> FleetSteps {
         FleetSteps(source: s, stamped: nil, target: .init(commit: commit, release: "1.5.0"), began: { t.began += 1 }, idle: { t.idle },
-                   spawn: t.spawn, has: { t.has.contains($0) })
+                   phoneHold: { t.holds.isEmpty ? nil : t.holds.removeFirst() }, spawn: t.spawn, has: { t.has.contains($0) })
     }
 
-    /// The repo with scripts that write what they got to `calls`. A file `fail-<name>` makes one fail.
+    /// The repo with scripts that write what they got to `calls`. A file `fail-<name>`
+    /// holds an exit code, and makes one fail.
     private func fleetRepo() throws -> [String] {
         let info = #"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>b</string><key>CFBundleShortVersionString</key><string>1.5.0</string><key>CFBundleVersion</key><string>7</string></dict></plist>"#
         return try sh(repoScript + """
         w=$(cd .. && pwd); mkdir -p app relay/deploy/macos
-        s1() { printf '#!/bin/sh\\necho "%s $GOOS $* $AGENT_SIGN_COMMIT $AGENT_SIGN_BUILD_ENV" >> %s/calls\\n[ ! -e %s/fail-%s ] || { echo raw; echo "%s: the reason"; exit 7; }\\n%s\\n' "$2" "$w" "$w" "$2" "$2" "$3" > "$1"; chmod +x "$1"; }
+        s1() { printf '#!/bin/sh\\necho "%s $GOOS $* $AGENT_SIGN_COMMIT $AGENT_SIGN_BUILD_ENV" >> %s/calls\\nf=%s/fail-%s; [ ! -e $f ] || { echo raw; echo "%s: the reason"; exit $(cat $f); }\\n%s\\n' "$2" "$w" "$w" "$2" "$2" "$3" > "$1"; chmod +x "$1"; }
         s1 relay/deploy/build.sh build 'mkdir -p "$1"'
         s1 relay/deploy/macos/install.sh install ''
         s1 app/build.sh app '[ "$1" = deploy ] || { mkdir -p "$2/AgentSign.app"; cp '"$w"'/info "$2/AgentSign.app/Info.plist"; }'
@@ -639,10 +642,43 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertTrue(calls()[0].hasPrefix("build darwin "), calls()[0])
         XCTAssertTrue(calls()[0].contains(ids[1]))
         XCTAssertTrue(calls()[1].hasPrefix("install  --update --from "), calls()[1])
-        try sh("touch fail-install")
+        try sh("echo 1 > fail-install")
         XCTAssertEqual(install(s), .failed("The relay on this Mac did not take the update: install: the reason", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
-        try sh("touch fail-build")
+        try sh("echo 1 > fail-build")
         XCTAssertTrue("\(install(s))".contains("The build of the relay failed"))
+        try sh("rm fail-build")
+        func code(_ n: Int) throws -> FleetPlan.Outcome {
+            try sh("echo \(n) > fail-install")
+            return install(s)
+        }
+        XCTAssertEqual(try code(6), .waiting("Waits for an open request or a key change"))
+        for (n, want) in [(3, FleetPlan.State.needsYou), (4, .needsYou), (7, .failed), (8, .needsYou)] {
+            guard case .stopped(let state, let why, _) = try code(n) else { return XCTFail("\(n)") }
+            XCTAssertEqual(state, want, "\(n)")
+            XCTAssertTrue(why.hasSuffix("install: the reason"), why)
+        }
+        for n in [1, 2, 5, 99] {
+            guard case .failed = try code(n) else { return XCTFail("\(n)") }
+        }
+
+        // A script of an earlier desk still runs.
+        try sh("rm calls")
+        let mark = FleetSteps.scriptURL
+        XCTAssertFalse(fm.fileExists(atPath: mark.path), "it goes with the script")
+        let ended = expectation(description: "the earlier script ended")
+        Thread.detachNewThread {
+            _ = UpdateWorker.spawn("/bin/sh", ["-c", "echo $$ > \"$0\"; while [ -e \"$0\" ]; do sleep 0.1; done", mark.path], env: ["PATH": "/usr/bin:/bin"], timeout: 60)
+            ended.fulfill()
+        }
+        while ((try? Data(contentsOf: mark)) ?? Data()).isEmpty { usleep(10_000) }
+        let group = try Data(contentsOf: mark)
+        XCTAssertEqual(install(s), .waiting("Waits for a step that ran when the desk stopped"))
+        XCTAssertEqual(calls(), [])
+        try fm.setAttributes([.modificationDate: Date() - 2 * 3600], ofItemAtPath: mark.path)
+        guard case .failed = install(s) else { return XCTFail("an old mark counts") }
+        wait(for: [ended], timeout: 30)
+        try group.write(to: mark)
+        guard case .failed = install(s) else { return XCTFail("the script ended") }
 
         // Never a commit that is no trusted release, whatever the plan says.
         try sh("rm fail-*; rm calls")
@@ -662,7 +698,7 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertTrue("\(s.buildPhone())".contains("needs Xcode"))
         t.answers["/usr/bin/xcode-select"] = "/Applications/Xcode.app"
         XCTAssertEqual(t.began, 0)
-        try sh("touch fail-app")
+        try sh("echo 1 > fail-app")
         XCTAssertEqual(s.buildPhone(), .failed("The build of the iPhone app failed: app: the reason", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
         try sh("rm fail-app calls")
 
@@ -681,11 +717,20 @@ final class UpdateWorkerTests: XCTestCase {
         (t.locked, t.idle) = (false, false)
         XCTAssertEqual(s.installPhone(b), .waiting("Waits for an open request or a key change"))
         t.idle = true
+        t.holds = ["Waits for an open request on vm"]
+        XCTAssertEqual(s.installPhone(b), .waiting("Waits for an open request on vm"))
+        XCTAssertEqual(t.began, 0)
+        // A request that comes just before the install.
+        let before = calls().count
+        t.holds = [nil, "Waits for an open request on vm"]
+        XCTAssertEqual(s.installPhone(b), .waiting("Waits for an open request on vm"))
+        XCTAssertEqual(calls().count, before)
+        t.began = 0
         t.failing = ["/usr/bin/codesign"]
         XCTAssertEqual(s.installPhone(b), .failed("The built iPhone app is damaged", next: nil))
         t.failing = []
         XCTAssertEqual(t.began, 0)
-        try sh("touch fail-app")
+        try sh("echo 1 > fail-app")
         XCTAssertTrue("\(s.installPhone(b))".contains("did not take the app: app: the reason"))
         try sh("rm fail-app")
         t.installed = "1.4.0"
@@ -804,6 +849,9 @@ final class UpdateWorkerTests: XCTestCase {
         let standing = await d.standing(.relay, commit: ids[0], t)
         XCTAssertEqual(standing, .behind)
         XCTAssertFalse(d.crashed(t))
+        XCTAssertTrue(d.checked)
+        let hold = await d.phoneHold()
+        XCTAssertEqual(hold, FleetPlan.phoneHold([]))
         try Data(ids[1].utf8).write(to: UpdateWorker.failedCommitURL)
         XCTAssertTrue(d.crashed(t))
 
