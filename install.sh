@@ -303,7 +303,10 @@ if [ "$relay" = 1 ]; then
   echo "== The relay"
   echo "+ $root/relay/deploy/macos/install.sh $dryflag $url"
   # shellcheck disable=SC2086
-  "$root/relay/deploy/macos/install.sh" $dryflag "$url"
+  "$root/relay/deploy/macos/install.sh" $dryflag "$url" || {
+    echo "The relay is not installed.${done_parts:+ These parts are:$done_parts}" >&2
+    exit 1
+  }
   done_parts="$done_parts
 - The relay: ~/.local/bin/se-sign, the LaunchAgent se-sign.relay, and its config in $cfg"
   next="$next
