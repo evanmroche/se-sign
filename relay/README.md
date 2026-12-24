@@ -182,6 +182,12 @@ need Go in `/usr/local/go`, or in another folder of the default `PATH`, that all
 | `agent-sign-update status` | Shows the source, the installed commit, the last check, skipped commits, and warnings |
 | `agent-sign-update rollback` | Goes back to the relay before the last good update, and skips that update |
 
+The first `enable` uses `main` of the public repo. After that, `enable` keeps the present source, unless
+you give `--repo` or `--branch`. It prints the source that it uses.
+
+All users of the server can read the source, and that includes the agents. So `enable` refuses a URL
+with a password or a token. Use a repo that needs no secret.
+
 The timer checks 15 minutes after boot, and then every 6 hours.
 
 ### What is installed

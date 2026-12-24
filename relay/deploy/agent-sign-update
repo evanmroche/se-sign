@@ -3,6 +3,8 @@
 #   agent-sign-update enable <commit> [--repo <url>] [--branch <name>]
 #       Turn on automatic updates. <commit> is a full commit ID that you trust, for example
 #       `git rev-parse origin/main` on your Mac. Its allowed_signers file becomes the pinned file.
+#       With no --repo or --branch, it keeps the present source. The first time, that is main of
+#       the public repo.
 #   agent-sign-update disable     Turn off automatic updates. The relay stays as it is.
 #   agent-sign-update now         Check and update now, then show the log of the run.
 #   agent-sign-update status      Show the source, the installed commit, the last check, and the timer.
@@ -70,6 +72,20 @@ is_commit() {
 # A plain branch name that cannot pass for an option.
 is_branch() {
   case $1 in '' | -* | *..* | *[!A-Za-z0-9._/-]*) return 1 ;; esac
+}
+
+# has_secret <repo>: true for a URL with a password or a token. All users can read $etc/source and the
+# status. Over SSH, a user name alone is not a secret.
+has_secret() {
+  case $1 in *://*) ;; *) return 1 ;; esac
+  authority=${1#*://}
+  authority=${authority%%[/?#]*}
+  case ${1%%://*},$authority in
+    *ssh*,*:*@*) return 0 ;;
+    *ssh*,*) return 1 ;;
+    *@*) return 0 ;;
+  esac
+  return 1
 }
 
 # git with no global or system config and no replace objects.
@@ -744,7 +760,10 @@ not_now() { ! update_runs || die "an update runs now. Try again when it is done.
 
 cmd_enable() {
   need_root
-  commit="" repo=$default_repo branch=main
+  commit=""
+  # The desk shows this command with the commit only. So the present source stays.
+  repo=$(conf repo) branch=$(conf branch)
+  : "${repo:=$default_repo}" "${branch:=main}"
   while [ $# -gt 0 ]; do
     case $1 in
       --repo) [ $# -ge 2 ] || die "--repo needs a URL"; repo=$2; shift ;;
@@ -755,6 +774,8 @@ cmd_enable() {
     shift
   done
   is_commit "$commit" || die "usage: agent-sign-update enable <full commit ID> [--repo <url>] [--branch <name>]"
+  ! has_secret "$repo" ||
+    die "the repo URL holds a password or a token, and all users of this server can read it. Give --repo a URL that needs no secret."
   case $repo in -* | *[[:space:]]*) die "bad repo: $repo" ;; esac
   is_branch "$branch" || die "bad branch: $branch"
   for t in git tar systemctl systemd-run; do
@@ -896,7 +917,7 @@ cmd_status() {
   echo "Relay binary: $(installed_version || true)"
 }
 
-[ $# -ge 1 ] || { sed -n 2,10p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n 2,12p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 cmd=$1
 shift
 case $cmd in
@@ -914,5 +935,5 @@ case $cmd in
   status) cmd_status ;;
   rollback) cmd_rollback ;;
   request) cmd_request ;;
-  *) sed -n 2,10p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n 2,12p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
