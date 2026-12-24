@@ -137,6 +137,7 @@ final class DeskKeyTests: XCTestCase {
     func manager(_ store: DeskStore, session: URLSession? = nil, transport: TransportSigner? = nil) -> DeskKeyManager {
         let t = transport ?? SoftwareTransport(key: P256.Signing.PrivateKey())
         let m = DeskKeyManager(store: store, agentSocket: sock, transport: { t }, session: session)
+        m.pinTries = YubiKeyPINTries()
         m.makeEnclaveKey = { name in
             let k = P256.Signing.PrivateKey()
             try k.rawRepresentation.write(to: store.enclaveURL(name))

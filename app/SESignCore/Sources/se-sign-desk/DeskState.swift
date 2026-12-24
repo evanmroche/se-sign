@@ -36,10 +36,12 @@ final class DeskState: ObservableObject {
         let name: String
         let fingerprint: String
         let isEnclave: Bool
-        var source: String { isEnclave ? "Touch ID" : "YubiKey" }
+        /// What guards a Mac key: "Touch ID" or "login password".
+        var protection = "Touch ID"
+        var source: String { isEnclave ? protection : "YubiKey" }
         /// The PIV slot of a YubiKey key, nil for a Mac key.
         var slot: String? { isEnclave ? nil : KeyNames.yubiKeySlot(named: name)?.slot }
-        var sourceLong: String { isEnclave ? "Mac Secure Enclave, Touch ID" : "YubiKey, through the ssh-agent" }
+        var sourceLong: String { isEnclave ? "Mac Secure Enclave, \(protection)" : "YubiKey, through the ssh-agent" }
     }
 
     struct Recent: Identifiable, Equatable {
@@ -47,6 +49,7 @@ final class DeskState: ObservableObject {
         let time: Date
         /// The full log line, for example: build-vm git signature "Fix it": approved
         let line: String
+        let outcome: DeskEvent.Outcome
 
         /// The title and the result, without the relay and the kind: "Fix it": approved
         var summary: String {
@@ -55,10 +58,13 @@ final class DeskState: ObservableObject {
         }
 
         var color: Color {
-            if line.hasSuffix(": approved") || line.contains(": approved ") { return Theme.online }
-            if line.contains(": refused") || line.contains(": failed") { return Theme.danger }
-            if line.contains("YubiKey missing") || line.contains("not loaded") { return Theme.warning }
-            return Theme.idle
+            // Never from the text: it holds a title that the relay's machine chose.
+            switch outcome {
+            case .approved, .approvedElsewhere: return Theme.online
+            case .refused, .failed: return Theme.danger
+            case .keyMissing: return Theme.warning
+            case .denied, .ended: return Theme.idle
+            }
         }
 
         var timeText: String { Recent.timeFormat.string(from: time) }
@@ -275,31 +281,26 @@ final class DeskState: ObservableObject {
 
     /// Reads the paired relays, the keys, and the YubiKey again.
     func refresh() {
-        let name = (try? String(contentsOf: store.dir.appendingPathComponent("device"), encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        set(\.device, name.isEmpty ? "mac-desk" : name)
+        set(\.device, store.device)
         set(\.relays, store.relays.map {
             RelayInfo(name: $0.name, url: $0.url.absoluteString, rk: $0.rk, reachable: reachable[$0.rk],
                       viaLocal: $0.localURL != nil && RelayClient.lastRoute($0.rk) == .local)
         })
         set(\.keys, store.keys.map {
-            KeyInfo(name: $0.name, fingerprint: (try? SSHPublicKey(line: $0.line))?.fingerprint ?? "?", isEnclave: $0.isEnclave)
+            KeyInfo(name: $0.name, fingerprint: (try? SSHPublicKey(line: $0.line))?.fingerprint ?? "?", isEnclave: $0.isEnclave,
+                    protection: $0.protectionText)
         })
         set(\.yubiKeyPlugged, YubiKeyLoader.isPluggedIn())
         refreshAgent()
     }
 
-    /// Takes the result of one poll: the log lines and which relays answered.
-    func record(_ lines: [String], reachable: [String: Bool]) {
+    /// Takes what the desk did since the last call, and which relays answered.
+    func record(_ events: [DeskEvent], reachable: [String: Bool]) {
         self.reachable = reachable
         if !polled { polled = true }
-        let names = store.relays.map(\.name)
-        // A request line starts with "<relay> " ("<relay>: " is a relay error or presence).
-        let requests = lines.filter { l in names.contains { l.hasPrefix($0 + " ") } }
-        if !requests.isEmpty {
-            let now = Date()
-            recent = Array((recent + requests.map { Recent(time: now, line: $0) }).suffix(Self.maxRecent))
-        }
+        let now = Date()
+        let requests = events.compactMap { e in e.outcome.map { Recent(time: now, line: e.line, outcome: $0) } }
+        if !requests.isEmpty { recent = Array((recent + requests).suffix(Self.maxRecent)) }
         refresh()
     }
 

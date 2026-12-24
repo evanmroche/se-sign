@@ -59,18 +59,42 @@ public enum YubiKeyManager {
     }
 
     /// A child that exits before it reads stdin must not kill the desk with SIGPIPE. Set once.
+    /// se-sign-desk also sets it at its start.
     private static let ignoreSIGPIPE: Void = { _ = signal(SIGPIPE, SIG_IGN) }()
 
-    /// posix_spawn with POSIX_SPAWN_SETSID: the child has no controlling terminal, so a prompt
-    /// for a hidden value reads stdin instead of /dev/tty. Only fds 0-2 reach the child.
     static func spawn(_ path: String, _ args: [String], stdin input: Data, timeout: TimeInterval) -> (code: Int32, output: String) {
+        let r = execute(path, args, env: ProcessInfo.processInfo.environment, stdin: input, timeout: timeout)
+        return (r.code, r.output)
+    }
+
+    struct Execution {
+        var code: Int32
+        /// stdout and stderr together.
+        var output: String
+        var timedOut = false
+        /// False when the child did not start, or died before it could read all of `stdin`.
+        var inputTaken = true
+    }
+
+    /// posix_spawn with POSIX_SPAWN_SETSID: the child has no controlling terminal, so a prompt
+    /// for a hidden value reads stdin instead of /dev/tty. Only fds 0-2 reach the child. After
+    /// `timeout`, the child and its own children die: one of them can hold the output pipe open.
+    static func execute(_ path: String, _ args: [String], env: [String: String], stdin input: Data, timeout: TimeInterval) -> Execution {
         _ = ignoreSIGPIPE
+        let end = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
+        /// Milliseconds up to the timeout, 0 when it is over.
+        func left() -> Int32 {
+            let now = DispatchTime.now().uptimeNanoseconds
+            return now >= end ? 0 : Int32(clamping: (end - now) / 1_000_000 + 1)
+        }
         var inFDs: [Int32] = [-1, -1], outFDs: [Int32] = [-1, -1]
-        guard pipe(&inFDs) == 0 else { return (-1, "pipe failed") }
+        guard pipe(&inFDs) == 0 else { return Execution(code: -1, output: "pipe failed", inputTaken: false) }
         guard pipe(&outFDs) == 0 else {
             close(inFDs[0]); close(inFDs[1])
-            return (-1, "pipe failed")
+            return Execution(code: -1, output: "pipe failed", inputTaken: false)
         }
+        // Another child of this process must not hold these pipes open.
+        for fd in inFDs + outFDs { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
         var fa: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fa)
         defer { posix_spawn_file_actions_destroy(&fa) }
@@ -80,9 +104,12 @@ public enum YubiKeyManager {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        // Default signals: a child would inherit the ignored SIGPIPE.
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF))
+        var all = ~sigset_t(0)
+        posix_spawnattr_setsigdefault(&attr, &all)
         let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
-        let envp: [UnsafeMutablePointer<CChar>?] = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer {
             for p in argv { free(p) }
             for p in envp { free(p) }
@@ -93,7 +120,7 @@ public enum YubiKeyManager {
         close(outFDs[1])
         guard rc == 0 else {
             close(inFDs[1]); close(outFDs[0])
-            return (-1, "cannot run \(path): \(String(cString: strerror(rc)))")
+            return Execution(code: -1, output: "cannot run \(path): \(String(cString: strerror(rc)))", inputTaken: false)
         }
         let child = pid
         // The whole PIN, or none: on a failed write the child dies before stdin closes, so ykman
@@ -112,13 +139,25 @@ public enum YubiKeyManager {
                 off += n
             }
         }
-        if writeError != 0 { kill(child, SIGKILL) }
+        // The child leads its own process group (SETSID), and it is not waited for yet, so the
+        // group ID cannot belong to another process.
+        func killAll() {
+            kill(-child, SIGKILL)
+            kill(child, SIGKILL)
+        }
+        if writeError != 0 { killAll() }
         close(inFDs[1])
-        let killer = DispatchWorkItem { kill(child, SIGKILL) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        var timedOut = false
         var out = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
+            var p = pollfd(fd: outFDs[0], events: Int16(POLLIN), revents: 0)
+            let ready = poll(&p, 1, left())
+            if ready < 0 && errno == EINTR { continue }
+            if ready == 0 {
+                timedOut = true
+                break
+            }
             let n = read(outFDs[0], &chunk, chunk.count)
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
@@ -126,14 +165,25 @@ public enum YubiKeyManager {
         }
         close(outFDs[0])
         var status: Int32 = 0
-        while waitpid(child, &status, 0) == -1 && errno == EINTR {}
-        killer.cancel()
+        // The output ended, but the child may still run.
+        while !timedOut {
+            let w = waitpid(child, &status, WNOHANG)
+            if w == child || (w == -1 && errno != EINTR) { break }
+            if left() == 0 { timedOut = true } else { usleep(5000) }
+        }
+        if timedOut {
+            killAll()
+            while waitpid(child, &status, 0) == -1 && errno == EINTR {}
+        }
         // WIFEXITED / WEXITSTATUS: macros Swift does not import.
         let code: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+        let text = String(decoding: out, as: UTF8.self)
+        let name = URL(fileURLWithPath: path).lastPathComponent
         if writeError != 0 {
-            return (-1, String(decoding: out, as: UTF8.self) + "\ncould not write the PIN to ykman: \(String(cString: strerror(writeError)))")
+            return Execution(code: -1, output: text + "\ncould not write the PIN to \(name): \(String(cString: strerror(writeError)))", inputTaken: false)
         }
-        return (code, String(decoding: out, as: UTF8.self))
+        if timedOut { return Execution(code: -1, output: text + "\n\(name) timed out after \(Int(timeout)) s", timedOut: true) }
+        return Execution(code: code, output: text)
     }
 
     /// The serial of the one YubiKey plugged in. Refuses with two YubiKeys, or with none that

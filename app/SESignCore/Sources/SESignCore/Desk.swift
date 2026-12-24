@@ -9,21 +9,39 @@ import Security
 /// runs the same checks as the phone, asks the owner in a dialog, and signs with the YubiKey
 /// through the owner's ssh-agent.
 
-/// Asks the owner. Returns true only for an explicit Approve.
+/// What the owner did with a card.
+public enum DeskAnswer: Equatable {
+    /// An explicit Approve.
+    case approved
+    /// An explicit Deny: the button, Esc, or the close button. It ends the request everywhere.
+    case denied
+    /// No answer in time, or the card was dismissed. The desk then posts nothing.
+    case timedOut
+}
+
+/// What the owner did with a card that asks for the YubiKey PIN.
+public enum DeskPINAnswer: Equatable {
+    /// Approve, with the PIN.
+    case pin(String)
+    case denied
+    case timedOut
+}
+
+/// Asks the owner. DeskSigner shows one card at a time, and calls these on a background thread.
 public protocol DeskApprover {
-    func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool
-    /// Tells the owner about a refused request. No choice is offered.
+    func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer
+    /// Tells the owner about a refused request. No choice is offered. DeskSigner has denied the
+    /// request already, and calls dismiss() when a card waits.
     func tellRefused(_ review: Review, reason: String)
-    /// Closes the card that ask shows, as if it timed out: the request was answered on another
-    /// device. Called from any thread.
+    /// Closes the card or the notice on screen, as if it timed out. Called from any thread, and
+    /// possibly more than once.
     func dismiss()
     /// Sets what the next card's "Trust as" calls: pin the unknown host key under a name and
     /// return the review checked again. nil: no trust offered.
     func offerTrust(_ handler: ((String) -> Review?)?)
     /// Shows the request with a YubiKey PIN field: the YubiKey is plugged in but not loaded in
-    /// the ssh-agent, or it forgot its PIN. Returns the PIN on Approve, nil on Deny or timeout.
-    /// `note` says why, or what went wrong on the last try.
-    func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String?
+    /// the ssh-agent, or it forgot its PIN. `note` says why, or what went wrong on the last try.
+    func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> DeskPINAnswer
     /// The time picked on the last card that ask or askPIN showed, for methods that offer one.
     /// nil: the method's first time.
     func pickedDuration() -> Int?
@@ -32,7 +50,7 @@ public protocol DeskApprover {
 public extension DeskApprover {
     func dismiss() {}
     func offerTrust(_ handler: ((String) -> Review?)?) {}
-    func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? { nil }
+    func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> DeskPINAnswer { .timedOut }
     func pickedDuration() -> Int? { nil }
 }
 
@@ -50,8 +68,12 @@ public enum YubiKeyLoader {
     public static var askpass: String = Bundle.main.executablePath ?? CommandLine.arguments[0]
     /// ssh-add, for tests.
     public static var sshAdd = "/usr/bin/ssh-add"
-    /// At most this many PIN tries per request. A YubiKey locks its PIN after 3 wrong ones.
+    /// At most this many failed PIN tries in a row, over all requests and the window
+    /// (YubiKeyPINTries). A YubiKey locks its PIN after 3 wrong ones.
     public static let maxTries = 2
+    /// How long `ssh-add -e` and `ssh-add -s` may take. A stuck agent holds them for good.
+    public static var removeTimeout: TimeInterval = 15
+    public static var loadTimeout: TimeInterval = 60
 
     /// True when a Yubico USB device (vendor 0x1050) is plugged in.
     public static func isPluggedIn() -> Bool { pluggedInCount() > 0 }
@@ -74,68 +96,160 @@ public enum YubiKeyLoader {
         return n
     }
 
+    /// An error from `load` starts with this when the YubiKey never got the PIN.
+    static let notTried = "the PIN was not used: "
+
+    /// False when the YubiKey cannot have seen the PIN. Any other failure counts as a wrong PIN:
+    /// ssh-add gives the same message for a wrong PIN and for most other faults.
+    public static func usedPIN(_ error: String) -> Bool { !error.hasPrefix(notTried) }
+
+    /// One load at a time: two at once would undo each other.
+    private static let loading = NSLock()
+
     /// Removes the provider, then adds it again with the PIN. Returns nil on success, or why not.
     public static func load(pin: String, agentSocket: String) -> String? {
-        guard FileManager.default.fileExists(atPath: provider) else { return "no PKCS#11 library at \(provider)" }
+        guard FileManager.default.fileExists(atPath: provider) else { return notTried + "no PKCS#11 library at \(provider)" }
+        guard DeskKeyRules.isPlausiblePIN(pin) else { return notTried + "a YubiKey PIN has 6 to 8 characters" }
+        loading.lock()
+        defer { loading.unlock() }
         var env = ProcessInfo.processInfo.environment
         env["SSH_AUTH_SOCK"] = agentSocket
-        _ = run([ "-e", provider], env: env, stdin: nil)
+        // It fails when the agent does not hold the library: that is fine.
+        if YubiKeyManager.execute(sshAdd, ["-e", provider], env: env, stdin: Data(), timeout: removeTimeout).timedOut {
+            return notTried + "the ssh-agent does not answer"
+        }
         env["SSH_ASKPASS"] = askpass
         env["SSH_ASKPASS_REQUIRE"] = "force"
         env["DISPLAY"] = env["DISPLAY"] ?? ":0"
         env["SESIGN_ASKPASS"] = "1"
-        let (code, err) = run(["-s", provider], env: env, stdin: Data((pin + "\n").utf8))
-        if code == 0 { return nil }
-        let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
-        return msg.isEmpty ? "ssh-add failed (\(code))" : msg
-    }
-
-    private static func run(_ args: [String], env: [String: String], stdin: Data?) -> (Int32, String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: sshAdd)
-        p.arguments = args
-        p.environment = env
-        let inPipe = Pipe(), errPipe = Pipe()
-        p.standardInput = stdin == nil ? FileHandle.nullDevice : inPipe
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = errPipe
-        let done = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in done.signal() }
-        do { try p.run() } catch { return (-1, "\(error)") }
-        if let stdin {
-            inPipe.fileHandleForWriting.write(stdin)
-            try? inPipe.fileHandleForWriting.close()
-        }
-        let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        if done.wait(timeout: .now() + 60) == .timedOut { p.terminate(); return (-1, "ssh-add timed out") }
-        return (p.terminationStatus, err)
+        let r = YubiKeyManager.execute(sshAdd, ["-s", provider], env: env, stdin: Data((pin + "\n").utf8), timeout: loadTimeout)
+        if r.code == 0 { return nil }
+        if r.timedOut { return "ssh-add timed out" }
+        let msg = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noAgent = msg.contains("connection to your authentication agent") || msg.contains("Error connecting to agent")
+        return (r.inputTaken && !noAgent ? "" : notTried) + (msg.isEmpty ? "ssh-add failed (\(r.code))" : msg)
     }
 }
 
-/// Host names from the Mac's own known_hosts files, by host key fingerprint. ssh checked the
-/// host key against these before it asked to log in, so they name the host the owner meant.
+/// Counts failed PIN tries since the last success, for the whole process: the approval cards and
+/// the window share `shared`. A YubiKey locks its PIN after 3 wrong ones in a row, so SE Sign
+/// stops after `YubiKeyLoader.maxTries`, until a load works or the owner loads the YubiKey by
+/// hand. The count is in memory only: a restart of the desk forgets it. Thread-safe.
+public final class YubiKeyPINTries: @unchecked Sendable {
+    public static let shared = YubiKeyPINTries()
+    private let lock = NSLock()
+    private var failures = 0
+    /// Loads that run now. Each one counts as a failure until it ends.
+    private var running = 0
+    /// Changes with each load, so an agent listing from before a load is not used after it.
+    private var loads = 0
+    /// The agent showed no YubiKey key since the last failure.
+    private var gone = false
+
+    public init() {}
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body()
+    }
+
+    /// Failed tries since the last success.
+    public var failed: Int { locked { failures } }
+    /// True when the last tries failed, so that SE Sign takes no more PINs. A load that still
+    /// runs does not count: its PIN can be right.
+    var exhausted: Bool { locked { failures >= YubiKeyLoader.maxTries } }
+    /// True while one more PIN cannot lock the YubiKey, even if the loads that run now fail.
+    public var mayTry: Bool { locked { failures + running < YubiKeyLoader.maxTries } }
+
+    /// Why SE Sign takes no more PINs.
+    static var limitText: String {
+        "\(YubiKeyLoader.maxTries) PIN tries failed. SE Sign does not try again, because the YubiKey locks after 3 wrong PINs. Load the YubiKey yourself: run yk-load, or: ssh-add -s \(YubiKeyLoader.provider)"
+    }
+
+    /// Runs one load, unless that could be the PIN try that locks the YubiKey. Returns nil on
+    /// success, or why not.
+    func attempt(_ load: () -> String?) -> String? {
+        let ok: Bool = locked {
+            guard failures + running < YubiKeyLoader.maxTries else { return false }
+            running += 1
+            loads += 1
+            return true
+        }
+        guard ok else {
+            return YubiKeyLoader.notTried + (exhausted ? Self.limitText : "another PIN try still runs")
+        }
+        let err = load()
+        locked {
+            running -= 1
+            loads += 1
+            if let err {
+                if YubiKeyLoader.usedPIN(err) {
+                    failures += 1
+                    gone = false
+                }
+            } else {
+                failures = 0
+            }
+        }
+        return err
+    }
+
+    /// Take it before listing the agent's keys, and give it to `saw` with the result.
+    var stamp: Int { locked { loads } }
+
+    /// The agent showed (or did not show) a YubiKey key. A failed load leaves the agent without
+    /// one, so a key that comes back later means that the owner loaded it with the right PIN.
+    func saw(yubiKeyInAgent: Bool, stamp: Int) {
+        locked {
+            guard failures > 0, running == 0, stamp == loads else { return }
+            if !yubiKeyInAgent { gone = true } else if gone { failures = 0 }
+        }
+    }
+}
+
+/// Host names from the Mac's own known_hosts files, by host key fingerprint. When the login
+/// starts on this Mac, ssh checked the host key against the same files. A login that starts on
+/// another machine used the files of that machine, so there the names are only what this Mac knows.
 public enum KnownHosts {
     public static var files: [String] = [NSHomeDirectory() + "/.ssh/known_hosts", "/etc/ssh/ssh_known_hosts"]
 
+    /// The fields of every line of every file.
+    private static func lines() -> [[Substring]] {
+        files.compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+            .flatMap { $0.split(whereSeparator: \.isNewline) }
+            .map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
+    }
+
+    /// The fingerprint of any key blob, also of a type that SE Sign does not read.
+    static func fingerprint(_ blob: Data) -> String {
+        "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString().replacingOccurrences(of: "=", with: "")
+    }
+
+    /// True when a line marks this key as @revoked. ssh refuses such a key. The host names on
+    /// the line do not matter here: a key that is revoked for one host is not trusted for another.
+    public static func isRevoked(_ fingerprint: String) -> Bool {
+        lines().contains { parts in
+            guard parts.count >= 4, parts[0] == "@revoked", let blob = Data(base64Encoded: String(parts[3])) else { return false }
+            return Self.fingerprint(blob) == fingerprint
+        }
+    }
+
     /// Every name a known_hosts line gives this fingerprint, names before addresses. Hashed
-    /// entries, @revoked, and @cert-authority lines are skipped.
+    /// entries, @revoked, and @cert-authority lines are skipped. None for a revoked key.
     public static func names(for fingerprint: String) -> [String] {
+        guard !isRevoked(fingerprint) else { return [] }
         var out: [String] = []
-        for f in files {
-            guard let text = try? String(contentsOfFile: f, encoding: .utf8) else { continue }
-            for line in text.split(separator: "\n") {
-                let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-                guard parts.count >= 3, !parts[0].hasPrefix("#"), !parts[0].hasPrefix("@"), !parts[0].hasPrefix("|"),
-                      let blob = Data(base64Encoded: String(parts[2])),
-                      let key = try? SSHPublicKey(blob: blob), key.fingerprint == fingerprint else { continue }
-                for h in parts[0].split(separator: ",") {
-                    var name = String(h)
-                    // [host]:port
-                    if name.hasPrefix("["), let end = name.firstIndex(of: "]") {
-                        name = String(name[name.index(after: name.startIndex)..<end])
-                    }
-                    if !name.isEmpty, !out.contains(name) { out.append(name) }
+        for parts in lines() {
+            guard parts.count >= 3, !parts[0].hasPrefix("#"), !parts[0].hasPrefix("@"), !parts[0].hasPrefix("|"),
+                  let blob = Data(base64Encoded: String(parts[2])),
+                  let key = try? SSHPublicKey(blob: blob), key.fingerprint == fingerprint else { continue }
+            for h in parts[0].split(separator: ",") {
+                var name = String(h)
+                // [host]:port
+                if name.hasPrefix("["), let end = name.firstIndex(of: "]") {
+                    name = String(name[name.index(after: name.startIndex)..<end])
                 }
+                if !name.isEmpty, !out.contains(name) { out.append(name) }
             }
         }
         let isAddress: (String) -> Bool = { $0.contains(":") || $0.allSatisfy { $0.isNumber || $0 == "." } }
@@ -149,7 +263,7 @@ public struct DeskStore {
     public enum Source: String, Codable {
         /// A YubiKey (or any key) in the owner's ssh-agent. Signing needs a touch.
         case agent
-        /// The Mac's own Secure Enclave, guarded by Touch ID. Kept as an encrypted blob that only
+        /// The Mac's own Secure Enclave, guarded by `protection`. Kept as an encrypted blob that only
         /// this Mac's Secure Enclave can load, so it cannot be exported.
         case enclave
     }
@@ -158,13 +272,18 @@ public struct DeskStore {
         public var name: String
         public var line: String
         public var source: Source?
-        public init(name: String, line: String, source: Source = .agent) {
+        /// What guards a Mac Secure Enclave key. nil for a YubiKey key, and in files from before.
+        public var protection: MacKeyProtection?
+        public init(name: String, line: String, source: Source = .agent, protection: MacKeyProtection? = nil) {
             self.name = name
             self.line = line
             self.source = source
+            self.protection = protection
         }
         public var blob: Data { (try? SSHPublicKey(line: line))?.blob ?? Data() }
         public var isEnclave: Bool { source == .enclave }
+        /// "Touch ID", "login password", or both for a key from before the desk stored it.
+        public var protectionText: String { protection?.text ?? "Touch ID or login password" }
     }
 
     public let dir: URL
@@ -307,15 +426,20 @@ public struct DeskStore {
     public func enclaveURL(_ name: String) -> URL { dir.appendingPathComponent("enclave-\(name).key") }
 
     /// Makes a Secure Enclave signing key on this Mac. With `userCheck`, every signature needs
-    /// Touch ID (current enrolment only), or the login password on a Mac without Touch ID. Tests
-    /// pass false. The key is P-256, the type OpenSSH and the phone's checks accept.
+    /// Touch ID (current enrolment only). When Touch ID cannot be used now, it refuses, unless
+    /// `allowPassword` accepts the login password for the whole life of the key. Tests pass
+    /// `userCheck: false`. The key is P-256, the type OpenSSH and the phone's checks accept.
     @discardableResult
-    public func makeEnclaveKey(_ name: String, userCheck: Bool = true) throws -> DeskKey {
+    public func makeEnclaveKey(_ name: String, userCheck: Bool = true, allowPassword: Bool = false) throws -> DeskKey {
         guard SecureEnclave.isAvailable else { throw KeyError("This Mac has no Secure Enclave.") }
         var flags: SecAccessControlCreateFlags = [.privateKeyUsage]
+        var protection: MacKeyProtection?
         if userCheck {
-            let la = LAContext()
-            flags.insert(la.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) ? .biometryCurrentSet : .userPresence)
+            var why: NSError?
+            let usable = LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &why)
+            let p = try DeskKeyRules.macKeyProtection(touchIDUsable: usable, errorCode: why?.code, allowPassword: allowPassword)
+            flags.insert(p == .touchID ? .biometryCurrentSet : .userPresence)
+            protection = p
         }
         var err: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &err) else {
@@ -330,16 +454,23 @@ public struct DeskStore {
         try k.dataRepresentation.write(to: url, options: .withoutOverwriting)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         let blob = SSHSignature.p256PublicKeyBlob(x963: k.publicKey.x963Representation)
-        return DeskKey(name: name, line: try SSHPublicKey(blob: blob).line(comment: "mac-se-\(name)"), source: .enclave)
+        return DeskKey(name: name, line: try SSHPublicKey(blob: blob).line(comment: "mac-se-\(name)"), source: .enclave, protection: protection)
     }
 
-    /// Signs with a Mac Secure Enclave key. Touch ID shows here when the key needs it.
-    public func enclaveSign(_ name: String, _ data: Data, reason: String) throws -> Data {
+    /// Signs with a Mac Secure Enclave key. Touch ID shows here when the key needs it. To take
+    /// the prompt away, invalidate `ctx` from another thread.
+    public func enclaveSign(_ name: String, _ data: Data, reason: String, context ctx: LAContext = LAContext()) throws -> Data {
         let blob = try Data(contentsOf: enclaveURL(name))
-        let ctx = LAContext()
         ctx.localizedReason = reason
         let k = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob, authenticationContext: ctx)
         return SSHSignature.ecdsaP256Blob(raw: try k.signature(for: data).rawRepresentation)
+    }
+
+    /// This Mac's device name on the relays, from the last pairing.
+    public var device: String {
+        let name = (try? String(contentsOf: dir.appendingPathComponent("device"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "mac-desk" : name
     }
 
     public var relays: [Relay] { load("relays.json", [Relay].self) ?? [] }
@@ -403,6 +534,14 @@ public enum DeskKeys {
 }
 
 extension DeskStore {
+    /// After a pairing that could not be stored: asks the relay to remove this device again, but
+    /// only when relays.json surely has no record of the relay. An older record still works after
+    /// a new pairing, because the desk uses one transport key for all pairings.
+    public func undoPairing(_ client: RelayClient) async {
+        guard let now = try? relaysForWrite(), !now.contains(where: { $0.rk == client.relay.rk }) else { return }
+        try? await client.removeDevice()
+    }
+
     /// Destroys a Mac Secure Enclave key: overwrites its blob with zeros, then removes the file.
     /// The blob is the only handle to the key (there is no keychain item), so the key is gone.
     public func destroyEnclaveKey(_ name: String) throws {
@@ -432,6 +571,8 @@ public final class DeskKeyManager: @unchecked Sendable {
         public var synced: [String] = []
         /// Relay name: why not.
         public var failed: [String: String] = [:]
+        /// The relays in `failed` that took every key but one that another device holds.
+        public var partly: Set<String> = []
         public var summary: String { DeskKeyRules.syncSummary(synced: synced, failed: failed) }
         public init() {}
     }
@@ -457,6 +598,8 @@ public final class DeskKeyManager: @unchecked Sendable {
     public var makeEnclaveKey: (String) throws -> DeskStore.DeskKey
     /// Loads the YubiKey into the agent with the PIN. Returns nil or the error.
     public var loadYubiKey: (_ pin: String, _ agentSocket: String) -> String? = YubiKeyLoader.load
+    /// The failed PIN tries, shared with the approval cards.
+    public var pinTries = YubiKeyPINTries.shared
     /// The serial of the one YubiKey plugged in, or a refusal. No PIN.
     public var yubiKeySerial: () throws -> String = YubiKeyManager.serial
     /// Slot, the key's SSH blob in keys.json, the serial the owner confirmed (if any). No PIN.
@@ -498,7 +641,11 @@ public final class DeskKeyManager: @unchecked Sendable {
     /// `creating`: the check comes before a create, so the message tells how to make the first
     /// key of a YubiKey that has none (libykcs11 shows no slot then, and the load fails).
     private func checkPIN(_ pin: String, creating: Bool = false) throws {
-        guard let err = loadYubiKey(pin, agentSocket) else { return }
+        guard pinTries.mayTry else { throw Refusal(YubiKeyPINTries.limitText) }
+        guard let err = pinTries.attempt({ loadYubiKey(pin, agentSocket) }) else { return }
+        guard YubiKeyLoader.usedPIN(err) else {
+            throw Refusal("The YubiKey did not load into the ssh-agent (\(err)). SE Sign did not change the YubiKey or the key list.")
+        }
         var text = "The PIN did not load the YubiKey into the ssh-agent (\(err)). SE Sign did not try the PIN again, and did not change the YubiKey or the key list. Check the PIN: the YubiKey locks after 3 wrong PINs."
         text += " The check unloaded the YubiKey from the ssh-agent. To load it again, run yk-load, or: ssh-add -s \(YubiKeyLoader.provider)."
         if creating {
@@ -690,9 +837,15 @@ public final class DeskKeyManager: @unchecked Sendable {
             let t = try transport()
             for r in relays {
                 do {
-                    try await RelayClient(relay: r, signer: t, session: session, useLocal: true).updateKeys(lines)
-                    report.synced.append(r.name)
-                    results[r.rk] = true
+                    let client = RelayClient(relay: r, signer: t, session: session, useLocal: true)
+                    if let held = try await send(lines, to: client) {
+                        report.failed[r.name] = held + "; the other keys were sent"
+                        report.partly.insert(r.name)
+                        results[r.rk] = false
+                    } else {
+                        report.synced.append(r.name)
+                        results[r.rk] = true
+                    }
                 } catch {
                     report.failed[r.name] = "\(error)"
                     results[r.rk] = false
@@ -706,6 +859,38 @@ public final class DeskKeyManager: @unchecked Sendable {
         }
         record(results, sent: lines)
         return report
+    }
+
+    /// Sends the key set to one relay. When another device holds one of the names or keys, it
+    /// sends the set without that key: the relay takes all or nothing, and a key that the owner
+    /// deleted must still leave the relay. Returns what the relay said about the keys left out.
+    private func send(_ lines: [String: String], to client: RelayClient) async throws -> String? {
+        var left = lines
+        var held: [String] = []
+        while true {
+            do {
+                try await client.updateKeys(left)
+                return held.isEmpty ? nil : held.joined(separator: ", ")
+            } catch let e as RelayError where e.status == 409 && !e.unsigned {
+                guard left.count > 1, let name = DeskKeyRules.heldKeyName(in: e.description), left[name] != nil else { throw e }
+                left[name] = nil
+                held.append(e.description)
+            }
+        }
+    }
+
+    /// Forgets a paired relay on this Mac, and asks the relay to remove this device. The relay's
+    /// answer does not matter for the first part. Returns the text for the owner.
+    public func forget(_ relay: Relay) async throws -> String {
+        var why: String?
+        do {
+            try await RelayClient(relay: relay, signer: try transport(), session: session, useLocal: true).removeDevice()
+        } catch {
+            why = "\(error)"
+        }
+        try store.updateRelays { $0.filter { $0.rk != relay.rk } }
+        guard let why else { return "forgot \(relay.name). The relay removed this device." }
+        return "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: sudo se-sign devices. Find this Mac in the list (its last pairing used the name \(store.device)), then run: sudo se-sign unpair <its name in the list>"
     }
 
     private func markStale(_ relays: [Relay]) {
@@ -739,7 +924,8 @@ public final class DeskKeyManager: @unchecked Sendable {
     }
 }
 
-/// Is the owner at this Mac? Unlocked, and the keyboard or mouse used in the last 2 minutes.
+/// Is the owner at this Mac? This login session is on the screen and unlocked, and the keyboard
+/// or mouse was used in the last 2 minutes.
 public enum DeskPresence {
     public static let idleLimit: TimeInterval = 120
 
@@ -762,12 +948,25 @@ public enum DeskPresence {
         return v
     }
 
+    /// The device that macOS gives to the user whose session is on the screen. For tests.
+    static var consolePath = "/dev/console"
+
+    /// False while another user's session is on the screen (fast user switching). The lock state
+    /// and the idle time below belong to the whole Mac, not to this session.
+    public static func onConsole() -> Bool {
+        var st = stat()
+        return stat(consolePath, &st) == 0 && st.st_uid == getuid()
+    }
+
+    /// True when the owner can use this session: it is on the screen, and unlocked.
+    public static func unlocked() -> Bool { onConsole() && !screenLocked() }
+
     public static func atDesk() -> Bool {
-        !screenLocked() && (idleSeconds() ?? .infinity) < idleLimit
+        unlocked() && (idleSeconds() ?? .infinity) < idleLimit
     }
 }
 
-/// Set once, from any thread: why a request ended on another device.
+/// Set from any thread: why a request ended on another device.
 final class EndedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var v: String?
@@ -775,14 +974,155 @@ final class EndedFlag: @unchecked Sendable {
     func set(_ s: String) { lock.lock(); v = s; lock.unlock() }
 }
 
-/// One polling pass over every paired relay. Each request is handled once.
-public final class DeskSigner {
+/// The Touch ID prompt of one card. `cancel` takes it away, from any thread.
+final class TouchIDPrompt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var context: LAContext?
+    private var cancelled = false
+
+    /// Before a signature. False: the request ended, so no prompt may show.
+    func begin(_ c: LAContext) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if cancelled { return false }
+        context = c
+        return true
+    }
+
+    func end() { lock.lock(); context = nil; lock.unlock() }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let c = context
+        context = nil
+        lock.unlock()
+        c?.invalidate()
+    }
+}
+
+/// Gives the screen to one card or notice at a time. The card that expires first goes first, and
+/// a notice waits for every card.
+actor CardTurn {
+    private struct Waiter {
+        let id: Int
+        let expires: Date
+        let isNotice: Bool
+        let resume: CheckedContinuation<Void, Never>
+    }
+
+    private var busy = false
+    private var next = 0
+    private var waiters: [Waiter] = []
+
+    /// Waits for the turn. The caller must call `release`. Returns true when it had to wait.
+    @discardableResult
+    func acquire(expires: Date, isNotice: Bool = false) async -> Bool {
+        if !busy {
+            busy = true
+            return false
+        }
+        next += 1
+        let id = next
+        await withCheckedContinuation { waiters.append(Waiter(id: id, expires: expires, isNotice: isNotice, resume: $0)) }
+        return true
+    }
+
+    func release() {
+        // The turn passes straight to the next waiter: `busy` stays true.
+        guard let i = waiters.indices.min(by: { a, b in
+            let (x, y) = (waiters[a], waiters[b])
+            if x.isNotice != y.isNotice { return y.isNotice }
+            return (x.expires, x.id) < (y.expires, y.id)
+        }) else {
+            busy = false
+            return
+        }
+        waiters.remove(at: i).resume.resume()
+    }
+
+    var cardWaits: Bool { waiters.contains { !$0.isNotice } }
+}
+
+/// One line of the desk's log. A request's line also says how it ended, so nobody has to read
+/// that from the text: the text holds a title that the relay's machine chose.
+public struct DeskEvent: Equatable, Sendable {
+    public enum Outcome: Sendable {
+        case approved
+        /// Approved on another device.
+        case approvedElsewhere
+        case denied
+        /// A check failed, so the desk denied it.
+        case refused
+        case failed
+        /// The YubiKey is not here or not loaded.
+        case keyMissing
+        /// It ended in another way: expired, denied elsewhere, or no answer.
+        case ended
+    }
+
+    public let line: String
+    /// nil: not about one request (presence, a relay error, a key sync).
+    public let outcome: Outcome?
+
+    public init(_ line: String, _ outcome: Outcome? = nil) {
+        self.line = line
+        self.outcome = outcome
+    }
+}
+
+/// Polls every paired relay, shows the cards, and signs.
+///
+/// Each relay has its own poll task, so a relay that does not answer never holds up another.
+/// Each request has its own task too: it checks the request, and posts a denial at once. Only the
+/// cards wait for each other (`CardTurn`). So an open card holds up no poll, presence report, or
+/// denial. Every value that these tasks share is in `state`, behind `lock`. Set the public
+/// variables before the first poll.
+public final class DeskSigner: @unchecked Sendable {
     let store: DeskStore
     let agent: AgentClient
     let approver: DeskApprover
     let transport: TransportSigner
     let session: URLSession?
-    private var handled = Set<String>()
+    private let turn = CardTurn()
+
+    /// What the desk did with a request that a relay listed.
+    private struct Seen {
+        enum Phase { case waiting, active, done }
+        let rk: String
+        let first: Date
+        let deadline: Date
+        var phase = Phase.waiting
+        var loggedFetchError = false
+    }
+
+    private struct State {
+        /// By relay rk + request ID.
+        var seen: [String: Seen] = [:]
+        var polling = Set<String>()
+        var syncing = false
+        var events: [DeskEvent] = []
+        var reachable: [String: Bool] = [:]
+        var lastPresence: [String: (Bool, [String], Date)] = [:]
+        /// A presence report that the relay refused: when to try again, and the error in the log.
+        var presenceRefused: [String: (Date, String)] = [:]
+        /// A relay that no route reached is not polled until then.
+        var skipUntil: [String: Date] = [:]
+        var skipFor: [String: TimeInterval] = [:]
+        /// When the next retry of stale relays may run (`Relay.keysStale`).
+        var nextStaleRetry = Date.distantPast
+        var staleErrors: [String: String] = [:]
+        /// Per relay: no notice of a refused request before this time.
+        var nextNotice: [String: Date] = [:]
+        var working = 0
+    }
+
+    private let lock = NSLock()
+    private var state = State()
+
+    private func locked<T>(_ body: (inout State) -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body(&state)
+    }
 
     public init(store: DeskStore, agent: AgentClient, approver: DeskApprover, transport: TransportSigner,
                 session: URLSession? = nil) {
@@ -793,270 +1133,644 @@ public final class DeskSigner {
         self.session = session
     }
 
+    /// For tests: replaces the USB check for a YubiKey.
+    public var yubiKeyPlugged: () -> Bool = YubiKeyLoader.isPluggedIn
+    /// For tests: replaces loading the YubiKey into the agent. Returns nil or the error.
+    public var loadYubiKey: (_ pin: String, _ agentSocket: String) -> String? = YubiKeyLoader.load
+    /// The failed PIN tries, shared with the window.
+    public var pinTries = YubiKeyPINTries.shared
+
+    /// How often an open card checks whether another device answered. Tests make it shorter.
+    public var watchInterval: UInt64 = 2_000_000_000
+    /// The first wait before an answer that did not reach the relay is sent again. It doubles, up
+    /// to 4 seconds. Tests make it shorter.
+    public var resendFirst: TimeInterval = 0.5
+
+    /// For tests: replaces the real presence sensing.
+    public var presenceProbe: () -> Bool = DeskPresence.atDesk
+    /// For tests: replaces the check that this session is on the screen and unlocked.
+    public var unlockedProbe: () -> Bool = DeskPresence.unlocked
+    /// For tests: the Touch ID context for one signature.
+    var makeContext: () -> LAContext = { LAContext() }
+    /// For tests: replaces the signature with a Mac key.
+    var enclaveSign: ((_ name: String, _ data: Data, _ reason: String, _ context: LAContext) throws -> Data)?
+
+    /// Asked before the desk works on a request, and told when it works on none. While `begin`
+    /// answers false (an update replaces the app), the desk starts no poll and shows no card. A
+    /// poll alone does not hold the gate: a relay that does not answer would hold up an update.
+    public var gate: (begin: () -> Bool, end: () -> Void) = ({ true }, {})
+
+    /// The longest time a card stays up, whatever `expires` says.
+    static let maxCardTime: TimeInterval = 300
+    /// No card shows for a request with less time left than this.
+    static let minCardTime: TimeInterval = 1
+    /// How long a card that waited for its turn waits for the relay to say that it is still needed.
+    static let checkTime: TimeInterval = 1
+    /// The most requests of one relay that the desk works on at once.
+    static let maxActivePerRelay = 16
+
+    /// The first and longest wait before a relay that no route reached is polled again.
+    /// Tests make them shorter.
+    public var unreachableFirst: TimeInterval = 5
+    public var unreachableMax: TimeInterval = 15
+
+    /// Runs work that blocks its thread (the agent, a card, Touch ID) off Swift's own threads:
+    /// there are only a few of those, and the polls need them.
+    private func blocking<T>(_ work: @escaping () -> T) async -> T {
+        await withCheckedContinuation { c in DispatchQueue.global().async { c.resume(returning: work()) } }
+    }
+
+    private func log(_ line: String, _ outcome: DeskEvent.Outcome? = nil) {
+        locked { $0.events.append(DeskEvent(line, outcome)) }
+    }
+
+    private func enterGate() -> Bool {
+        locked { s in
+            if s.working == 0 && !gate.begin() { return false }
+            s.working += 1
+            return true
+        }
+    }
+
+    private func leaveGate() {
+        locked { s in
+            s.working -= 1
+            if s.working == 0 { gate.end() }
+        }
+    }
+
+    // MARK: Presence
+
+    /// The agent's keys, or nil when it does not answer. The timeout is short: only a signature
+    /// waits for a touch.
+    private func agentKeys() -> Set<Data>? {
+        let stamp = pinTries.stamp
+        var lister = agent
+        lister.timeout = 5
+        guard let ids = try? lister.identities() else { return nil }
+        let blobs = Set(ids.map(\.blob))
+        let mine = store.keys.contains { !$0.isEnclave && blobs.contains($0.blob) }
+        pinTries.saw(yubiKeyInAgent: mine || !DeskKeys.pick(from: ids).isEmpty, stamp: stamp)
+        return blobs
+    }
+
+    /// The keys that can sign right now: YubiKey keys only while the YubiKey is in the agent,
+    /// and the Mac's own keys only while the screen is unlocked.
+    func availableKeys(unlocked: Bool) -> [String] {
+        let inAgent = agentKeys() ?? []
+        // A YubiKey that is plugged in but not loaded can still sign: the card asks for its PIN.
+        let canLoad = yubiKeyPlugged() && !pinTries.exhausted
+        return store.keys.filter { $0.isEnclave ? unlocked : (inAgent.contains($0.blob) || canLoad) }.map(\.name).sorted()
+    }
+
+    /// Reports presence when it changes, and at least every 10 seconds. Throws only when no route
+    /// reached the relay.
+    private func reportPresence(_ client: RelayClient, relay: Relay) async throws {
+        let (active, keys) = await blocking { [self] in (presenceProbe(), availableKeys(unlocked: unlockedProbe())) }
+        let last = locked { $0.lastPresence[relay.rk] }
+        if let last, last.0 == active, last.1 == keys, Date().timeIntervalSince(last.2) < 10 { return }
+        let refused = locked { $0.presenceRefused[relay.rk] }
+        if let refused, refused.0 > Date() { return }
+        do {
+            try await client.presence(active: active, keys: keys)
+            if last?.0 != active { log("\(relay.name): presence \(active ? "at the desk" : "away")") }
+            locked {
+                $0.lastPresence[relay.rk] = (active, keys, Date())
+                $0.presenceRefused[relay.rk] = nil
+            }
+        } catch {
+            if (error as? RelayError)?.unreachable == true { throw error }
+            if refused?.1 != "\(error)" { log("\(relay.name): presence not sent (\(error))") }
+            locked { $0.presenceRefused[relay.rk] = (Date().addingTimeInterval(10), "\(error)") }
+        }
+    }
+
+    /// Sends the key set again to relays that did not take the last change, at most every 30 s.
+    private func retryStaleKeys() async {
+        let relays = store.relays
+        let go: Bool = locked { s in
+            guard !s.syncing, relays.contains(where: { $0.keysStale == true }), Date() >= s.nextStaleRetry else { return false }
+            s.syncing = true
+            return true
+        }
+        guard go else { return }
+        let t = transport
+        let report = await DeskKeyManager(store: store, agentSocket: agent.socketPath, transport: { t }, session: session)
+            .sync(onlyStale: true)
+        for name in report.synced { log("\(name): keys sent") }
+        let before = locked { s in
+            defer {
+                s.syncing = false
+                s.staleErrors = report.failed
+                // Only the owner can solve a name that another device holds: try less often.
+                let wait: TimeInterval = report.partly.count == report.failed.count && !report.failed.isEmpty ? 300 : 30
+                s.nextStaleRetry = Date().addingTimeInterval(wait)
+            }
+            return s.staleErrors
+        }
+        for (name, why) in report.failed where before[name] != why { log("\(name): keys not sent (\(why))") }
+    }
+
+    // MARK: Polls
+
+    /// What the desk did since the last call, and per relay rk whether its last poll reached it.
+    /// A relay whose first poll has not ended is not in `reachable`.
+    public func takeResults() -> (events: [DeskEvent], reachable: [String: Bool]) {
+        locked { s in
+            defer { s.events = [] }
+            return (s.events, s.reachable)
+        }
+    }
+
+    /// Starts a poll of every relay that is due, and returns at once. A relay whose last poll
+    /// still runs is left alone. The desk calls this every 2 seconds.
+    public func startPolls() {
+        guard enterGate() else { return }
+        defer { leaveGate() }
+        Task { await retryStaleKeys() }
+        _ = startRelayPolls()
+    }
+
+    /// One pass over every relay, up to the end of each request it found. Returns the log lines.
+    /// For tests: the desk itself uses startPolls and takeResults.
+    public func pollOnce() async -> [String] {
+        await retryStaleKeys()
+        for poll in startRelayPolls() {
+            for request in await poll.value { await request.value }
+        }
+        return takeResults().events.map(\.line)
+    }
+
+    /// One task for each relay. Its value: one task for each new request.
+    private func startRelayPolls() -> [Task<[Task<Void, Never>], Never>] {
+        guard enterGate() else { return [] }
+        defer { leaveGate() }
+        let relays = store.relays
+        let now = Date()
+        let due: [Relay] = locked { s in
+            let rks = Set(relays.map(\.rk))
+            s.reachable = s.reachable.filter { rks.contains($0.key) }
+            return relays.filter { r in
+                if let until = s.skipUntil[r.rk], until > now { return false }
+                return s.polling.insert(r.rk).inserted
+            }
+        }
+        return due.map { relay in
+            Task {
+                let requests = await self.poll(relay)
+                self.locked { _ = $0.polling.remove(relay.rk) }
+                return requests
+            }
+        }
+    }
+
+    private func poll(_ relay: Relay) async -> [Task<Void, Never>] {
+        let client = RelayClient(relay: relay, signer: transport, session: session, useLocal: true)
+        let pending: [SignRequest]
+        do {
+            // When no route answers the report, do not wait for a second timeout.
+            try await reportPresence(client, relay: relay)
+            pending = try await client.pending()
+        } catch {
+            log("\(relay.name): \(error)")
+            locked { s in
+                s.reachable[relay.rk] = false
+                // No route answered at all: wait before the next try.
+                guard (error as? RelayError)?.unreachable == true else { return }
+                let wait = min(s.skipFor[relay.rk].map { $0 * 2 } ?? unreachableFirst, unreachableMax)
+                s.skipFor[relay.rk] = wait
+                s.skipUntil[relay.rk] = Date().addingTimeInterval(wait)
+            }
+            return []
+        }
+        var tasks: [Task<Void, Never>] = []
+        for (r, seen) in take(pending, relay: relay) {
+            guard enterGate() else {
+                // An update started meanwhile. If it fails, the next poll takes the request.
+                locked { $0.seen[relay.rk + r.id]?.phase = .waiting }
+                continue
+            }
+            tasks.append(Task {
+                let end = await self.handle(r, seen: seen, relay: relay, client: client)
+                self.finish(r, relay: relay, end)
+                self.leaveGate()
+            })
+        }
+        return tasks
+    }
+
+    /// Marks the poll as good, and returns the requests to work on now: the new ones, and those
+    /// whose fetch failed before.
+    private func take(_ pending: [SignRequest], relay: Relay) -> [(SignRequest, Seen)] {
+        locked { s in
+            s.reachable[relay.rk] = true
+            s.skipFor[relay.rk] = nil
+            s.skipUntil[relay.rk] = nil
+            let now = Date()
+            let listed = Set(pending.map { relay.rk + $0.id })
+            // Forget a request when its time is over and the relay does not list it any more.
+            s.seen = s.seen.filter { k, v in
+                v.rk != relay.rk || v.phase == .active || listed.contains(k) || now < v.deadline.addingTimeInterval(60)
+            }
+            var active = s.seen.values.filter { $0.rk == relay.rk && $0.phase == .active }.count
+            var out: [(SignRequest, Seen)] = []
+            for r in pending {
+                let k = relay.rk + r.id
+                // The time left counts from the first sight, by this Mac's clock only: the
+                // clocks of the Mac and the relay can differ by more than the time a request has.
+                // The relay may end the request earlier. The card's watcher sees that.
+                let window = min(max(0, TimeInterval(r.expires) - TimeInterval(r.created)), Self.maxCardTime)
+                var v = s.seen[k] ?? Seen(rk: relay.rk, first: now, deadline: now.addingTimeInterval(window))
+                guard v.phase == .waiting, active < Self.maxActivePerRelay else { continue }
+                active += 1
+                v.phase = .active
+                s.seen[k] = v
+                out.append((r, v))
+            }
+            return out
+        }
+    }
+
+    // MARK: One request
+
+    private enum End {
+        /// The request could not be read. The next poll tries again.
+        case retry(String)
+        case done(DeskEvent)
+    }
+
+    private func finish(_ r: SignRequest, relay: Relay, _ end: End) {
+        locked { s in
+            let k = relay.rk + r.id
+            switch end {
+            case .done(let e):
+                s.seen[k]?.phase = .done
+                s.events.append(e)
+            case .retry(let line):
+                s.seen[k]?.phase = .waiting
+                if s.seen[k]?.loggedFetchError == false {
+                    s.seen[k]?.loggedFetchError = true
+                    s.events.append(DeskEvent(line, .failed))
+                }
+            }
+        }
+    }
+
     var context: CheckContext {
         var blobs: [String: Data] = [:]
         for k in store.keys { blobs[k.name] = k.blob }
         return CheckContext(keyBlobs: blobs, hostPins: store.pins)
     }
 
-    /// For tests: replaces the USB check for a YubiKey.
-    public var yubiKeyPlugged: () -> Bool = YubiKeyLoader.isPluggedIn
-    /// For tests: replaces loading the YubiKey into the agent. Returns nil or the error.
-    public var loadYubiKey: (_ pin: String, _ agentSocket: String) -> String? = YubiKeyLoader.load
-
-    /// How often an open card checks whether another device answered. Tests make it shorter.
-    public var watchInterval: UInt64 = 2_000_000_000
-
-    /// For tests: replaces the real presence sensing.
-    public var presenceProbe: () -> Bool = DeskPresence.atDesk
-    private var lastPresence: [String: (Bool, [String], Date)] = [:]
-
-    /// The keys that can sign right now: YubiKey keys only while the YubiKey is in the agent,
-    /// and the Mac's own keys only while the screen is unlocked.
-    func availableKeys(unlocked: Bool) -> [String] {
-        let inAgent = Set(((try? agent.identities()) ?? []).map(\.blob))
-        // A YubiKey that is plugged in but not loaded can still sign: the card asks for its PIN.
-        let plugged = yubiKeyPlugged()
-        return store.keys.filter { $0.isEnclave ? unlocked : (inAgent.contains($0.blob) || plugged) }.map(\.name).sorted()
-    }
-
-    /// Reports presence when it changes, and at least every 10 seconds.
-    func reportPresence(_ client: RelayClient, relay: Relay, log: inout [String]) async {
-        let active = presenceProbe()
-        let keys = availableKeys(unlocked: !DeskPresence.screenLocked())
-        if let last = lastPresence[relay.rk], last.0 == active, last.1 == keys, Date().timeIntervalSince(last.2) < 10 { return }
-        do {
-            try await client.presence(active: active, keys: keys)
-            if lastPresence[relay.rk]?.0 != active { log.append("\(relay.name): presence \(active ? "at the desk" : "away")") }
-            lastPresence[relay.rk] = (active, keys, Date())
-        } catch {
-            log.append("\(relay.name): presence not sent (\(error))")
+    /// The checks, plus what this Mac's known_hosts says about a login host. Sets what the card's
+    /// "Trust as" does when `offer` is true: then the caller holds the card turn.
+    private func review(_ r: SignRequest, seen: Seen, relay: Relay, offer: Bool) -> Review {
+        let check: () -> Review = { [self] in
+            var c = context
+            // The relay's clock, from the time it made the request (see `take`).
+            c.now = Date(timeIntervalSince1970: TimeInterval(r.created) + Date().timeIntervalSince(seen.first))
+            return Checks.review(r, relay: relay, context: c)
         }
-    }
-
-    /// Per relay rk: true when the last poll reached it. Read it on the task that calls pollOnce.
-    public private(set) var reachable: [String: Bool] = [:]
-
-    /// When the next retry of stale relays may run (`Relay.keysStale`).
-    private var nextStaleRetry = Date.distantPast
-
-    /// Sends the key set again to relays that did not take the last change, at most every 30 s.
-    func retryStaleKeys(log: inout [String]) async {
-        guard store.relays.contains(where: { $0.keysStale == true }), Date() >= nextStaleRetry else { return }
-        nextStaleRetry = Date().addingTimeInterval(30)
-        let t = transport
-        let report = await DeskKeyManager(store: store, agentSocket: agent.socketPath, transport: { t }, session: session)
-            .sync(onlyStale: true)
-        for name in report.synced { log.append("\(name): keys sent") }
-        for (name, why) in report.failed { log.append("\(name): keys not sent (\(why))") }
-    }
-
-    /// Returns one log line per request it handled.
-    /// Per relay rk: a relay that no route reached is skipped until then, so it cannot hold
-    /// up the poll of the others on every round (each try may wait for a timeout).
-    private var skipUntil: [String: Date] = [:]
-    private var skipFor: [String: TimeInterval] = [:]
-    /// The first and longest wait before a relay that no route reached is polled again.
-    /// Tests make them shorter.
-    public var unreachableFirst: TimeInterval = 5
-    public var unreachableMax: TimeInterval = 15
-
-    public func pollOnce() async -> [String] {
-        var log: [String] = []
-        await retryStaleKeys(log: &log)
-        let now = Date()
-        for relay in store.relays {
-            if let until = skipUntil[relay.rk], until > now { continue }
-            let client = RelayClient(relay: relay, signer: transport, session: session, useLocal: true)
-            await reportPresence(client, relay: relay, log: &log)
-            let pending: [SignRequest]
-            do { pending = try await client.pending() } catch {
-                reachable[relay.rk] = false
-                log.append("\(relay.name): \(error)")
-                // No route answered at all: wait before the next try.
-                if (error as? RelayError)?.unreachable == true {
-                    let wait = min(skipFor[relay.rk].map { $0 * 2 } ?? unreachableFirst, unreachableMax)
-                    skipFor[relay.rk] = wait
-                    skipUntil[relay.rk] = Date().addingTimeInterval(wait)
-                }
-                continue
-            }
-            skipFor[relay.rk] = nil
-            skipUntil[relay.rk] = nil
-            reachable[relay.rk] = true
-            for r in pending where !handled.contains(relay.rk + r.id) {
-                handled.insert(relay.rk + r.id)
-                log.append(await handle(r, relay: relay, client: client))
-            }
+        var review = check()
+        var prints = Set((r.binds ?? []).compactMap { Data(base64Encoded: $0.hostKey) }.flatMap {
+            [KnownHosts.fingerprint($0), (try? SSHPublicKey(blob: $0))?.fingerprint].compactMap { $0 }
+        })
+        if let fp = review.unknownHostKey { prints.insert(fp) }
+        if prints.contains(where: KnownHosts.isRevoked) {
+            review.suggestedHostName = nil
+            review.rows.insert(.init("exclamationmark.octagon.fill", "Revoked", "known_hosts on this Mac marks this host key as revoked", .danger),
+                               at: min(2, review.rows.count))
+            if offer { approver.offerTrust(nil) }
+            return review
         }
-        return log
-    }
-
-    func handle(_ r: SignRequest, relay: Relay, client: RelayClient) async -> String {
-        // Fetch again, so the signed response for this exact id is what gets checked.
-        guard let fresh = try? await client.fetch(r.id).request(), fresh.id == r.id else {
-            return "\(relay.name) \(r.id): fetch failed"
+        guard let fp = review.unknownHostKey else {
+            if offer { approver.offerTrust(nil) }
+            return review
         }
-        var review = Checks.review(fresh, relay: relay, context: context)
         // An unknown login host: name it from this Mac's known_hosts, and let the card trust it.
-        if let fp = review.unknownHostKey {
-            let known = KnownHosts.names(for: fp)
-            if !known.isEmpty {
-                // The name typed in the ssh command comes first; known_hosts may hold only addresses.
-                review.suggestedHostName = review.suggestedHostName ?? known.first
-                review.rows.insert(.init("checkmark.circle", "ssh knows", known.prefix(4).joined(separator: ", ")),
-                                   at: min(2, review.rows.count))
-            }
+        let known = KnownHosts.names(for: fp)
+        if !known.isEmpty {
+            // The name typed in the ssh command comes first; known_hosts may hold only addresses.
+            review.suggestedHostName = review.suggestedHostName ?? known.first
+            review.rows.insert(.init("checkmark.circle", "ssh knows", known.prefix(4).joined(separator: ", ")),
+                               at: min(2, review.rows.count))
+        }
+        if offer {
             approver.offerTrust { [store] name in
                 let saved: Void? = try? store.updatePins { pins in
                     var p = pins
                     p[fp] = name
                     return p
                 }
-                guard saved != nil else { return nil }
-                return Checks.review(fresh, relay: relay, context: self.context)
+                return saved == nil ? nil : check()
             }
-        } else {
-            approver.offerTrust(nil)
         }
+        return review
+    }
+
+    private func handle(_ r: SignRequest, seen: Seen, relay: Relay, client: RelayClient) async -> End {
+        // Fetch again, so the signed response for this exact id is what gets checked.
+        let fresh: SignRequest
+        do {
+            fresh = try await client.fetch(r.id).request()
+        } catch let e as RelayError where e.status == 404 && !e.unsigned {
+            return .done(DeskEvent("\(relay.name) \(r.id): ended before the desk read it", .ended))
+        } catch {
+            return .retry("\(relay.name) \(r.id): fetch failed (\(error)), trying again")
+        }
+        guard fresh.id == r.id else { return .done(DeskEvent("\(relay.name) \(r.id): fetch failed (another request came back)", .failed)) }
+        let review = review(fresh, seen: seen, relay: relay, offer: false)
         let tag = "\(relay.name) \(review.kindLabel.lowercased()) \"\(review.title)\""
         guard review.status == .approvable else {
             if case .refused(let why) = review.status {
-                approver.tellRefused(review, reason: why)
-                _ = try? await client.answer(fresh.id, approve: false)
-                return "\(tag): refused (\(why))"
+                // The denial first: the client waits for it, not for the owner to read a notice.
+                let end = await deny(fresh.id, client: client, seen: seen, line: "\(tag): refused (\(why))", .refused)
+                notify(review, reason: why, relay: relay)
+                return end
             }
-            return "\(tag): not pending"
+            return .done(DeskEvent("\(tag): not pending", .ended))
         }
-        // A YubiKey request with no YubiKey in the agent fails at once, instead of a dialog that
-        // can only end in an error.
-        let left = max(5, TimeInterval(fresh.expires) - Date().timeIntervalSince1970 - 3)
-        if let key = store.keys.first(where: { $0.name == fresh.key }), !key.isEnclave,
-           let ids = try? agent.identities(), !ids.contains(where: { $0.blob == key.blob }) {
-            // Plugged in but not loaded (yk-load not run, or the YubiKey was unplugged): the card
-            // asks for the PIN, loads it, and the PIN entry counts as Approve.
-            if yubiKeyPlugged() {
-                return await unlockAndSign(fresh, review: review, key: key, relay: relay, client: client, tag: tag,
-                                           note: "The YubiKey is not loaded. Enter its PIN to load it and approve.")
+        guard let key = store.keys.first(where: { $0.name == fresh.key }), let data = Data(base64Encoded: fresh.data) else {
+            return .done(DeskEvent("\(tag): failed (no such key)", .failed))
+        }
+        // A YubiKey request that no card can solve fails at once.
+        if !key.isEnclave, let why = await blocking({ self.missing(key) }) {
+            return await giveUp(fresh, review: review, relay: relay, client: client, seen: seen,
+                                line: "\(tag): \(why.line)", reason: why.reason)
+        }
+
+        let waited = await turn.acquire(expires: seen.deadline)
+        let end = await showCard(fresh, data: data, key: key, seen: seen, relay: relay, client: client, waited: waited)
+        await turn.release()
+
+        switch end {
+        case .signed(let sig, let note):
+            switch await deliver(fresh.id, approve: true, signature: sig, client: client, deadline: seen.deadline) {
+            case .done(let after): return .done(DeskEvent("\(tag): \(after.state)\(note)", after.state == "approved" ? .approved : .ended))
+            case .ended(let why): return .done(ended(tag, why))
+            case .failed(let why): return .done(DeskEvent("\(tag): failed (\(why))", .failed))
             }
-            // Another device was asked too: leave the request to it, and do not deny it for all.
-            if let others = fresh.others, !others.isEmpty { return "\(tag): skipped, YubiKey missing" }
-            approver.tellRefused(review, reason: "the YubiKey for \(key.name) is not in the ssh-agent (plug it in, then add it with ssh-add -s <PKCS#11 library>)")
-            _ = try? await client.answer(fresh.id, approve: false)
-            return "\(tag): YubiKey missing"
+        case .denied: return await deny(fresh.id, client: client, seen: seen, line: "\(tag): denied", .denied)
+        case .timedOut: return .done(DeskEvent("\(tag): no answer at the desk", .ended))
+        case .ended(let why): return .done(ended(tag, why))
+        case .noMorePINs:
+            return await giveUp(fresh, review: review, relay: relay, client: client, seen: seen,
+                                line: "\(tag): YubiKey not loaded", reason: YubiKeyPINTries.limitText)
         }
-        // While the card is up, watch the request: an answer on another device closes it.
-        let ended = EndedFlag()
-        let watcher = Task { [approver] in
+    }
+
+    private func ended(_ tag: String, _ why: String) -> DeskEvent {
+        DeskEvent("\(tag): \(why)", why.hasPrefix("approved") ? .approvedElsewhere : .ended)
+    }
+
+    /// Why no card can help with a request for this YubiKey key, or nil.
+    private func missing(_ key: DeskStore.DeskKey) -> (line: String, reason: String)? {
+        // An agent that does not answer now can answer later: show the card.
+        guard let inAgent = agentKeys(), !inAgent.contains(key.blob) else { return nil }
+        guard yubiKeyPlugged() else {
+            return ("YubiKey missing", "the YubiKey for \(key.name) is not in the ssh-agent (plug it in, then add it with ssh-add -s <PKCS#11 library>)")
+        }
+        return pinTries.exhausted ? ("YubiKey not loaded", YubiKeyPINTries.limitText) : nil
+    }
+
+    /// The YubiKey cannot sign. A request that other devices got too is left to them. Any other
+    /// is denied, so that the client does not wait.
+    private func giveUp(_ r: SignRequest, review: Review, relay: Relay, client: RelayClient, seen: Seen,
+                        line: String, reason: String) async -> End {
+        if let others = r.others, !others.isEmpty {
+            return .done(DeskEvent("\(line), left to \(others.joined(separator: ", "))", .keyMissing))
+        }
+        let end = await deny(r.id, client: client, seen: seen, line: line, .keyMissing)
+        notify(review, reason: reason, relay: relay)
+        return end
+    }
+
+    private func deny(_ id: String, client: RelayClient, seen: Seen, line: String, _ outcome: DeskEvent.Outcome) async -> End {
+        switch await deliver(id, approve: false, client: client, deadline: seen.deadline) {
+        case .done: return .done(DeskEvent(line, outcome))
+        case .ended(let why): return .done(DeskEvent("\(line), but it had ended (\(why))", .ended))
+        case .failed(let why): return .done(DeskEvent("\(line), but the relay did not take the denial (\(why))", .failed))
+        }
+    }
+
+    private enum Delivery {
+        case done(SignRequest)
+        /// The request was over before this answer.
+        case ended(String)
+        case failed(String)
+    }
+
+    /// Posts an answer, and sends the same answer again until the relay takes it or the request's
+    /// time is over. So one lost packet does not cost the owner a second approval.
+    private func deliver(_ id: String, approve: Bool, signature: Data? = nil, client: RelayClient, deadline: Date) async -> Delivery {
+        var wait = resendFirst
+        while true {
+            let error: Error
+            do {
+                return .done(try await client.answer(id, approve: approve, signature: signature))
+            } catch let e as RelayError {
+                if e.status == 409, !e.unsigned, let now = e.current {
+                    // An earlier try got through, and its reply was lost. A request that another
+                    // device approved is "failed" here, so "approved" can only be this answer.
+                    return now.state == (approve ? "approved" : "denied") ? .done(now) : .ended(now.result ?? now.state)
+                }
+                // Any other signed answer is the relay's last word, but for a fault on its side.
+                let again = e.unreachable || e.unsigned || e.status == 429 || (e.status ?? 0) >= 500
+                guard again else { return .failed("\(e)") }
+                error = e
+            } catch {
+                return .failed("\(error)")
+            }
+            guard Date().addingTimeInterval(wait) < deadline else { return .failed("\(error)") }
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            wait = min(wait * 2, 4)
+        }
+    }
+
+    /// Shows the notice of a refused request, without making anything wait for it: a card closes
+    /// it, and a relay gets one notice a minute. The log has every refused request.
+    private func notify(_ review: Review, reason: String, relay: Relay) {
+        let show: Bool = locked { s in
+            guard Date() >= s.nextNotice[relay.rk] ?? .distantPast else { return false }
+            s.nextNotice[relay.rk] = Date().addingTimeInterval(60)
+            return true
+        }
+        guard show else { return }
+        Task { [self] in
+            await turn.acquire(expires: .distantFuture, isNotice: true)
+            let closer = Task {
+                while !Task.isCancelled {
+                    if await turn.cardWaits { approver.dismiss() }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            await blocking { self.approver.tellRefused(review, reason: reason) }
+            closer.cancel()
+            await closer.value
+            await turn.release()
+        }
+    }
+
+    // MARK: The card
+
+    private enum CardEnd {
+        /// The signature, and a note for the log.
+        case signed(Data, String)
+        case denied
+        case timedOut
+        case ended(String)
+        case noMorePINs
+    }
+
+    /// Shows the card and signs. The caller holds the card turn. While the card or a Touch ID
+    /// prompt is up, a watcher closes it when the request ends elsewhere.
+    private func showCard(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, seen: Seen, relay: Relay,
+                          client: RelayClient, waited: Bool) async -> CardEnd {
+        // Another card was up before this one: the request may be over. Every other card waits
+        // now, so a relay that does not answer costs no time after the deadline, and 1 s before it.
+        guard seen.deadline.timeIntervalSinceNow > Self.minCardTime else { return .timedOut }
+        if waited, let why = await endedNow(r.id, client: client, within: Self.checkTime) { return .ended(why) }
+        let ended = EndedFlag(), prompt = TouchIDPrompt()
+        let watcher = Task { [approver, watchInterval] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: watchInterval)
                 if Task.isCancelled { return }
-                if let now = try? await client.fetch(fresh.id).request(), now.state != "pending" {
-                    ended.set(now.result ?? now.state)
-                    approver.dismiss()
-                    return
-                }
+                if ended.value == nil, let why = await self.endedNow(r.id, client: client) { ended.set(why) }
+                guard ended.value != nil, !Task.isCancelled else { continue }
+                prompt.cancel()
+                approver.dismiss()
             }
         }
-        let approved = approver.ask(review, request: fresh, timeout: left)
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seen.deadline.timeIntervalSinceNow) * 1_000_000_000))
+            if !Task.isCancelled { prompt.cancel() }
+        }
+        let end = await askAndSign(r, data: data, key: key, seen: seen, relay: relay, ended: ended, prompt: prompt)
         watcher.cancel()
-        if let why = ended.value { return "\(tag): \(why)" }
-        guard approved else {
-            _ = try? await client.answer(fresh.id, approve: false)
-            return "\(tag): denied"
-        }
+        timer.cancel()
+        // A late dismiss() must not close the next card.
+        await watcher.value
+        await timer.value
+        return ended.value.map { .ended($0) } ?? end
+    }
+
+    /// Why the request is over, or nil while it is pending or the relay does not say.
+    private func endedNow(_ id: String, client: RelayClient) async -> String? {
         do {
-            guard let key = store.keys.first(where: { $0.name == fresh.key }), let data = Data(base64Encoded: fresh.data) else {
-                throw KeyError("no such key")
-            }
-            // The YubiKey signs after a touch, or the Mac's Secure Enclave after Touch ID.
-            let sig: Data
-            if key.isEnclave {
-                sig = try signature(fresh, data: data, key: key, review: review, relay: relay)
-            } else {
-                do { sig = try signature(fresh, data: data, key: key, review: review, relay: relay) } catch {
-                    // A YubiKey that forgot its PIN (it was unplugged) refuses to sign. Reloading
-                    // with the PIN fixes that. A missed touch fails the same way: reloading does no harm.
-                    guard yubiKeyPlugged() else { throw error }
-                    return await unlockAndSign(fresh, review: review, key: key, relay: relay, client: client, tag: tag,
-                                               note: "The YubiKey did not sign. If it forgot its PIN, enter the PIN to reload it, then touch it.")
-                }
-            }
-            let after = try await client.answer(fresh.id, approve: true, signature: sig)
-            return "\(tag): \(after.state)\(forTime(review))"
+            let now = try await client.fetch(id).request()
+            return now.state == "pending" ? nil : now.result ?? now.state
         } catch {
-            return "\(tag): failed (\(error))"
+            guard let e = error as? RelayError, e.status == 404, !e.unsigned else { return nil }
+            return "ended"
         }
     }
-}
 
-extension DeskSigner {
+    /// The same, but nil when the relay did not answer in time.
+    private func endedNow(_ id: String, client: RelayClient, within seconds: TimeInterval) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask { await self.endedNow(id, client: client) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
+    /// One round for each action of the owner: a card, or a card with a PIN field, then the
+    /// signature. When a signature fails, the card comes back and says why. Nothing is tried
+    /// again without a new Approve.
+    private func askAndSign(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, seen: Seen, relay: Relay,
+                            ended: EndedFlag, prompt: TouchIDPrompt) async -> CardEnd {
+        // Not nil: the next card asks for the PIN.
+        var pinNote: String?
+        if !key.isEnclave, let inAgent = await blocking({ self.agentKeys() }), !inAgent.contains(key.blob) {
+            pinNote = "The YubiKey is not loaded. Enter its PIN to load it and approve."
+            let failed = pinTries.failed
+            if failed > 0 {
+                pinNote = "That did not work before: \(failed) wrong PIN \(failed == 1 ? "try" : "tries"). The YubiKey locks after 3 wrong PINs. Enter its PIN to load it and approve."
+            }
+        }
+        var problem: String?
+        while ended.value == nil {
+            if pinNote != nil, !pinTries.mayTry {
+                // Another PIN is on its way to the YubiKey (from the window). It can be the right one.
+                while !pinTries.mayTry, !pinTries.exhausted {
+                    guard ended.value == nil, seen.deadline.timeIntervalSinceNow > Self.minCardTime else { return .timedOut }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if await blocking({ self.agentKeys() })?.contains(key.blob) == true { pinNote = nil }
+            }
+            let left = seen.deadline.timeIntervalSinceNow - Self.minCardTime
+            guard left > 0 else { return .timedOut }
+            var review = review(r, seen: seen, relay: relay, offer: true)
+            if let problem {
+                review.rows.insert(.init("exclamationmark.triangle.fill", "Not signed", problem, .warning), at: 0)
+            }
+            let card = review
+            var loaded = false
+            if let note = pinNote {
+                guard pinTries.mayTry else { return .noMorePINs }
+                switch await blocking({ self.approver.askPIN(card, request: r, timeout: left, note: note) }) {
+                case .denied: return .denied
+                case .timedOut: return .timedOut
+                case .pin(let pin):
+                    // The request ended while the owner typed: do not spend a PIN try on it.
+                    if ended.value != nil { return .timedOut }
+                    if let err = await blocking({ self.pinTries.attempt { self.loadYubiKey(pin, self.agent.socketPath) } }) {
+                        pinNote = "That did not work (\(err))."
+                            + (YubiKeyLoader.usedPIN(err) ? " Check the PIN: the YubiKey locks after 3 wrong PINs." : "")
+                        continue
+                    }
+                    pinNote = nil
+                    loaded = true
+                }
+            } else {
+                switch await blocking({ self.approver.ask(card, request: r, timeout: left) }) {
+                case .denied: return .denied
+                case .timedOut: return .timedOut
+                case .approved: break
+                }
+            }
+            if ended.value != nil { break }
+            let duration = approver.pickedDuration() ?? card.durations.first
+            // The YubiKey signs after a touch, or the Mac's Secure Enclave after Touch ID.
+            let signed = await blocking {
+                Result { try self.signature(r, data: data, key: key, review: card, relay: relay, duration: duration, prompt: prompt) }
+            }
+            switch signed {
+            case .success(let sig):
+                let time = card.durations.isEmpty ? "" : duration.map { " for \(Review.durationLabel($0))" } ?? ""
+                return .signed(sig, time + (loaded ? " (YubiKey loaded)" : ""))
+            case .failure(let error):
+                problem = "\(error)"
+                // A YubiKey that forgot its PIN (it was unplugged) refuses to sign. Loading it
+                // with the PIN fixes that. A missed touch fails the same way: loading does no harm.
+                if !key.isEnclave, !loaded, pinTries.mayTry, yubiKeyPlugged() {
+                    problem = nil
+                    pinNote = "The YubiKey did not sign. If it forgot its PIN, enter the PIN to reload it, then touch it."
+                }
+            }
+        }
+        return .timedOut
+    }
+
     /// What Approve sends: a signature over `data`, or for a certificate method (`yk-ca`) the
     /// certificate for the time picked on the card, signed by the same key.
-    func signature(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, review: Review, relay: Relay) throws -> Data {
-        let sign: (Data) throws -> Data = { [store, agent] bytes in
-            if key.isEnclave {
-                return try store.enclaveSign(key.name, bytes, reason: "approve \(review.kindLabel.lowercased()): \(review.title)")
-            }
-            return try agent.sign(key: key.blob, data: bytes)
+    private func signature(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, review: Review, relay: Relay,
+                           duration: Int?, prompt: TouchIDPrompt) throws -> Data {
+        let sign: (Data) throws -> Data = { [self] bytes in
+            guard key.isEnclave else { return try agent.sign(key: key.blob, data: bytes) }
+            let ctx = makeContext()
+            guard prompt.begin(ctx) else { throw KeyError("The request ended.") }
+            defer { prompt.end() }
+            let reason = "approve \(review.kindLabel.lowercased()): \(review.title)"
+            if let enclaveSign { return try enclaveSign(key.name, bytes, reason, ctx) }
+            return try store.enclaveSign(key.name, bytes, reason: reason, context: ctx)
         }
         guard let ca = Checks.check(for: key.name) as? SSHCertCheck else { return try sign(data) }
-        return try ca.certificate(request: r, data: data, relayName: relay.name,
-                                  duration: approver.pickedDuration() ?? review.durations.first, caKey: key.blob, sign: sign)
-    }
-
-    /// " for 15 min" after a certificate approval, for the log. Empty for other methods.
-    func forTime(_ review: Review) -> String {
-        guard !review.durations.isEmpty, let d = approver.pickedDuration() ?? review.durations.first else { return "" }
-        return " for \(Review.durationLabel(d))"
-    }
-
-    /// Asks for the YubiKey PIN on the card, loads the YubiKey, and signs. At most
-    /// YubiKeyLoader.maxTries PINs, so a typo cannot lock the PIN (3 wrong ones do).
-    func unlockAndSign(_ r: SignRequest, review: Review, key: DeskStore.DeskKey, relay: Relay, client: RelayClient,
-                       tag: String, note first: String) async -> String {
-        var note = first
-        for attempt in 1...YubiKeyLoader.maxTries {
-            let left = max(5, TimeInterval(r.expires) - Date().timeIntervalSince1970 - 3)
-            // An answer on another device closes the PIN card too.
-            let ended = EndedFlag()
-            let watcher = Task { [approver, watchInterval] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: watchInterval)
-                    if Task.isCancelled { return }
-                    if let now = try? await client.fetch(r.id).request(), now.state != "pending" {
-                        ended.set(now.result ?? now.state)
-                        approver.dismiss()
-                        return
-                    }
-                }
-            }
-            let answer = approver.askPIN(review, request: r, timeout: left, note: note)
-            watcher.cancel()
-            if let why = ended.value { return "\(tag): \(why)" }
-            guard let pin = answer, !pin.isEmpty else {
-                if let others = r.others, !others.isEmpty { return "\(tag): PIN not entered, left to \(others.joined(separator: ", "))" }
-                _ = try? await client.answer(r.id, approve: false)
-                return "\(tag): denied"
-            }
-            if let err = loadYubiKey(pin, agent.socketPath) {
-                note = attempt < YubiKeyLoader.maxTries
-                    ? "That did not work (\(err)). Check the PIN: the YubiKey locks after 3 wrong PINs."
-                    : ""
-                continue
-            }
-            guard let data = Data(base64Encoded: r.data) else { return "\(tag): failed (bad data)" }
-            do {
-                let sig = try signature(r, data: data, key: key, review: review, relay: relay)
-                let after = try await client.answer(r.id, approve: true, signature: sig)
-                return "\(tag): \(after.state)\(forTime(review)) (YubiKey loaded)"
-            } catch {
-                return "\(tag): failed after loading (\(error))"
-            }
-        }
-        if let others = r.others, !others.isEmpty { return "\(tag): YubiKey not loaded, left to \(others.joined(separator: ", "))" }
-        _ = try? await client.answer(r.id, approve: false)
-        return "\(tag): YubiKey not loaded"
+        return try ca.certificate(request: r, data: data, relayName: relay.name, duration: duration, caKey: key.blob, sign: sign)
     }
 }
 
@@ -1084,17 +1798,26 @@ public struct DialogApprover: DeskApprover {
         return lines.joined(separator: "\n")
     }
 
-    public func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool {
+    public func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
+        // Deny is the cancel button, so it ends the dialog with error -128.
         let script = """
         on run argv
-          set r to display dialog (item 1 of argv) with title "SE Sign Desk" buttons {"Deny", "Approve"} \
+          try
+            set r to display dialog (item 1 of argv) with title "SE Sign Desk" buttons {"Deny", "Approve"} \
         default button "Deny" cancel button "Deny" \(iconClause(3, fallback: "caution")) giving up after (item 2 of argv as integer)
+          on error number -128
+            return "Deny"
+          end try
           if gave up of r then return "timeout"
           return button returned of r
         end run
         """
         let how = request.key.hasPrefix("mac-") ? "Approve, then use Touch ID." : "Approve, then touch the YubiKey."
-        return run(script, [Self.text(review) + "\n\n" + how, String(Int(timeout)), iconPath ?? ""]) == "Approve"
+        switch run(script, [Self.text(review) + "\n\n" + how, String(Int(timeout)), iconPath ?? ""]) {
+        case "Approve": return .approved
+        case "Deny": return .denied
+        default: return .timedOut // It gave up, or the dialog could not show.
+        }
     }
 
     public func tellRefused(_ review: Review, reason: String) {
