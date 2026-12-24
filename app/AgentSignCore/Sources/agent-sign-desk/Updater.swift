@@ -123,7 +123,6 @@ enum UpdateLogic {
     }
 }
 
-#if os(macOS)
 struct UpdateError: Error, CustomStringConvertible {
     let description: String
     /// True: a check refused the commit (not signed, rewritten). False: a step failed.
@@ -136,6 +135,7 @@ struct UpdateError: Error, CustomStringConvertible {
     static func text(_ e: Error) -> String { (e as? UpdateError)?.description ?? e.localizedDescription }
 }
 
+#if os(macOS)
 /// Lets an update replace the app only while the desk works on no request: no approval card is
 /// open then, and nothing is being signed or answered. A poll or a key sync can still run: a
 /// restart does no harm to those. The gate also waits for a key change, because a restart in the

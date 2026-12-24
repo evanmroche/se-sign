@@ -1,3 +1,4 @@
+#if os(macOS)
 import AgentSignCore
 import CryptoKit
 import Foundation
@@ -116,3 +117,4 @@ struct UploadKey {
         try d.save(dir)
     }
 }
+#endif
