@@ -35,7 +35,7 @@ const (
 	sizeofVnodePath = 2352
 	offCdirPath     = 152 // proc_vnodepathinfo.pvi_cdir.vip_path
 	maxPath         = 1024
-	maxArgs         = 256 << 10
+	maxArgs         = 1 << 20 // ARG_MAX. The kernel refuses a larger buffer.
 )
 
 // peerCred reads the uid and the pid of the peer from the kernel (LOCAL_PEERCRED and
@@ -104,11 +104,13 @@ func sysctl(mib []int32, buf []byte) (int, error) {
 	return int(n), nil
 }
 
-// procArgs reads kern.procargs2 of pid.
+// procArgs reads kern.procargs2 of pid. When the buffer is too small, the kernel fills it with
+// the end of the data, without an error. The caller could then choose the exec path that the
+// phone shows, or a part of its environment would show there. So a full buffer gives nothing.
 func procArgs(pid int) (exe, cmdline string) {
 	buf := make([]byte, maxArgs)
 	n, err := sysctl([]int32{ctlKern, kernProcArgs2, int32(pid)}, buf)
-	if err != nil || n < 4 {
+	if err != nil || n < 4 || n == len(buf) {
 		return "", ""
 	}
 	return parseProcArgs(buf[:n])

@@ -3,6 +3,8 @@
 package caller
 
 import (
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -14,8 +16,8 @@ import (
 )
 
 // dialSelf opens a Unix socket pair inside this process and returns the
-// accepted side.
-func dialSelf(t *testing.T) *net.UnixConn {
+// accepted side. It first gives the other side to then.
+func dialSelf(t *testing.T, then ...func(net.Conn)) *net.UnixConn {
 	t.Helper()
 	// t.TempDir can exceed the 104-byte socket path limit on macOS.
 	dir, err := os.MkdirTemp("/tmp", "agent-sign-caller-")
@@ -39,6 +41,9 @@ func dialSelf(t *testing.T) *net.UnixConn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
+	for _, f := range then {
+		f(d)
+	}
 	return c.(*net.UnixConn)
 }
 
@@ -176,5 +181,107 @@ func TestGetChildEmptyArgv0(t *testing.T) {
 	exe, cmdline := procArgs(cmd.Process.Pid)
 	if exe != "/bin/sleep" || cmdline != " 30" {
 		t.Fatalf("exe %q cmdline %q", exe, cmdline)
+	}
+}
+
+// TestMain lets a test start this binary as a program that copies its input. The kernel hides
+// the environment of the programs of macOS, so they cannot stand in for it.
+func TestMain(m *testing.M) {
+	if os.Getenv("AGENT_SIGN_TEST_CAT") == "1" {
+		io.Copy(os.Stdout, os.Stdin)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// startCat runs name, a path of this binary, and waits until it copies its input. The new
+// process image is then in place.
+func startCat(t *testing.T, name string, env []string, args ...string) int {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Env = append([]string{"AGENT_SIGN_TEST_CAT=1"}, env...)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	if _, err := in.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	return cmd.Process.Pid
+}
+
+// The kernel gives only the end of the arguments and the environment when the buffer is too
+// small. An argument or a secret from the environment then looks like the exec path.
+func TestProcArgsLong(t *testing.T) {
+	many := func(format string, bytes int) []string {
+		out := make([]string, bytes/1000)
+		for i := range out {
+			out[i] = fmt.Sprintf(format, i) + strings.Repeat("y", 985)
+		}
+		return out
+	}
+	cat := os.Args[0]
+	for _, c := range []struct {
+		name      string
+		args, env int
+	}{
+		{"arguments", 600_000, 0},
+		{"environment", 0, 600_000},
+		// Close to ARG_MAX (1 MiB), because the pointers count too.
+		{"both", 500_000, 500_000},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pid := startCat(t, cat, many("TOKEN%d=", c.env), many("arg%d", c.args)...)
+			exe, cmdline := procArgs(pid)
+			if exe != cat || !strings.HasPrefix(cmdline, cat) {
+				t.Fatalf("exe %.60q cmdline %.60q", exe, cmdline)
+			}
+			if strings.Contains(cmdline, "TOKEN") || len(cmdline) > maxCmdline {
+				t.Fatalf("cmdline of %d bytes: %.60q", len(cmdline), cmdline)
+			}
+		})
+	}
+}
+
+func TestProcArgsSpacesAndUnicode(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "ä b", "日本 tool")
+	if err := os.Mkdir(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pid := startCat(t, name, nil, "c d", "ü")
+	if exe, cmdline := procArgs(pid); exe != name || cmdline != name+" c d ü" {
+		t.Errorf("exe %q cmdline %q", exe, cmdline)
+	}
+	if c := chain(pid); len(c) < 2 || c[0] != "日本 tool" {
+		t.Errorf("chain %q", c)
+	}
+}
+
+// The kernel forgets the pid of a peer that has closed the socket. Such a caller is refused.
+func TestGetPeerThatEnded(t *testing.T) {
+	c := dialSelf(t, func(peer net.Conn) { peer.Close() })
+	if info, err := Get(c); err == nil {
+		t.Fatalf("a caller that is gone gave %+v", info)
+	}
+	if _, err := PeerUID(c); err == nil {
+		t.Fatal("a caller that is gone gave a uid")
 	}
 }
