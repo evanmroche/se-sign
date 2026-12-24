@@ -15,6 +15,7 @@ let package = Package(
         // The Mac as a second signer, with the YubiKey (design: "Several signer devices").
         .executableTarget(name: "se-sign-desk", dependencies: ["SESignCore"]),
         .testTarget(name: "SESignCoreTests", dependencies: ["SESignCore"]),
+        .testTarget(name: "SESignDeskTests", dependencies: ["se-sign-desk"]),
     ],
     swiftLanguageVersions: [.v5]
 )
