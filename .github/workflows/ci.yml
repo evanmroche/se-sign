@@ -229,6 +229,8 @@ jobs:
           fi
           grep -E "RelayIntegrationTests testGitSignatureEndToEnd.* passed" "$RUNNER_TEMP/swift.log"
       - name: Build the desk app as its updater does
+        # From here on, each step runs after a failure too, so one run shows every failure.
+        if: ${{ !cancelled() }}
         run: |
           ./install.sh --mac --stage "$RUNNER_TEMP/stage" --commit "$GITHUB_SHA"
           app="$RUNNER_TEMP/stage/Agent Sign Desk.app"
@@ -236,6 +238,7 @@ jobs:
           mkdir "$RUNNER_TEMP/desk-home"
           AGENT_SIGN_DESK_HOME="$RUNNER_TEMP/desk-home" "$app/Contents/MacOS/agent-sign-desk" list
       - name: Install XcodeGen
+        if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
@@ -243,12 +246,14 @@ jobs:
           unzip -q xcodegen.zip
           echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Build the iPhone app for the simulator, unsigned
+        if: ${{ !cancelled() }}
         env:
           # Apple takes uploads from Xcode 26 or later only. The default of this image is 16.4.
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         # No dotfile in CI, so build.sh uses the values in app/build.env.example.
         run: app/build.sh sim | tail -n 60
       - name: Archive the iPhone app as for the App Store, unsigned
+        if: ${{ !cancelled() }}
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: app/build.sh archive-check | tail -n 80
