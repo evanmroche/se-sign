@@ -83,7 +83,7 @@ final class AppModel: ObservableObject {
                 if made.contains("transport") && !Store.relays.isEmpty { notice! += " Pair each relay again." }
             }
         } catch {
-            notice = "Key creation failed: \(error.localizedDescription)"
+            notice = "Key creation failed: \(error)"
         }
         reloadKeys()
         reload()
@@ -100,7 +100,7 @@ final class AppModel: ObservableObject {
             Store.log("Replaced the signing keys")
             notice = "New keys made. Install the new public keys on each host and on GitHub."
         } catch {
-            notice = "Key creation failed: \(error.localizedDescription)"
+            notice = "Key creation failed: \(error)"
         }
         reloadKeys()
         reload()
@@ -122,7 +122,7 @@ final class AppModel: ObservableObject {
         do {
             try Keys.create(key)
         } catch {
-            return "Key creation failed: \(error.localizedDescription)"
+            return "Key creation failed: \(error)"
         }
         Store.log("Created key \(name)")
         reloadKeys()
