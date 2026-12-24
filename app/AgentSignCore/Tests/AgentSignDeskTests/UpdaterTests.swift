@@ -357,6 +357,49 @@ final class UpdateWorkerTests: XCTestCase {
         }
     }
 
+    /// The whole update with the real tools: git, tar, install.sh, swift, and codesign. It takes minutes,
+    /// so it runs only with AGENT_SIGN_TEST_BUILD=1. It never restarts anything, and never runs launchctl.
+    func testARealBuildInstallsAndRollsBack() throws {
+        guard ProcessInfo.processInfo.environment["AGENT_SIGN_TEST_BUILD"] == "1" else { throw XCTSkip("AGENT_SIGN_TEST_BUILD is not 1: the real build takes minutes") }
+        // app/AgentSignCore/Tests/AgentSignDeskTests/UpdaterTests.swift
+        let root = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { u, _ in u.deletingLastPathComponent() }
+        let ids = try sh(repoScript + """
+        git -C '\(root.path)' archive HEAD | tar -x -f -; s k1 > allowed_signers
+        git clone -q . ../clone; c k1 'Agent Sign release: 9.8.7'
+        """)
+        try pin("k1")
+        var s = source(ids[0])
+        s.repo = dir.appendingPathComponent("clone").path
+        try UpdateWorker.writeSource(s, commit: ids[0])
+        try makeApp(installed, commit: ids[0])
+
+        XCTAssertEqual(try UpdateWorker.check(s, pending: nil).target, .init(commit: ids[1], release: "9.8.7"))
+        let base = try UpdateWorker.trusted(s, stamped: ids[0], commit: ids[1])
+        let tree = dir.appendingPathComponent("tree"), stage = UpdateWorker.newStage(next: installed)
+        try UpdateWorker.extract(base, commit: ids[1], into: tree)
+        let app = try UpdateWorker.build(tree: tree, stage: stage, commit: ids[1])
+        try UpdateWorker.selfCheck(app, commit: ids[1])
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.home.appendingPathComponent("Library/LaunchAgents").path))
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.home.appendingPathComponent("Applications").path))
+
+        // One changed file, and the real codesign refuses the app.
+        let bad = dir.appendingPathComponent("bad.app")
+        try fm.copyItem(at: app, to: bad)
+        try Data("x".utf8).write(to: bad.appendingPathComponent("Contents/Resources/MenuBarIcon.png"))
+        XCTAssertThrowsError(try UpdateWorker.selfCheck(bad, commit: ids[1])) { XCTAssertTrue("\($0)".contains("code signature"), "\($0)") }
+
+        try UpdateWorker.replace(installed, with: app, base: base, commit: ids[1], proven: true)
+        XCTAssertNoThrow(try UpdateWorker.selfCheck(installed, commit: ids[1]))
+        XCTAssertTrue(isApp(previous, ids[0]))
+        XCTAssertEqual(try storedCommit(), ids[1])
+
+        for _ in 0..<UpdateLogic.crashLoopLaunches { XCTAssertFalse(UpdateWorker.noteLaunch(installed: installed)) }
+        XCTAssertTrue(UpdateWorker.noteLaunch(installed: installed))
+        XCTAssertTrue(isApp(installed, ids[0]))
+        XCTAssertEqual(try storedCommit(), ids[0])
+        XCTAssertEqual(UpdateWorker.failedCommit(), ids[1])
+    }
+
     // MARK: Swap and rollback
 
     func testReplaceKeepsTheReplacedApp() throws {
