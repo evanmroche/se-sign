@@ -370,7 +370,7 @@ Linux only:
 | `/etc/systemd/system/agent-sign.service`, `agent-sign.service.d/apns.conf` | The unit, and the drop-in for the APNs key |
 | `/usr/local/sbin/agent-sign-update`, `/etc/systemd/system/agent-sign-update.{service,timer}` | The updater |
 | `/etc/systemd/system/agent-sign-update-request.{path,service}` | They start the updater when a paired device asks |
-| `/etc/systemd/system/agent-sign-update-recover.service` | At boot: rolls back an install that a power loss interrupted, and writes the state |
+| `/etc/systemd/system/agent-sign-update-recover.service` | At boot and after a failed update: rolls back an install that a power loss or a kill interrupted, and writes the state |
 | `/run/agent-sign/update-request` | The request of a paired device |
 | `/run/agent-sign-update/status.json` | The state of the updater, for the relay |
 | `/etc/agent-sign/update/` | The updater's source, installed commit, pinned `allowed_signers`, and the results of its checks |
