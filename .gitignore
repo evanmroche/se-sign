@@ -13,3 +13,8 @@ app/*/*.entitlements
 .build/
 .swiftpm/
 Package.resolved
+# Keys, profiles, and packages for App Store Connect
+*.p8
+*.mobileprovision
+*.ipa
+*.xcarchive
