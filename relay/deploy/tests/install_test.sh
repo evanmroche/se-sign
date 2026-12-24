@@ -5,7 +5,8 @@
 # shellcheck disable=SC2016,SC2317,SC2329
 set -euo pipefail
 deploy=$(cd "$(dirname "$0")/.." && pwd)
-command -v sha256sum >/dev/null || { echo "SKIP: install.sh needs sha256sum (Linux)"; exit 0; }
+# macOS 15 has sha256sum too, but no GNU stat and sed.
+[ "$(uname)" = Linux ] || { echo "SKIP: install.sh is for Linux"; exit 0; }
 umask 022
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
