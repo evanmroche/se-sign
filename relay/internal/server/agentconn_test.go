@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,16 +117,35 @@ func TestEarlyMessageIsKept(t *testing.T) {
 	}
 }
 
+// unixPair returns both ends of one connection.
+func unixPair(t *testing.T) (client net.Conn, relay *net.UnixConn) {
+	t.Helper()
+	sock := filepath.Join(shortDir(t), "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	client = dialAgent(t, sock)
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, c.(*net.UnixConn)
+}
+
 func TestApprovedReplyNotDelivered(t *testing.T) {
 	for _, approve := range []bool{true, false} {
 		h := newHarness(t, nil)
 		h.pair()
-		c := dialAgent(t, h.sock)
+		c, relay := unixPair(t)
+		go h.s.handleAgentConn(relay)
 		data := []byte("lost")
 		sendFrame(t, c, signMsg(h.loginPub, data))
 		r := h.waitPending(1)[0]
-		// The relay cannot write to c any more, but it still sees an open connection.
-		if err := c.(*net.UnixConn).CloseRead(); err != nil {
+		// The relay cannot write any more, but it still sees an open client. This end is the
+		// relay's own, because macOS does not fail a write to a client that only stopped reading.
+		if err := relay.CloseWrite(); err != nil {
 			t.Fatal(err)
 		}
 		sig := ""
