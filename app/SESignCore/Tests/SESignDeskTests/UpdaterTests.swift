@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import XCTest
+@testable import SESignCore
 @testable import se_sign_desk
 
 /// The header lines of a well formed commit.
@@ -239,7 +240,7 @@ final class UpdateWorkerTests: XCTestCase {
     /// message can look like a commit of its own.
     func testAVeryLongCommitIsNoRelease() throws {
         let tail = commitHeaders + "\nSE Sign release: x\n"
-        let limit = UpdateWorker.outputLimit
+        let limit = ToolRunner.outputLimit
         let ids = try sh(repoScript + """
         { printf 'Fix a typo\\n\\n'; head -c \(limit) /dev/zero | tr '\\0' a; printf '\\n%s\\n\\nSE Sign release: x\\n' '\(commitHeaders.dropLast())'
           head -c \(limit - tail.utf8.count) /dev/zero | tr '\\0' '\\n'; } > ../msg
@@ -255,7 +256,7 @@ final class UpdateWorkerTests: XCTestCase {
     }
 
     func testStdoutIsWholeOrNothing() {
-        let e = ["PATH": "/usr/bin:/bin"], limit = UpdateWorker.outputLimit
+        let e = ["PATH": "/usr/bin:/bin"], limit = ToolRunner.outputLimit
         func bytes(_ n: Int) -> (status: Int32, count: Int) {
             let r = UpdateWorker.spawn("/bin/sh", ["-c", "head -c \(n) /dev/zero"], env: e, timeout: 30, stdoutOnly: true)
             return (r.status, r.raw.count)
