@@ -268,6 +268,31 @@ final class DeskQueueTests: XCTestCase {
         XCTAssertEqual(r[store.relays[1].rk], true)
     }
 
+    /// A relay that stays off gives one log line, one more for each new reason, a reminder, and
+    /// one line when it is back.
+    func testAFailingRelayDoesNotFillTheLog() async throws {
+        let h = try relay("off")
+        FakeRelays.locked { h.script = { _ in .lost(0) } }
+        let d = desk()
+        d.unreachableFirst = 0
+        d.unreachableMax = 0
+        var lines: [String] = []
+        for _ in 0..<5 { lines += await d.pollOnce() }
+        XCTAssertEqual(lines.count, 1, "\(lines)")
+        XCTAssertEqual(d.takeResults().reachable.values.first, false)
+        FakeRelays.locked { h.script = { $0.path == "/v1/requests" ? .proxy(502) : nil } }
+        lines = []
+        for _ in 0..<5 { lines += await d.pollOnce() }
+        XCTAssertEqual(lines.filter { $0.contains("HTTP 502") }.count, 1, "\(lines)")
+        d.pollErrorEvery = 0
+        lines = await d.pollOnce()
+        XCTAssertEqual(lines.filter { $0.contains("HTTP 502") }.count, 1, "\(lines)")
+        FakeRelays.locked { h.script = nil }
+        lines = []
+        for _ in 0..<3 { lines += await d.pollOnce() }
+        XCTAssertEqual(lines, ["off: the relay answers again"])
+    }
+
     /// While a card is up: polls and presence go on, and a request of another relay that fails
     /// its checks is denied at once.
     func testAnOpenCardHoldsUpNoPollPresenceOrDenial() async throws {

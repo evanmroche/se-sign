@@ -113,6 +113,10 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 	// Every file and socket the daemon makes starts private. The agent socket
 	// is opened to its group below.
 	syscall.Umask(0o077)
+	// Before anything can fail: launchd starts a relay that fails again and again.
+	if err := trimLog(defaultLog(), os.Stderr); err != nil {
+		logger.Printf("cannot cut the log file: %v", err)
+	}
 
 	cfg, err := server.LoadConfig(cfgPath)
 	if err != nil {

@@ -36,6 +36,8 @@ if ProcessInfo.processInfo.environment["SESIGN_ASKPASS"] == "1" {
 signal(SIGPIPE, SIG_IGN)
 // One line at a time to the log, even when stdout is a file (the LaunchAgent's log).
 setvbuf(stdout, nil, _IOLBF, 0)
+// launchd never rotates the LaunchAgent's log, and starts a desk that fails again and again.
+DeskLog.trim(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/se-sign-desk.log").path)
 let args = Array(CommandLine.arguments.dropFirst())
 let store = DeskStore()
 // What a call shows about a relay's signature version goes to relays.json, not to the iPhone's store.
