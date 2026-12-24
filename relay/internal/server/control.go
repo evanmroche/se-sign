@@ -2,28 +2,33 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io/fs"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/evanmroche/se-sign/relay/internal/apns"
 	"github.com/evanmroche/se-sign/relay/internal/caller"
 )
 
 // The control socket protocol. The client sends one line: "pair", "unpair",
-// "unpair <device>", "devices", or "status". The daemon answers with one JSON
-// line and closes:
+// "unpair <device>", "devices", "status", or "health". The daemon answers with
+// one JSON line and closes:
 //
 //	pair:    {"ok":true,"link":"sesign://pair?..."}
 //	unpair:  {"ok":true}
-//	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...}]}
+//	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...,
+//	          "push_ok":false,"push_at":...,"push_error":"<text>"}]}
 //	status:  {"ok":true,"pending":0}
+//	health:  {"ok":true,"problems":["<text>",...]}
 //	error:   {"ok":false,"error":"<text>"}
 
 // ControlReply is the daemon's answer on the control socket.
@@ -32,8 +37,10 @@ type ControlReply struct {
 	Link    string        `json:"link,omitempty"`
 	Devices *[]DeviceInfo `json:"devices,omitempty"`
 	// Pending is the number of requests that wait for a device. Only status sets it.
-	Pending *int   `json:"pending,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Pending *int `json:"pending,omitempty"`
+	// Problems lists what is known to be wrong. Only health sets it.
+	Problems *[]string `json:"problems,omitempty"`
+	Error    string    `json:"error,omitempty"`
 }
 
 // DeviceInfo describes one paired device on the control socket.
@@ -43,17 +50,15 @@ type DeviceInfo struct {
 	Keys        []string `json:"keys"`
 	Push        bool     `json:"push"`
 	Paired      int64    `json:"paired"`
+	// The last push to this device since the relay started. Left out when there was none.
+	PushOK    *bool  `json:"push_ok,omitempty"`
+	PushAt    int64  `json:"push_at,omitempty"`
+	PushError string `json:"push_error,omitempty"`
 }
 
 // ServeControl accepts control connections until the listener closes.
 func (s *Server) ServeControl(l net.Listener) error {
-	for {
-		c, err := l.Accept()
-		if err != nil {
-			return err
-		}
-		go s.handleControl(c)
-	}
+	return s.acceptLoop(l, "control", s.handleControl)
 }
 
 func (s *Server) handleControl(c net.Conn) {
@@ -105,6 +110,9 @@ func (s *Server) handleControl(c net.Conn) {
 	case cmd == "status":
 		n := s.PendingCount()
 		reply(ControlReply{OK: true, Pending: &n})
+	case cmd == "health":
+		list := s.Problems()
+		reply(ControlReply{OK: true, Problems: &list})
 	default:
 		reply(ControlReply{Error: "unknown command"})
 	}
@@ -115,6 +123,7 @@ func (s *Server) handleControl(c net.Conn) {
 func (s *Server) PendingCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expireLocked(s.Now())
 	n := 0
 	for _, r := range s.reqs {
 		if r.State == StatePending {
@@ -127,13 +136,17 @@ func (s *Server) PendingCount() int {
 // NewPairLink makes a new one-time code, valid 10 minutes, that replaces any
 // earlier one, and returns the sesign://pair link.
 func (s *Server) NewPairLink() (string, error) {
+	if p := s.cfg.pairProblem(); p != "" {
+		return "", errors.New("the app would refuse the link. Fix the config and restart the relay: " + p)
+	}
 	code := make([]byte, 16)
 	if _, err := rand.Read(code); err != nil {
 		return "", err
 	}
 	s.mu.Lock()
 	s.code = code
-	s.codeExp = s.Now().Add(pairCodeLifetime)
+	// Round(0) drops the monotonic clock, which stops while the machine sleeps.
+	s.codeExp = s.Now().Round(0).Add(pairCodeLifetime)
 	s.mu.Unlock()
 	enc := base64.RawURLEncoding
 	link := "sesign://pair?v=1" +
@@ -152,16 +165,11 @@ func (s *Server) NewPairLink() (string, error) {
 func (s *Server) Unpair() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := os.Remove(s.pairingPath())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	s.devices = nil
 	s.code = nil
+	err := s.removeLocked(s.devices)
 	s.failAllLocked("unpaired")
-	s.prunePresenceLocked()
 	s.Log.Printf("unpaired every device")
-	return nil
+	return err
 }
 
 // UnpairDevice removes the device with this name and fails its pending
@@ -169,48 +177,187 @@ func (s *Server) Unpair() error {
 func (s *Server) UnpairDevice(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var next, gone []*Device
+	var gone []*Device
 	for _, d := range s.devices {
 		if d.Device == name {
 			gone = append(gone, d)
-		} else {
+		}
+	}
+	// An earlier unpair removed the device but could not save that. Save again, unless the
+	// sweeper did so in the meantime.
+	if len(gone) == 0 && !s.blocked[name] {
+		return errors.New("no paired device has that name")
+	}
+	s.code = nil
+	var err error
+	if len(gone) > 0 || s.unsaved {
+		err = s.removeLocked(gone)
+	}
+	if err == nil {
+		delete(s.blocked, name)
+	}
+	s.Log.Printf("unpaired device=%q", name)
+	return err
+}
+
+// removeLocked takes devices out and fails their pending requests. A removal
+// must work on a full disk, so memory changes even when the save fails.
+func (s *Server) removeLocked(gone []*Device) error {
+	drop := map[*Device]bool{}
+	for _, d := range gone {
+		drop[d] = true
+	}
+	var next []*Device
+	for _, d := range s.devices {
+		if !drop[d] {
 			next = append(next, d)
 		}
 	}
-	if len(gone) == 0 {
-		return errors.New("no paired device has that name")
-	}
-	if err := saveDevices(s.pairingPath(), next); err != nil {
-		return err
-	}
+	err := s.applyLocked(next)
 	s.devices = next
-	s.code = nil
 	for _, d := range gone {
 		s.failDeviceLocked(d, "unpaired")
+		delete(s.pushes, d.Device)
+		if err != nil {
+			s.blocked[d.Device] = true
+		}
 	}
 	s.prunePresenceLocked()
-	s.Log.Printf("unpaired device=%q", name)
+	if err != nil {
+		return fmt.Errorf("the device is blocked now, but the relay could not save that, so a restart would bring it back. Free disk space and run the command again: %w", err)
+	}
 	return nil
 }
 
 // Devices describes the paired devices, in pairing order.
 func (s *Server) Devices() []DeviceInfo {
 	s.mu.Lock()
-	ds := s.devices
-	s.mu.Unlock()
-	out := make([]DeviceInfo, 0, len(ds))
-	for _, d := range ds {
+	defer s.mu.Unlock()
+	out := make([]DeviceInfo, 0, len(s.devices))
+	for _, d := range s.devices {
 		names := make([]string, 0, len(d.keys))
 		for _, k := range d.keys {
 			names = append(names, k.name)
 		}
-		out = append(out, DeviceInfo{
+		info := DeviceInfo{
 			Device:      d.Device,
 			TransportFP: d.transportFP(),
 			Keys:        names,
 			Push:        d.APNsToken != "",
 			Paired:      d.Paired,
-		})
+		}
+		if p := s.pushes[d.Device]; p != nil {
+			ok := p.reason == ""
+			info.PushOK, info.PushAt, info.PushError = &ok, p.at.Unix(), p.reason
+		}
+		out = append(out, info)
 	}
 	return out
+}
+
+// Problems lists what the relay knows to be wrong, one line each. An empty list
+// means that no problem is known.
+func (s *Server) Problems() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []string{}
+	if s.PushProblem != "" {
+		out = append(out, s.PushProblem)
+	}
+	if s.unsaved {
+		out = append(out, "pairing.json does not hold the last change. Check the disk space and the folder "+s.stateDir)
+	}
+	for _, d := range s.devices {
+		p := s.pushes[d.Device]
+		if p == nil || p.reason == "" {
+			continue
+		}
+		at := p.at.UTC().Format("2006-01-02 15:04Z")
+		if d.APNsToken == "" {
+			out = append(out, fmt.Sprintf("push to device %q is off since %s: %s. Open the app on the device. If this line stays, check the apns block in the config, then pair the device again", d.Device, at, p.reason))
+		} else {
+			out = append(out, fmt.Sprintf("the last push to device %q failed at %s: %s", d.Device, at, p.reason))
+		}
+	}
+	out = append(out, s.renamedLocked()...)
+	return append(out, s.cfg.Warnings()...)
+}
+
+// pushState is the last push result of one device. It lives in memory only, but
+// Device.PushOff keeps a failure that ended push.
+type pushState struct {
+	at     time.Time
+	reason string // "" after a success
+	fails  int    // failures in a row
+}
+
+// pushAlertAfter failures in a row send one ntfy message.
+const pushAlertAfter = 3
+
+// notePush records the result of an alert push to a device. When Apple says that the
+// token is dead, it drops the token. Call it without s.mu, and only for a push to the
+// token that the device has now.
+func (s *Server) notePush(device string, err error) {
+	// The request ended before the push was out. That says nothing about push.
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var d *Device
+	for _, x := range s.devices {
+		if x.Device == device {
+			d = x
+		}
+	}
+	if d == nil {
+		return
+	}
+	p := s.pushes[device]
+	if p == nil {
+		p = &pushState{}
+		s.pushes[device] = p
+	}
+	p.at, p.reason = s.Now(), pushReason(err)
+	if err == nil {
+		p.fails = 0
+		return
+	}
+	p.fails++
+	alert := p.fails == pushAlertAfter
+	if errors.Is(err, apns.ErrUnregistered) && d.APNsToken != "" {
+		nd := *d
+		nd.APNsToken = ""
+		nd.PushOff = &pushOff{At: p.at.Unix(), Reason: p.reason}
+		next := s.swappedLocked(d, &nd)
+		s.applyLocked(next)
+		s.publishLocked(next, d, &nd)
+		s.Log.Printf("push off for device=%q: Apple says that its token is not valid any more", device)
+		alert = true
+	}
+	if alert && s.Notify != nil {
+		go s.Notify("SE Sign on " + s.cfg.Name + ": push to a paired device fails. Run se-sign health on the relay.")
+	}
+}
+
+// pushReason is a short, one-line text for a push error. An HTTP client error
+// holds the URL, and the URL holds the device token, so only its cause is used.
+func pushReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	text := strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, err.Error())
+	if text == "" {
+		text = "unknown error"
+	}
+	return clip(text, 200)
 }

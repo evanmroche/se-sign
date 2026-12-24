@@ -5,6 +5,7 @@
 //	se-sign unpair [-run /run/se-sign] [device]
 //	se-sign devices [-run /run/se-sign]
 //	se-sign status [-run /run/se-sign]
+//	se-sign health [-run /run/se-sign]
 //	se-sign cert -key <name> -in <key.pub> -out <key-cert.pub> [-sock $SSH_AUTH_SOCK]
 //	se-sign version
 //
@@ -43,7 +44,7 @@ import (
 var version = "dev"
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: se-sign serve|pair|unpair|devices|status|cert|version [flags]")
+	fmt.Fprintln(os.Stderr, "usage: se-sign serve|pair|unpair|devices|status|health|cert|version [flags]")
 	os.Exit(2)
 }
 
@@ -70,7 +71,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "se-sign:", err)
 			os.Exit(1)
 		}
-	case "pair", "unpair", "devices", "status":
+	case "pair", "unpair", "devices", "status", "health":
 		fl := flag.NewFlagSet(cmd, flag.ExitOnError)
 		run := fl.String("run", defRun, "runtime directory for the sockets")
 		fl.Parse(args)
@@ -80,6 +81,9 @@ func main() {
 			os.Exit(2)
 		}
 		if err := control(filepath.Join(*run, "control.sock"), line); err != nil {
+			if errors.Is(err, errUnhealthy) {
+				os.Exit(1) // the problems are printed
+			}
 			fmt.Fprintln(os.Stderr, "se-sign:", err)
 			os.Exit(1)
 		}
@@ -120,7 +124,26 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
+		if err := checkOwner(d, os.Geteuid()); err != nil {
+			return err
+		}
 	}
+	// Two daemons on one state would overwrite each other's devices. A second one on the
+	// same runtime directory would take the sockets away. Two names, because -state and
+	// -run can be one directory.
+	for _, p := range []string{filepath.Join(stateDir, "state.lock"), filepath.Join(runDir, "run.lock")} {
+		f, err := lockFile(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+	}
+	// The port comes before the sockets: when it is taken, nothing has changed.
+	httpL, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer httpL.Close()
 	s, err := server.New(cfg, stateDir, logger)
 	if err != nil {
 		return err
@@ -129,6 +152,7 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 		key, err := apns.LoadKey(cfg.APNs.KeyFile)
 		if err != nil {
 			logger.Printf("apns: off, cannot load key: %v", err)
+			s.PushProblem = fmt.Sprintf("push is off: cannot load the APNs key: %v", err)
 		} else {
 			s.Push = apns.New(key, cfg.APNs.KeyID, cfg.APNs.TeamID, cfg.APNs.Topic)
 		}
@@ -141,10 +165,6 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 		return err
 	}
 	ctlL, err := listenUnix(filepath.Join(runDir, "control.sock"), 0o600)
-	if err != nil {
-		return err
-	}
-	httpL, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
@@ -163,7 +183,7 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 	errc := make(chan error, 3)
 	go func() { errc <- s.ServeAgent(agentL) }()
 	go func() { errc <- s.ServeControl(ctlL) }()
-	go func() { errc <- hs.Serve(httpL) }()
+	go func() { errc <- hs.Serve(s.LimitListener(httpL)) }()
 	logger.Printf("se-sign %s: relay %s rk=%s, agent %s, http %s", version, cfg.Name, s.RK(), agentL.Addr(), httpL.Addr())
 
 	select {
@@ -171,9 +191,13 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 		err = nil
 	case err = <-errc:
 	}
+	// The whole stop stays under 5 seconds, because launchd then kills the process.
 	agentL.Close()
+	pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s.Shutdown(pctx)
 	ctlL.Close()
-	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	hs.Shutdown(sctx)
 	return err
@@ -206,6 +230,9 @@ func controlLine(cmd string, args []string) (string, error) {
 	}
 	return "", fmt.Errorf("usage: se-sign %s%s", cmd, map[bool]string{true: " [device]"}[cmd == "unpair"])
 }
+
+// errUnhealthy means that se-sign health printed at least one problem.
+var errUnhealthy = errors.New("the relay has a problem")
 
 // control sends one command line to the daemon and prints its answer.
 func control(sock, line string) error {
@@ -246,7 +273,20 @@ func control(sock, line string) error {
 		if r.Pending == nil {
 			return errors.New("the daemon sent no status")
 		}
+		// se-sign-update compares the whole output. Print nothing more here.
 		fmt.Printf("pending %d\n", *r.Pending)
+		return nil
+	case line == "health":
+		if r.Problems == nil {
+			return errors.New("the daemon sent no health report")
+		}
+		for _, p := range *r.Problems {
+			fmt.Println(p)
+		}
+		if len(*r.Problems) > 0 {
+			return errUnhealthy
+		}
+		fmt.Println("ok")
 		return nil
 	}
 	fmt.Println(r.Link)
@@ -278,4 +318,10 @@ func printDevices(w io.Writer, ds []server.DeviceInfo) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", strconv.Quote(d.Device), strings.Join(d.Keys, ","), push, paired, d.TransportFP)
 	}
 	tw.Flush()
+	for _, d := range ds {
+		if d.PushOK != nil && !*d.PushOK {
+			at := time.Unix(d.PushAt, 0).UTC().Format("2006-01-02 15:04Z")
+			fmt.Fprintf(w, "The last push to %s failed at %s: %s\n", strconv.Quote(d.Device), at, d.PushError)
+		}
+	}
 }

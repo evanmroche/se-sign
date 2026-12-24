@@ -549,7 +549,7 @@ func TestPhoneAuth(t *testing.T) {
 	if st, _ := h.raw("GET", path, nil, stale); st != 401 {
 		t.Fatalf("stale time: %d", st)
 	}
-	future := h.headers("GET", path, nil, authOpts{time: time.Now().Unix() + 121})
+	future := h.headers("GET", path, nil, authOpts{time: time.Now().Unix() + 130})
 	if st, _ := h.raw("GET", path, nil, future); st != 401 {
 		t.Fatalf("future time: %d", st)
 	}
@@ -581,9 +581,7 @@ func TestPhoneAuth(t *testing.T) {
 	if st, _ := h.do("GET", "/v1/requests/AAAAAAAAAAAAAAAAAAAAAA", nil); st != 404 {
 		t.Fatalf("unknown id: %d", st)
 	}
-	if st, _ := h.do("GET", "/v1/nothing", nil); st != 404 {
-		t.Fatalf("unknown path: %d", st)
-	}
+	// TestUnknownPathIsNotSigned covers a path that the API does not have.
 	if st, _ := h.do("DELETE", "/v1/requests", nil); st != 405 {
 		t.Fatalf("wrong method: %d", st)
 	}

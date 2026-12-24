@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Config is /etc/se-sign/config.json. It holds no secrets.
@@ -54,16 +56,40 @@ func LoadConfig(path string) (Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Config{}, fmt.Errorf("config %s: text after the JSON object", path)
+	}
 	if err := c.Check(); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
+	// Here and not in Check, because tests use shorter times.
+	if c.TimeoutSeconds < minTimeout || c.TimeoutSeconds > maxTimeout {
+		return Config{}, fmt.Errorf("config %s: timeout_seconds is %d. It must be from %d to %d, because the clients stop waiting after 75 seconds",
+			path, c.TimeoutSeconds, minTimeout, maxTimeout)
+	}
 	return c, nil
 }
+
+// The range of timeout_seconds. se-sign cert waits 75 seconds, so a longer time
+// would let the owner approve a request that nobody waits for.
+const (
+	minTimeout = 10
+	maxTimeout = 70
+)
+
+// Upper limits of the rate values. They only keep the numbers from overflowing.
+const (
+	maxRate       = 1_000_000
+	maxRateWindow = 366 * 24 * 60 * 60 // seconds
+)
 
 // Check fills in defaults and refuses a config that cannot work.
 func (c *Config) Check() error {
 	if c.Name == "" {
 		return errors.New("name is empty")
+	}
+	if strings.ContainsFunc(c.Name, unicode.IsControl) {
+		return errors.New("name has a control character")
 	}
 	if u, err := url.Parse(c.URL); err != nil || u.Scheme == "" || u.Host == "" {
 		return errors.New("url is not an absolute URL")
@@ -98,11 +124,65 @@ func (c *Config) Check() error {
 	if c.TimeoutSeconds < 0 || c.Rate.Max < 0 || c.Rate.WindowSeconds < 0 {
 		return errors.New("timeout_seconds and rate values must be positive")
 	}
+	if c.Rate.Max > maxRate || c.Rate.WindowSeconds > maxRateWindow {
+		return fmt.Errorf("rate: max must be at most %d and window_seconds at most %d", maxRate, maxRateWindow)
+	}
 	if c.APNs != nil && (c.APNs.KeyID == "" || c.APNs.TeamID == "" || c.APNs.Topic == "") {
 		// The topic is the app's bundle ID. There is no safe default.
 		return errors.New("apns: key_id, team_id, and topic must all be set")
 	}
 	return nil
+}
+
+// nameProblem says why the app refuses the relay's name, or "".
+func (c *Config) nameProblem() string {
+	// The name rule is the same as for key names.
+	if !keyNameRE.MatchString(c.Name) {
+		return fmt.Sprintf("name %q: the app accepts only 1 to 32 of a-z, 0-9, and -", c.Name)
+	}
+	return ""
+}
+
+// urlProblem says why the app cannot use the relay's URL, or "".
+func (c *Config) urlProblem() string {
+	u, err := url.Parse(c.URL)
+	switch {
+	case err != nil || u.Scheme != "https":
+		return fmt.Sprintf("url %q: the app accepts only https", c.URL)
+	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil:
+		return fmt.Sprintf("url %q: it must have no path, query, or user, because the phone signs the path", u.Redacted())
+	}
+	return ""
+}
+
+// Warnings lists the values that load but do not work. They do not stop the
+// relay, because an update must not stop a relay that runs today.
+func (c *Config) Warnings() []string {
+	var out []string
+	for _, w := range []string{c.nameProblem(), c.urlProblem()} {
+		if w != "" {
+			out = append(out, w)
+		}
+	}
+	if c.NtfyURL != "" {
+		// Do not show the URL: its topic works like a password.
+		if u, err := url.Parse(c.NtfyURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			out = append(out, "ntfy_url is not an http or https URL, so no alert can be sent")
+		}
+	}
+	return out
+}
+
+// pairProblem says why a pairing link would not work, or "". An http URL on
+// loopback passes, because the app's own tests pair with one.
+func (c *Config) pairProblem() string {
+	if p := c.nameProblem(); p != "" {
+		return p
+	}
+	if CheckLocalURL(c.URL) == nil {
+		return ""
+	}
+	return c.urlProblem()
 }
 
 // CheckLocalURL accepts only plain HTTP to a literal loopback address with a
