@@ -113,7 +113,7 @@ final class CheckHardeningTests: XCTestCase {
 
     func testHiddenCharactersAreRefused() {
         for u in ["\u{2028}", "\u{2029}", "\u{3164}", "\u{115F}", "\u{1160}", "\u{FFA0}", "\u{034F}", "\u{FE00}", "\u{E0101}",
-                  "\u{2800}", "\u{202E}", "\u{200B}", "\u{7}", "\u{85}", "\u{AD}", "\u{FE0F}", "1\u{FE0F}"] {
+                  "\u{2800}", "\u{202E}", "\u{200B}", "\u{7}", "\u{85}", "\u{AD}"] {
             let name = u.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " ")
             assertRefused(git(commit("Fix typo\(u) more\n")), "\(name) in the subject")
             assertRefused(git(commit(author: "Ada\(u) <a@x> 1 +0000")), "\(name) in the author")
@@ -123,6 +123,38 @@ final class CheckHardeningTests: XCTestCase {
             XCTAssertEqual(git(commit(ok + "\n")).status, .approvable, ok)
             XCTAssertEqual(git(commit(ok + "\n")).title, ok)
         }
+    }
+
+    /// Common in generated messages, so not refused, but never without a sign.
+    func testStrayVariationSelectorsAreMarked() {
+        for (text, shown) in [("ok \u{2713}\u{FE0F}", "ok \u{2713}\u{FFFD}"), ("a\u{FE0E}b", "a\u{FFFD}b"), ("1\u{FE0F}", "1\u{FFFD}"),
+                              ("\u{FE0F}", "\u{FFFD}"), ("\u{26A0}\u{FE0F}\u{FE0F}", "\u{26A0}\u{FE0F}\u{FFFD}")] {
+            let v = git(commit("\(text)\n\n\(text)\n", author: "Ada\(text) <a@x> 1 +0000"))
+            XCTAssertEqual(v.status, .approvable, shown)
+            XCTAssertEqual(v.title, shown)
+            XCTAssertEqual(v.body, [shown])
+            XCTAssertEqual(row(v, "Author")?.value, "Ada\(shown) <a@x>")
+            XCTAssertEqual(row(v, "Hidden characters")?.style, .warning, shown)
+            // In the subject, the body, the author, and the committer.
+            XCTAssertTrue(row(v, "Hidden characters")?.value.hasSuffix(": 4") == true, shown)
+            XCTAssertNil(GitRemote.display("https://github.com/a\(text)/b"), shown)
+        }
+        // Also where the card does not show the text itself.
+        let far = git(commit("Subject\n\n" + String(repeating: "line\n", count: 20) + "x\u{FE0F}\n"))
+        XCTAssertNotNil(row(far, "Hidden characters"))
+        XCTAssertNil(row(git(commit("Warn \u{26A0}\u{FE0F} here\n")), "Hidden characters"))
+    }
+
+    /// git skips lines of ASCII spaces only: `git log --format=%s` starts at a line of U+00A0.
+    func testALineOfOtherSpacesIsTheSubject() {
+        for space in ["\u{A0}", "\u{3000}", " \u{2003} "] {
+            let v = git(commit(" \t\n\(space)\nreal\n"))
+            XCTAssertEqual(v.status, .approvable)
+            XCTAssertEqual(v.title, "(blank first line)")
+            XCTAssertEqual(v.body, ["real"])
+            XCTAssertEqual(row(v, "Subject")?.style, .warning)
+        }
+        XCTAssertEqual(git(commit("Real\n\n\u{A0}\n")).body, ["\u{A0}"])
     }
 
     func testCutTextSaysSo() {
@@ -135,9 +167,9 @@ final class CheckHardeningTests: XCTestCase {
         XCTAssertNil(row(git(commit()), "Subject"))
         let who = git(commit(author: String(repeating: "A", count: 300) + " <a@x> 1 +0000"))
         XCTAssertTrue(row(who, "Author")!.value.hasSuffix("… (+106 characters)"), row(who, "Author")!.value)
-        // A first line of spaces is not a subject: git skips it too.
-        XCTAssertEqual(git(commit("  \n\u{A0}\nReal\n \n \nBody\n \n")).title, "Real")
-        XCTAssertEqual(git(commit("  \n\u{A0}\nReal\n \n \nBody\n \n")).body, ["Body"])
+        // A first line of ASCII spaces is not a subject: git skips it too.
+        XCTAssertEqual(git(commit("  \n\t\nReal\n \n \nBody\n \n")).title, "Real")
+        XCTAssertEqual(git(commit("  \n\t\nReal\n \n \nBody\n \n")).body, ["Body"])
         XCTAssertEqual(git(commit(" \n")).title, "(no message)")
     }
 
@@ -191,7 +223,10 @@ final class CheckHardeningTests: XCTestCase {
     }
 
     func testLoginWithoutTheHostKeyWarns() {
-        XCTAssertEqual(row(login(hostbound: false), "Host check")?.style, .warning)
+        let warning = row(login(hostbound: false), "Host check")
+        XCTAssertEqual(warning?.style, .warning)
+        // Not only old servers: these git hosts do not offer the host-bound method.
+        XCTAssertTrue(warning?.value.contains("GitLab.com and Bitbucket") == true)
         XCTAssertNil(row(login(), "Host check"))
     }
 

@@ -296,9 +296,10 @@ public struct GitObject {
                   !rest.contains(where: { Self.fixedHeaders.contains($0.name) }) else { return nil }
         }
 
-        // Lines with only spaces count as blank, as they do for git. Slices only: removing lines
-        // from the front of an array one by one takes quadratic time.
-        let blank = { (line: ArraySlice<UInt8>) in text(line).unicodeScalars.allSatisfy(\.properties.isWhitespace) }
+        // Lines with only ASCII spaces count as blank, as they do for git. git keeps a line of
+        // other spaces (U+00A0, U+3000), so it stays here too. Slices only: removing lines from
+        // the front of an array one by one takes quadratic time.
+        let blank = { (line: ArraySlice<UInt8>) in line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D } }
         let message = lines[(end + 1)...].drop(while: blank)
         subject = message.first.map(text) ?? ""
         var body = message.dropFirst().drop(while: blank)

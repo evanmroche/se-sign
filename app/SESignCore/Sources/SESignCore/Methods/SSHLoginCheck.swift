@@ -117,7 +117,7 @@ public struct SSHLoginCheck: RequestCheck {
         // Without the host key in the signed login, only the client's session-bind names the host.
         if signedHostKey == nil {
             review.rows.append(.init("exclamationmark.triangle.fill", "Host check",
-                                     "The signed login does not name the host key. Normal only for servers without this feature (before OpenSSH 8.9).", .warning))
+                                     "The signed login does not name the host key. Normal for servers that do not support it: OpenSSH before 8.9, and some git hosts such as GitLab.com and Bitbucket.", .warning))
         }
         if service != "ssh-connection" {
             review.rows.append(.init("exclamationmark.triangle.fill", "Service", ShownText.clean(service, max: 64), .warning))

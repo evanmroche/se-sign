@@ -11,9 +11,19 @@ enum ShownText {
         return s.indices.contains { hides(s, $0) }
     }
 
+    /// How many variation selectors U+FE0E and U+FE0F are where they do nothing, such as after a
+    /// letter. They are common in generated text, and `clip` shows each one as U+FFFD.
+    static func straySelectors(_ text: String) -> Int {
+        let s = text.unicodeScalars
+        return s.indices.reduce(0) { $0 + (isSelector(s[$1]) && hides(s, $1) ? 1 : 0) }
+    }
+
+    /// True for the two variation selectors that choose between the text and the emoji form.
+    static func isSelector(_ u: Unicode.Scalar) -> Bool { u == "\u{FE0E}" || u == "\u{FE0F}" }
+
     private static func hides(_ s: String.UnicodeScalarView, _ i: String.Index) -> Bool {
         guard GitSignatureCheck.hidden(s[i]) else { return false }
-        guard s[i] == "\u{FE0F}" || s[i] == "\u{FE0E}", i > s.startIndex else { return true }
+        guard isSelector(s[i]), i > s.startIndex else { return true }
         let before = s[s.index(before: i)]
         guard before.properties.isEmoji else { return true }
         if !before.isASCII { return false }
@@ -37,11 +47,14 @@ enum ShownText {
         return String(out)
     }
 
-    /// The first `max` characters, and how many are left out.
+    /// The first `max` characters, and how many are left out. Hidden characters become U+FFFD.
     static func clip(_ text: String, max: Int) -> String {
         let s = text.unicodeScalars
-        guard let to = s.index(s.startIndex, offsetBy: max, limitedBy: s.endIndex), to < s.endIndex else { return text }
-        return String(s[..<to]) + "… (+\(s.distance(from: to, to: s.endIndex)) characters)"
+        let to = s.index(s.startIndex, offsetBy: max, limitedBy: s.endIndex) ?? s.endIndex
+        var shown = String.UnicodeScalarView()
+        for i in s[..<to].indices { shown.append(hides(s, i) ? "\u{FFFD}" : s[i]) }
+        guard to < s.endIndex else { return String(shown) }
+        return String(shown) + "… (+\(s.distance(from: to, to: s.endIndex)) characters)"
     }
 }
 
