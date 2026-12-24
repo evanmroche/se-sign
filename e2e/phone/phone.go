@@ -234,12 +234,19 @@ func (p *Phone) Pair(code, device string) error {
 	if err != nil {
 		return err
 	}
-	var r struct{ Relay, RK string }
+	var r struct {
+		Relay, RK string
+		Body      string `json:"body_sha256"`
+	}
 	if err := decode("POST /v1/pair", status, b, &r); err != nil {
 		return err
 	}
 	if r.Relay != p.Relay.Name || r.RK != p.Relay.RK() {
 		return fmt.Errorf("paired with %s %s, want %s %s", r.Relay, r.RK, p.Relay.Name, p.Relay.RK())
+	}
+	// An older relay does not send body_sha256.
+	if sum := sha256.Sum256(body); r.Body != "" && r.Body != hex.EncodeToString(sum[:]) {
+		return errors.New("the relay took another pairing than this phone sent")
 	}
 	return nil
 }

@@ -9,7 +9,8 @@ RELAY_NAME=build-vm
 # The SE Sign CA keys' fingerprints, one per line (the phone's ssh-ca, the YubiKey's yk-ca):
 #   ssh-keygen -lf ssh-ca.pub | awk '{print $2}' >> /etc/se-sign/ca.fp
 CA_FP_FILE=/etc/se-sign/ca.fp
-# The user the relay machine logs in as.
+# The user the relay machine logs in as. A normal user is safer, because a root session can stop
+# this cap: see contrib/host/60-se-sign.conf.
 USER=root
 # The local SSH port.
 PORT=22

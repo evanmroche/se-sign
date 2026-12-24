@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/crypto/ssh"
 
@@ -116,16 +118,35 @@ func TestEarlyMessageIsKept(t *testing.T) {
 	}
 }
 
+// unixPair returns both ends of one connection.
+func unixPair(t *testing.T) (client net.Conn, relay *net.UnixConn) {
+	t.Helper()
+	sock := filepath.Join(shortDir(t), "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	client = dialAgent(t, sock)
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, c.(*net.UnixConn)
+}
+
 func TestApprovedReplyNotDelivered(t *testing.T) {
 	for _, approve := range []bool{true, false} {
 		h := newHarness(t, nil)
 		h.pair()
-		c := dialAgent(t, h.sock)
+		c, relay := unixPair(t)
+		go h.s.handleAgentConn(relay)
 		data := []byte("lost")
 		sendFrame(t, c, signMsg(h.loginPub, data))
 		r := h.waitPending(1)[0]
-		// The relay cannot write to c any more, but it still sees an open connection.
-		if err := c.(*net.UnixConn).CloseRead(); err != nil {
+		// The relay cannot write any more, but it still sees an open client. This end is the
+		// relay's own, because macOS does not fail a write to a client that only stopped reading.
+		if err := relay.CloseWrite(); err != nil {
 			t.Fatal(err)
 		}
 		sig := ""
@@ -327,6 +348,54 @@ func TestWaitingClientSeesWallClockExpiry(t *testing.T) {
 	}
 }
 
+// A Mac relay sleeps. The window of the rate limit ends in that time too, and so does the
+// quiet time after a notice.
+func TestRateWindowCountsSleep(t *testing.T) {
+	h := newHarness(t, nil)
+	notes := make(chan string, 4)
+	h.s.Notify = func(m string) { notes <- m }
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	fill := func(when string, now time.Time) {
+		t.Helper()
+		for i := 0; i < h.s.rateMaxUID(); i++ {
+			if why := h.s.rateAllowLocked(now, 1); why != "" {
+				t.Fatalf("%s, request %d: %s", when, i+1, why)
+			}
+		}
+		if h.s.rateAllowLocked(now, 1) == "" {
+			t.Fatalf("%s: no limit", when)
+		}
+		select {
+		case <-notes:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: no notice", when)
+		}
+	}
+	fill("before", time.Now())
+	fill("after a sleep", afterSleep(t, 8*time.Hour))
+	// The clock was wrong and goes back.
+	fill("after the clock went back", time.Now())
+	// A small step back must not empty the window.
+	if h.s.rateAllowLocked(time.Now().Add(-time.Second), 1) == "" {
+		t.Fatal("a small step back ended the limit")
+	}
+}
+
+// afterSleep is the time on a machine that slept for d: the wall time is ahead by d and the
+// monotonic reading is not. Only the runtime can make such a time, so this writes the seconds
+// in the wall word, which starts at bit 30.
+func afterSleep(t *testing.T, d time.Duration) time.Time {
+	t.Helper()
+	before := time.Now()
+	n := before
+	*(*uint64)(unsafe.Pointer(&n)) += uint64(d/time.Second) << 30
+	if n.Sub(before) != 0 || n.Round(0).Sub(before.Round(0)) != d {
+		t.Skip("the layout of time.Time changed")
+	}
+	return n
+}
+
 func TestRateNoticePerUID(t *testing.T) {
 	h := newHarness(t, func(c *Config) { c.Rate.Max = 4 })
 	notes := make(chan string, 10)
@@ -471,18 +540,86 @@ func TestPushResult(t *testing.T) {
 	}
 }
 
+// The answer to a push can come after the device posted a new token. It must not end push to
+// the new one, or count as its failure.
 func TestPushResultOfAnOldTokenIsDropped(t *testing.T) {
 	h := newHarness(t, nil)
 	h.pair()
-	p := pushTo{device: "16 Pro", env: "development", token: "abcd"}
-	if !h.s.hasToken(p) {
-		t.Fatal("the current token does not count")
+	old := pushTo{device: "16 Pro", env: "development", token: "abcd"}
+	post := func(token, env string) {
+		t.Helper()
+		if st, _ := h.do("POST", "/v1/token", []byte(`{"apns_token":"`+token+`","apns_env":"`+env+`"}`)); st != 200 {
+			t.Fatal("token")
+		}
 	}
-	if st, _ := h.do("POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"development"}`)); st != 200 {
+	for _, now := range []pushTo{{token: "beef", env: "development"}, {token: "abcd", env: "production"}} {
+		post(now.token, now.env)
+		for _, err := range []error{apns.ErrUnregistered, errors.New("status 500"), nil} {
+			h.s.notePush(old, err)
+		}
+		if i := h.s.Devices()[0]; !i.Push || i.PushOK != nil || len(h.s.Problems()) != 0 {
+			t.Fatalf("token %s, %s: %+v", now.token, now.env, i)
+		}
+	}
+	// The result for the token the device has does count.
+	post(old.token, old.env)
+	h.s.notePush(old, apns.ErrUnregistered)
+	if i := h.s.Devices()[0]; i.Push {
+		t.Fatalf("the dead token stayed: %+v", i)
+	}
+}
+
+// The same with both at once: whatever comes first, the new token stays.
+func TestNewTokenSurvivesALateResult(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	from := phoneCall{dev: h.s.devices[0], time: time.Now().Unix()}
+	for i := 0; i < 300; i++ {
+		h.s.setToken(from, "aa", "development")
+		var wg sync.WaitGroup
+		wg.Go(func() { h.s.notePush(pushTo{device: "16 Pro", env: "development", token: "aa"}, apns.ErrUnregistered) })
+		wg.Go(func() { h.s.setToken(from, "bb", "development") })
+		wg.Wait()
+		if got := h.s.devices[0].APNsToken; got != "bb" {
+			t.Fatalf("round %d: token %q", i, got)
+		}
+	}
+}
+
+// A token, a key set, or an auth mark can be saved while a request is made. The device is the
+// same one, so the request goes on.
+func TestRequestSurvivesASavedEntry(t *testing.T) {
+	h, phone, _ := pickSetup(t)
+	h.s.Timeout = 10 * time.Millisecond
+	ts, why := h.s.anyTargets("yk-git,git")
+	if why != "" || len(ts) != 2 {
+		t.Fatalf("%d targets, %q", len(ts), why)
+	}
+	if st, _ := h.doAs(phone, "POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"development"}`)); st != 200 {
 		t.Fatal("token")
 	}
-	if h.s.hasToken(p) {
-		t.Fatal("the old token still counts")
+	ask := func() bool {
+		st := &agentConn{gone: make(chan struct{})}
+		_, _, made, _ := h.s.submitGroup(st, ts, []byte("x"), 0, false)
+		h.s.replied(st, nil)
+		return made
+	}
+	if !ask() {
+		t.Fatalf("refused:\n%s", h.logs.String())
+	}
+	// The same key name with another key is not the key that the client asked for.
+	phone.keys["git"] = p256(t)
+	if st, _ := h.updateKeys(phone); st != 200 {
+		t.Fatal("keys")
+	}
+	if ask() {
+		t.Fatal("a request for a replaced key was made")
+	}
+	if err := h.s.UnpairDevice("iphone"); err != nil {
+		t.Fatal(err)
+	}
+	if ask() {
+		t.Fatal("a request for an unpaired device was made")
 	}
 }
 

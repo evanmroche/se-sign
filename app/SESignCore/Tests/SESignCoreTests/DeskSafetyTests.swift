@@ -257,6 +257,43 @@ final class DeskSafetyTests: XCTestCase {
         }
     }
 
+    /// A relay paired by this version has the device name in its record, so the text has the
+    /// whole command.
+    func testForgetPrintsTheUnpairCommand() async throws {
+        let h = try pairedRelay()
+        FakeRelays.locked { h.script = { _ in .lost(0) } }
+        try store.updateRelays { $0.map { var r = $0; r.device = "Ada's Mac"; return r } }
+        let text = try await manager().forget(store.relays[0])
+        XCTAssertTrue(text.hasSuffix(#"run: sudo se-sign unpair 'Ada'\''s Mac'"#), text)
+    }
+
+    // MARK: The log
+
+    func testALargeLogIsCutInPlace() throws {
+        let path = dir.appendingPathComponent("desk.log").path, line = String(repeating: "x", count: 99) + "\n"
+        func size() throws -> Int { try XCTUnwrap(FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) }
+        for append in [O_APPEND, 0] {
+            try (String(repeating: line, count: DeskLog.max / 100 + 1) + "last\n").write(toFile: path, atomically: false, encoding: .utf8)
+            let full = try size()
+            let fd = open(path, O_WRONLY | append)
+            defer { close(fd) }
+            lseek(fd, 0, SEEK_END)
+            // This desk writes to another place, such as a terminal.
+            DeskLog.trim(path, outputs: [])
+            XCTAssertEqual(try size(), full)
+            DeskLog.trim(path, outputs: [fd])
+            XCTAssertEqual(write(fd, "next\n", 5), 5)
+            let text = try String(contentsOfFile: path, encoding: .utf8)
+            XCTAssertLessThan(text.utf8.count, DeskLog.keep + 10)
+            XCTAssertTrue(text.hasPrefix(line))
+            XCTAssertTrue(text.hasSuffix(line + "last\nnext\n"))
+            // A small log stays as it is.
+            let small = try size()
+            DeskLog.trim(path, outputs: [fd])
+            XCTAssertEqual(try size(), small)
+        }
+    }
+
     // MARK: Presence
 
     /// Another user's session is on the screen: this one is not at the desk, although the Mac is

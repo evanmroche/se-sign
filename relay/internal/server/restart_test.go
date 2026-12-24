@@ -17,7 +17,7 @@ import (
 // A token that Apple refused stays a known problem after a restart, until a new token comes.
 func TestDroppedTokenSurvivesRestart(t *testing.T) {
 	h, phone, _ := pickSetup(t)
-	h.s.notePush("iphone", fmt.Errorf("apns: status 400: %w", apns.ErrUnregistered))
+	h.notePush("iphone", fmt.Errorf("apns: status 400: %w", apns.ErrUnregistered))
 	before := h.s.Problems()
 	h2 := newHarnessDir(t, nil, h.s.stateDir)
 	if ps := h2.s.Problems(); len(ps) != 1 || ps[0] != before[0] || !strings.Contains(ps[0], "pair the device again") {
@@ -50,7 +50,7 @@ func TestDroppedTokenAndPairing(t *testing.T) {
 	desk := newSigner(t, "quiet", "k3")
 	desk.token = ""
 	h.mustPair(desk)
-	h.s.notePush("iphone", apns.ErrUnregistered)
+	h.notePush("iphone", apns.ErrUnregistered)
 	h.mustPair(phone)
 	if ps := newHarnessDir(t, nil, h.s.stateDir).s.Problems(); len(ps) != 0 {
 		t.Fatalf("problems: %q", ps)

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,41 @@ func TestAuthVersions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPairChecksTheBody checks that the phone refuses a pairing when the relay took another body.
+func TestPairChecksTheBody(t *testing.T) {
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer func(body []byte) string
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		out := fmt.Sprintf(`{"relay":"fake","rk":%q%s}`, p.Relay.RK(), answer(body))
+		w.Header().Set("SE-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("se-sign-relay-v1\n/v1/pair\n"+out))))
+		io.WriteString(w, out)
+	}))
+	defer hs.Close()
+	p.Relay = Relay{Name: "fake", URL: hs.URL, Key: pub}
+	sum := func(b []byte) string { return fmt.Sprintf(`,"body_sha256":"%x"`, sha256.Sum256(b)) }
+	for name, c := range map[string]struct {
+		answer func([]byte) string
+		ok     bool
+	}{
+		"the same body":  {sum, true},
+		"an older relay": {func([]byte) string { return "" }, true},
+		"another body":   {func(b []byte) string { return sum(append(b, ' ')) }, false},
+	} {
+		answer = c.answer
+		if err := p.Pair("code", "e2e"); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

@@ -890,7 +890,11 @@ public final class DeskKeyManager: @unchecked Sendable {
         }
         try store.updateRelays { $0.filter { $0.rk != relay.rk } }
         guard let why else { return "forgot \(relay.name). The relay removed this device." }
-        return "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: sudo se-sign devices. Find this Mac in the list (its last pairing used the name \(store.device)), then run: sudo se-sign unpair <its name in the list>"
+        let failed = "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: "
+        if let device = relay.device {
+            return failed + "sudo se-sign unpair '\(device.replacingOccurrences(of: "'", with: "'\\''"))'"
+        }
+        return failed + "sudo se-sign devices. Find this Mac in the list (its last pairing used the name \(store.device)), then run: sudo se-sign unpair <its name in the list>"
     }
 
     private func markStale(_ relays: [Relay]) {
@@ -1105,6 +1109,8 @@ public final class DeskSigner: @unchecked Sendable {
         var lastPresence: [String: (Bool, [String], Date)] = [:]
         /// A presence report that the relay refused: when to try again, and the error in the log.
         var presenceRefused: [String: (Date, String)] = [:]
+        /// What the log last said about a relay whose polls fail, and when.
+        var pollErrors: [String: (what: String, at: Date)] = [:]
         /// A relay that no route reached is not polled until then.
         var skipUntil: [String: Date] = [:]
         var skipFor: [String: TimeInterval] = [:]
@@ -1173,6 +1179,9 @@ public final class DeskSigner: @unchecked Sendable {
     /// Tests make them shorter.
     public var unreachableFirst: TimeInterval = 5
     public var unreachableMax: TimeInterval = 15
+    /// How often the log repeats that the polls of a relay still fail for the same reason.
+    /// Tests make it shorter.
+    var pollErrorEvery: TimeInterval = 3600
 
     /// Runs work that blocks its thread (the agent, a card, Touch ID) off Swift's own threads:
     /// there are only a few of those, and the polls need them.
@@ -1310,6 +1319,7 @@ public final class DeskSigner: @unchecked Sendable {
         let due: [Relay] = locked { s in
             let rks = Set(relays.map(\.rk))
             s.reachable = s.reachable.filter { rks.contains($0.key) }
+            s.pollErrors = s.pollErrors.filter { rks.contains($0.key) }
             return relays.filter { r in
                 if let until = s.skipUntil[r.rk], until > now { return false }
                 return s.polling.insert(r.rk).inserted
@@ -1332,11 +1342,18 @@ public final class DeskSigner: @unchecked Sendable {
             try await reportPresence(client, relay: relay)
             pending = try await client.pending()
         } catch {
-            log("\(relay.name): \(error)")
+            let unreachable = (error as? RelayError)?.unreachable == true
             locked { s in
                 s.reachable[relay.rk] = false
+                // A relay can be off for days. The text of a network error changes between tries.
+                let what = unreachable ? "unreachable" : "\(error)", now = Date()
+                let last = s.pollErrors[relay.rk]
+                if last?.what != what || now.timeIntervalSince(last?.at ?? now) >= pollErrorEvery {
+                    s.pollErrors[relay.rk] = (what, now)
+                    s.events.append(DeskEvent("\(relay.name): \(error)"))
+                }
                 // No route answered at all: wait before the next try.
-                guard (error as? RelayError)?.unreachable == true else { return }
+                guard unreachable else { return }
                 let wait = min(s.skipFor[relay.rk].map { $0 * 2 } ?? unreachableFirst, unreachableMax)
                 s.skipFor[relay.rk] = wait
                 s.skipUntil[relay.rk] = Date().addingTimeInterval(wait)
@@ -1364,6 +1381,9 @@ public final class DeskSigner: @unchecked Sendable {
     private func take(_ pending: [SignRequest], relay: Relay) -> [(SignRequest, Seen)] {
         locked { s in
             s.reachable[relay.rk] = true
+            if s.pollErrors.removeValue(forKey: relay.rk) != nil {
+                s.events.append(DeskEvent("\(relay.name): the relay answers again"))
+            }
             s.skipFor[relay.rk] = nil
             s.skipUntil[relay.rk] = nil
             let now = Date()

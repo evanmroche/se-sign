@@ -2,7 +2,6 @@ package server
 
 import (
 	"bufio"
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -23,7 +22,7 @@ import (
 // "unpair <device>", "devices", "status", or "health". The daemon answers with
 // one JSON line and closes:
 //
-//	pair:    {"ok":true,"link":"sesign://pair?..."}
+//	pair:    {"ok":true,"link":"sesign://pair?...","rk":"<16 hex characters>"}
 //	unpair:  {"ok":true}
 //	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...,
 //	          "push_ok":false,"push_at":...,"push_error":"<text>"}]}
@@ -33,8 +32,11 @@ import (
 
 // ControlReply is the daemon's answer on the control socket.
 type ControlReply struct {
-	OK      bool          `json:"ok"`
-	Link    string        `json:"link,omitempty"`
+	OK   bool   `json:"ok"`
+	Link string `json:"link,omitempty"`
+	// RK is the relay's short identity, which the app shows before and after a pairing. Only
+	// pair sets it.
+	RK      string        `json:"rk,omitempty"`
 	Devices *[]DeviceInfo `json:"devices,omitempty"`
 	// Pending is the number of requests that wait for a device. Only status sets it.
 	Pending *int `json:"pending,omitempty"`
@@ -90,7 +92,7 @@ func (s *Server) handleControl(c net.Conn) {
 			reply(ControlReply{Error: err.Error()})
 			return
 		}
-		reply(ControlReply{OK: true, Link: link})
+		reply(ControlReply{OK: true, Link: link, RK: s.RK()})
 	case cmd == "unpair":
 		if err := s.Unpair(); err != nil {
 			reply(ControlReply{Error: err.Error()})
@@ -295,28 +297,25 @@ type pushState struct {
 const pushAlertAfter = 3
 
 // notePush records the result of an alert push to a device. When Apple says that the
-// token is dead, it drops the token. Call it without s.mu, and only for a push to the
-// token that the device has now.
-func (s *Server) notePush(device string, err error) {
-	// The request ended before the push was out. That says nothing about push.
-	if errors.Is(err, context.Canceled) {
-		return
-	}
+// token is dead, it drops the token. It ignores the result when the device has another token
+// by now: an old token's result says nothing about the new one. Call it without s.mu.
+func (s *Server) notePush(to pushTo, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The check and the change need one lock: the device can post a new token at any time.
 	var d *Device
 	for _, x := range s.devices {
-		if x.Device == device {
+		if x.Device == to.device && x.APNsToken == to.token && x.APNsEnv == to.env {
 			d = x
 		}
 	}
 	if d == nil {
 		return
 	}
-	p := s.pushes[device]
+	p := s.pushes[d.Device]
 	if p == nil {
 		p = &pushState{}
-		s.pushes[device] = p
+		s.pushes[d.Device] = p
 	}
 	p.at, p.reason = s.Now(), pushReason(err)
 	if err == nil {
@@ -332,7 +331,7 @@ func (s *Server) notePush(device string, err error) {
 		next := s.swappedLocked(d, &nd)
 		s.applyLocked(next)
 		s.publishLocked(next, d, &nd)
-		s.Log.Printf("push off for device=%q: Apple says that its token is not valid any more", device)
+		s.Log.Printf("push off for device=%q: Apple says that its token is not valid any more", d.Device)
 		alert = true
 	}
 	if alert && s.Notify != nil {
@@ -340,15 +339,11 @@ func (s *Server) notePush(device string, err error) {
 	}
 }
 
-// pushReason is a short, one-line text for a push error. An HTTP client error
-// holds the URL, and the URL holds the device token, so only its cause is used.
+// pushReason is a short, one-line text for a push error. Package apns keeps the device token
+// out of its errors.
 func pushReason(err error) string {
 	if err == nil {
 		return ""
-	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err
 	}
 	text := strings.Map(func(c rune) rune {
 		if unicode.IsControl(c) {

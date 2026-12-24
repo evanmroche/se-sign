@@ -15,8 +15,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +25,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/evanmroche/se-sign/relay/internal/agentclient"
 	"github.com/evanmroche/se-sign/relay/internal/sshwire"
 )
 
@@ -39,7 +38,6 @@ const (
 	agentExtFail  = 28
 	maxPayload    = 1 << 20
 	maxRemote     = 512
-	maxReply      = 64 << 10
 	agentSuccess  = 6
 	agentExt      = 27
 )
@@ -274,29 +272,7 @@ func roundTripWait(msg []byte, wait time.Duration) ([]byte, error) {
 	if sock == "" {
 		return nil, errors.New("SSH_AUTH_SOCK is not set")
 	}
-	c, err := net.DialTimeout("unix", sock, 5*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(wait))
-	frame := sshwire.AppendUint32(nil, uint32(len(msg)))
-	if _, err := c.Write(append(frame, msg...)); err != nil {
-		return nil, err
-	}
-	var lb [4]byte
-	if _, err := io.ReadFull(c, lb[:]); err != nil {
-		return nil, err
-	}
-	n := sshwire.NewReader(lb[:]).Uint32()
-	if n == 0 || n > maxReply {
-		return nil, errors.New("bad agent reply length")
-	}
-	b := make([]byte, n)
-	if _, err := io.ReadFull(c, b); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return agentclient.RoundTrip(sock, msg, wait)
 }
 
 // isSign reports whether the arguments hold "-Y sign".
@@ -336,34 +312,18 @@ func sendPayload(path string) error {
 
 // sendPayloadMsg sends one payload extension: string payload, then string remote if not "".
 func sendPayloadMsg(payload []byte, remote string) error {
-	sock := os.Getenv("SSH_AUTH_SOCK")
-	if sock == "" {
-		return errors.New("SSH_AUTH_SOCK is not set")
-	}
-	c, err := net.DialTimeout("unix", sock, 5*time.Second)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(15 * time.Second))
-
 	msg := []byte{agentExt}
 	msg = sshwire.AppendString(msg, []byte(extPayload))
 	msg = sshwire.AppendString(msg, payload)
 	if remote != "" {
 		msg = sshwire.AppendString(msg, []byte(remote))
 	}
-	frame := sshwire.AppendUint32(nil, uint32(len(msg)))
-	if _, err := c.Write(append(frame, msg...)); err != nil {
+	reply, err := roundTrip(msg)
+	if err != nil {
 		return err
 	}
-	var hdr [5]byte
-	if _, err := io.ReadFull(c, hdr[:]); err != nil {
-		return err
-	}
-	n := sshwire.NewReader(hdr[:4]).Uint32()
 	// Only a one-byte SSH_AGENT_SUCCESS counts.
-	if n != 1 || hdr[4] != agentSuccess {
+	if len(reply) != 1 || reply[0] != agentSuccess {
 		return errors.New("the agent refused the payload")
 	}
 	return nil

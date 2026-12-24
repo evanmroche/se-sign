@@ -34,6 +34,7 @@ stub ss <<J
 #!/bin/bash
 [ ! -e "$T/ss-fails" ] || exit 1
 real=/usr/bin/ss; [ -x "\$real" ] || real=/usr/sbin/ss
+if [ -e "$T/no-pids" ]; then "\$real" "\$@" | sed 's/ users:.*//'; exit; fi
 if [ -e "$T/mapped" ]; then "\$real" "\$@" | sed 's/127\.0\.0\.1:/[::ffff:127.0.0.1]:/g'; else "\$real" "\$@"; fi
 J
 stub curl <<J
@@ -129,6 +130,19 @@ connect e "$T/once2"
 has "another one-time certificate is its own" "$(cap)" "^keep: 127\.0\.0\.1:$port_e "
 drop "$pid_e"
 
+echo "== a certificate of the pinned CA with another key ID"
+newkey odd
+ssh-keygen -q -s "$T/ca" -I "se-sign other-vm req=reqOdd until=$(($(date +%s) + 600))" -n se-sign-build-vm -V -60s:+600s "$T/odd.pub"
+connect f "$T/odd"
+has "kept at first, and says why it is short" "$(cap)" "^keep: 127\.0\.0\.1:$port_f .*cannot read the end time.*0h15m.*RELAY_NAME"
+echo 901 >"$T/age"
+has "ended at ONCE_MAX, not at MAX_AGE" "$(cap --dry-run)" "would end: 127\.0\.0\.1:$port_f .*no readable end time"
+sed "s|^CA_FP_FILE=.*|CA_FP_FILE=$T/other.fp|" "$T/cap.conf" >"$T/cap5.conf"
+ssh-keygen -lf "$T/hostkey.pub" | awk '{print $2}' >"$T/other.fp"
+has "another CA keeps MAX_AGE" "$(CONF=$T/cap5.conf cap --dry-run)" "^keep: 127\.0\.0\.1:$port_f "
+rm "$T/age"
+drop "$pid_f"
+
 echo "== many expired connections, and a slow ntfy server"
 cert "$T/many" 6 reqMany
 for i in 1 2 3 4 5 6 7 8; do connect "m$i" "$T/many"; done
@@ -149,6 +163,9 @@ connect x "$T/busy"
 touch "$T/ss-fails"; out=$(cap); rc=$?; rm "$T/ss-fails"
 eq "ss fails: exit status" "$rc" 1
 has "ss fails: says so" "$out" "ss failed"
+touch "$T/no-pids"; out=$(cap); rc=$?; rm "$T/no-pids"
+eq "ss shows no process: exit status" "$rc" 1
+has "ss shows no process: says so" "$out" "no process for the connection from 127\.0\.0\.1:$port_x,"
 touch "$T/journal-fails"
 out=$(cap); rc=$?
 eq "journalctl fails: exit status" "$rc" 1

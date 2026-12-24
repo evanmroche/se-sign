@@ -36,6 +36,8 @@ if ProcessInfo.processInfo.environment["SESIGN_ASKPASS"] == "1" {
 signal(SIGPIPE, SIG_IGN)
 // One line at a time to the log, even when stdout is a file (the LaunchAgent's log).
 setvbuf(stdout, nil, _IOLBF, 0)
+// launchd never rotates the LaunchAgent's log, and starts a desk that fails again and again.
+DeskLog.trim(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/se-sign-desk.log").path)
 let args = Array(CommandLine.arguments.dropFirst())
 let store = DeskStore()
 // What a call shows about a relay's signature version goes to relays.json, not to the iPhone's store.
@@ -167,6 +169,7 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPas
     do {
         t = try store.transport()
         var relay = l.relay
+        relay.device = device
         // A link without local= keeps the address that `se-sign-desk local` set before.
         relay.localURL = l.local ?? store.relays.first { $0.rk == l.relay.rk }?.localURL
         // The one-time code goes over the main URL. The local URL gets it only after the relay
@@ -222,16 +225,11 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPas
     }
 }
 
-/// Calls the relay through its local URL only. Returns nil when the relay answered with its
-/// signature, or the reason it did not.
+/// Calls the relay through its local URL only. Returns nil when the relay works and proves its
+/// key there, or the reason it does not.
 func probeLocal(_ relay: Relay, _ t: TransportSigner) async -> String? {
     guard relay.localURL != nil else { return "no local URL" }
-    do {
-        _ = try await RelayClient(relay: localOnly(relay), signer: t).pending()
-        return nil
-    } catch {
-        return "\(error)"
-    }
+    return await RelayClient(relay: localOnly(relay), signer: t).problem()
 }
 
 /// The relay with its local URL as its only URL.
@@ -601,6 +599,10 @@ case "trust":
         }
     } catch { die("\(error)") }
     print("trusted \(args[1]) as \(args[2])")
+    // One host can have several keys. A second host under this name looks the same on a card.
+    for (fp, name) in store.pins where name.lowercased() == args[2].lowercased() && fp != args[1] {
+        print("note: \(fp) has the name \(name) too. If that is another host, give one of them another name.")
+    }
 default:
     print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
     exit(args.isEmpty ? 0 : 1)

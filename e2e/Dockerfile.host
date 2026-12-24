@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
 # for the cap.
 # The cap pins PATH, so the shim goes where journalctl normally is.
 RUN printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nLogLevel INFO\n' > /etc/ssh/sshd_config.d/10-test.conf
+# The normal user of contrib/host/60-se-sign.conf. The root setup does not use it.
+RUN useradd -m -s /bin/bash deploy
+COPY 60-se-sign.conf /etc/ssh/sshd_config.d/60-se-sign.conf
 COPY journalctl-shim /usr/bin/journalctl
 COPY start-server /usr/local/sbin/start-server
 COPY se-sign-session-cap /usr/local/sbin/se-sign-session-cap

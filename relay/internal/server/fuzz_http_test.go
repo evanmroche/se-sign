@@ -67,14 +67,16 @@ func FuzzHTTP(f *testing.F) {
 	data := []byte("data to sign")
 	id, sigID, certID := strings.Repeat("A", 22), strings.Repeat("B", 21)+"A", strings.Repeat("C", 21)+"A"
 	pending := func(id string, data []byte, cert bool) *request {
-		return &request{
+		r := &request{
 			Request: Request{
 				ID: id, Relay: cfg.Name, RK: s.rk, State: StatePending, Created: now.Unix(), Expires: now.Unix() + 60,
 				Key: "git", Device: "phone", Binds: []Bind{},
 				PublicKey: base64.StdEncoding.EncodeToString(pub.Marshal()), Data: base64.StdEncoding.EncodeToString(data),
 			},
-			pub: pub, tk: devices[0].tkRaw, data: data, cert: cert, done: make(chan struct{}),
+			pub: pub, tk: devices[0].tkRaw, data: data, cert: cert,
 		}
+		r.group = &reqGroup{members: []*request{r}, done: make(chan struct{})}
+		return r
 	}
 	// reset gives each input the same start.
 	reset := func() {

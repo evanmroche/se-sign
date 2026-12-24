@@ -19,6 +19,15 @@ func defaultPaths() (config, state, run string) {
 	return filepath.Join(home, ".config", "se-sign", "config.json"), state, filepath.Join(state, "run")
 }
 
+// defaultLog is the file that the LaunchAgent sends stderr to (se-sign.relay.plist).
+func defaultLog() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Library", "Logs", "se-sign.log")
+}
+
 // defaultAgentMode keeps the agent socket to the user's uid. Agents run as
 // that user on the Mac, so no group needs it.
 const defaultAgentMode = 0o600

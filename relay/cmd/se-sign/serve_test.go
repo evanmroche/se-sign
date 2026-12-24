@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,6 +117,17 @@ func TestServeProcess(t *testing.T) {
 	key, _ := os.ReadFile(filepath.Join(r.state, "relay.key"))
 	if out, err := r.command("pair", "-run", r.run).Output(); err != nil || !strings.HasPrefix(string(out), "sesign://pair?") {
 		t.Fatalf("pair: %v %q", err, out)
+	} else {
+		// The owner compares the rk with the one that the app makes from the key in the link.
+		link, err := url.Parse(strings.Fields(string(out))[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, _ := base64.RawURLEncoding.DecodeString(link.Query().Get("key"))
+		sum := sha256.Sum256(pub)
+		if want := fmt.Sprintf("rk is %x.", sum[:8]); !strings.Contains(string(out), want) {
+			t.Fatalf("pair: no %q in %q", want, out)
+		}
 	}
 	if out, err := r.command("health", "-run", r.run).Output(); err != nil || string(out) != "ok\n" {
 		t.Fatalf("health: %v %q", err, out)
