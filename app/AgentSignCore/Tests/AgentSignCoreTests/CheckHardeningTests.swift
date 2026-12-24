@@ -243,6 +243,7 @@ final class CheckHardeningTests: XCTestCase {
         }
     }
 
+    #if !os(iOS) // iOS starts no processes
     /// Host certificates made by ssh-keygen, one for each key type that ssh-keygen makes.
     func testLoginToAServerWithAHostCertificate() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agent-sign-hostcert-\(UUID().uuidString)")
@@ -302,6 +303,7 @@ final class CheckHardeningTests: XCTestCase {
         XCTAssertThrowsError(try SSHPublicKey.hostKey(blob: try blob("h-cert.pub")))
         XCTAssertThrowsError(try SSHPublicKey(blob: cert))
     }
+    #endif
 
     // MARK: Certificates and request IDs
 
@@ -518,6 +520,7 @@ final class CheckHardeningTests: XCTestCase {
 
     // MARK: What git really signs
 
+    #if !os(iOS) // iOS starts no processes
     /// The payloads of real commits and tags pass the strict order of headers.
     func testRealGitPayloads() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agent-sign-git-\(UUID().uuidString)")
@@ -571,4 +574,5 @@ final class CheckHardeningTests: XCTestCase {
         XCTAssertEqual(row(reviews[7], "Author")?.value, "Bob <b@x>")
         XCTAssertEqual(row(reviews[7], "Committer")?.value, "Ada L <a@x>")
     }
+    #endif
 }

@@ -1,3 +1,4 @@
+#if !os(iOS)
 import Foundation
 import XCTest
 @testable import AgentSignCore
@@ -28,3 +29,4 @@ final class AgentClientTests: XCTestCase {
         XCTAssertThrowsError(try AgentClient(socketPath: path).sign(key: Data("k".utf8), data: Data(count: 4 << 20)))
     }
 }
+#endif

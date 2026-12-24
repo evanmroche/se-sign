@@ -1,3 +1,4 @@
+#if !os(iOS)
 import CryptoKit
 import Foundation
 import XCTest
@@ -257,3 +258,4 @@ final class LinuxE2ETests: XCTestCase {
         XCTAssertNotEqual(busy.terminationStatus, 0, "the per-login session was not ended")
     }
 }
+#endif

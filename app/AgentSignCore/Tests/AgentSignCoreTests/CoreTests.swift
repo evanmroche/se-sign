@@ -491,6 +491,7 @@ final class CertificateTests: XCTestCase {
         XCTAssertTrue(try SSHPublicKey(blob: caBlob).verify(signatureBlob: sig, over: cert.prefix(n)))
     }
 
+    #if !os(iOS) // iOS starts no processes
     func testSSHKeygenReadsTheCertificate() throws {
         for subject in [subjectEd25519(), SSHSignature.p256PublicKeyBlob(x963: P256.Signing.PrivateKey().publicKey.x963Representation)] {
             let (cert, _) = try build(subject: subject)
@@ -516,6 +517,7 @@ final class CertificateTests: XCTestCase {
             XCTAssertTrue(text.contains("req=abc until=2000000000"), text)
         }
     }
+    #endif
 
     func testCertCheck() {
         let relayKey = Curve25519.Signing.PrivateKey()

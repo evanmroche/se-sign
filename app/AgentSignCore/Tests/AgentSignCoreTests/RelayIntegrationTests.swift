@@ -1,3 +1,4 @@
+#if !os(iOS)
 import CryptoKit
 import Foundation
 import XCTest
@@ -283,3 +284,4 @@ final class RelayIntegrationTests: XCTestCase {
         XCTAssertTrue(listed.contains("until=\(now + 900)"), listed)
     }
 }
+#endif
