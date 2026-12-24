@@ -69,6 +69,23 @@ final class RelayClientTests: XCTestCase {
         XCTAssertEqual(same?.description, "unauthorized")
     }
 
+    /// Any other error of a newer relay keeps its own cause.
+    func testOtherErrorsOfANewerRelayKeepTheirCause() async throws {
+        let f = try fake()
+        let off = "automatic updates are off. On the relay's machine, run: sudo agent-sign-update enable"
+        f.handler = { _ in .json(409, #"{"error":"\#(off)","protocol":2}"#) }
+        let e = await failure { _ = try await client(f.relay).requestUpdate() } as? RelayError
+        XCTAssertEqual(e?.description, off)
+        XCTAssertEqual(e?.status, 409)
+        // A 401 can also have a cause that is not the app.
+        f.handler = { _ in .json(401, #"{"error":"this device's clock is wrong","protocol":2}"#) }
+        let clock = await failure { _ = try await client(f.relay).pending() } as? RelayError
+        XCTAssertEqual(clock?.description, "this device's clock is wrong")
+        f.handler = { _ in .json(401, #"{"error":"bad pairing code","protocol":2}"#) }
+        let p = await failure { _ = try await pair(f) } as? RelayError
+        XCTAssertTrue(p?.description.hasPrefix("bad pairing code. Before") == true, "\(String(describing: p))")
+    }
+
     // MARK: Pairing
 
     func testPairing() async throws {
@@ -107,21 +124,26 @@ final class RelayClientTests: XCTestCase {
         }
     }
 
-    func testPairingWithANewerRelay() async throws {
+    /// The relay took the pairing, and it accepts the apps of the release before it.
+    func testPairingWithANewerRelayIsKept() async throws {
         let f = try fake(paired: false)
         let rk = f.relay.rk
         f.handler = { c in .json(200, #"{"relay":"vm","rk":"\#(rk)","body_sha256":"\#(Data(SHA256.hash(data: c.body)).hex)","protocol":2}"#) }
-        let e = await failure { _ = try await pair(f) } as? RelayError
-        XCTAssertEqual(e?.description, "vm is newer than this app. Update Agent Sign on this device")
+        let res = try await pair(f)
+        XCTAssertEqual(res.updateNotice, "vm is newer than this app. Update Agent Sign on this device")
+        f.handler = nil
+        let same = try await pair(f)
+        XCTAssertNil(same.updateNotice)
     }
 
     /// A proxy can pair its own keys and then answer with an error, also one that the relay signed.
     func testFailedPairingSaysToLookAtTheDevices() async throws {
         let f = try fake(paired: false)
-        for reply in [.hangUp, .json(401, #"{"error":"bad pairing code"}"#), .raw(502, "", signature: nil, headers: [:])] as [FakeRelay.Reply] {
+        for reply in [.hangUp, .json(401, #"{"error":"bad pairing code"}"#), .json(409, #"{"error":"Unpair it first, or pair under another name."}"#), .raw(502, "", signature: nil, headers: [:])] as [FakeRelay.Reply] {
             f.handler = { _ in reply }
             let e = await failure { _ = try await pair(f) } as? RelayError
             XCTAssertTrue(e?.description.hasSuffix("run: sudo agent-sign devices") == true, "\(String(describing: e))")
+            XCTAssertFalse(e?.description.contains("..") == true, "\(String(describing: e))")
         }
     }
 

@@ -112,6 +112,11 @@ public struct RelayClient {
         /// The SHA-256 of the body that the relay took, as hex.
         var bodySHA256: String
         var protocolNumber: Int?
+        /// What to tell the owner when the relay speaks a newer protocol than this app. The pairing
+        /// is good: a relay also accepts the apps of the release before it.
+        public var updateNotice: String? {
+            (protocolNumber ?? 1) > RelayClient.protocolNumber ? RelayClient.newerText(relay) : nil
+        }
         enum CodingKeys: String, CodingKey { case relay, rk, bodySHA256 = "body_sha256", protocolNumber = "protocol" }
     }
 
@@ -140,6 +145,7 @@ public struct RelayClient {
             r = try await call("POST", "/v1/pair", body: sent, auth: false)
         } catch var e as RelayError {
             // A proxy can pair its own keys and then send back an error.
+            if e.description.hasSuffix(".") { e.description.removeLast() }
             e.description += ". Before you try again, look for a device that you did not pair. On the relay's machine, run: sudo agent-sign devices"
             throw e
         }
@@ -147,13 +153,12 @@ public struct RelayClient {
               took.bodySHA256 == Data(SHA256.hash(data: sent)).hex else {
             throw RelayError("\(relay.name) did not confirm the keys that this device sent. Something between them may have changed the keys, so this device did not keep the pairing. On the relay's machine, run: sudo agent-sign unpair. That removes every device. Then pair each device again.")
         }
-        if let n = took.protocolNumber, n > Self.protocolNumber { throw Self.tooOld(relay) }
         return took
     }
 
     /// The relay speaks a protocol that this app does not know.
-    private static func tooOld(_ relay: Relay, status: Int? = nil) -> RelayError {
-        RelayError("\(relay.name) is newer than this app. Update Agent Sign on this device", status: status)
+    private static func newerText(_ relay: String) -> String {
+        "\(relay) is newer than this app. Update Agent Sign on this device"
     }
 
     /// The relay's version, the state of its updater, and the versions of the paired devices.
@@ -393,8 +398,11 @@ public struct RelayClient {
         }
         let failure = try? JSONDecoder().decode(E.self, from: data)
         guard (200..<300).contains(http.statusCode), failure?.present == false else {
-            // A newer relay can refuse the signature of an old app. The owner needs the cause.
-            if let n = failure?.protocolNumber, n > Self.protocolNumber { throw Self.tooOld(relay, status: http.statusCode) }
+            // A newer relay can refuse the signature of an old app. The owner needs the cause. Every
+            // other error says its own cause: a wrong clock, a bad code, updates that are off.
+            if failure?.error == "unauthorized", let n = failure?.protocolNumber, n > Self.protocolNumber {
+                throw RelayError(Self.newerText(relay.name), status: http.statusCode)
+            }
             throw RelayError(failure?.error ?? "HTTP \(http.statusCode)", status: http.statusCode,
                              current: http.statusCode == 409 ? try? signed.request() : nil)
         }

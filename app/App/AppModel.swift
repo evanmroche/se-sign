@@ -276,6 +276,7 @@ final class AppModel: ObservableObject {
                 Store.tokenSent = sent
             }
             Store.log("Paired \(relay.name)")
+            if let notice = res.updateNotice { Store.log(notice) }
             reload()
             await refresh()
             return nil

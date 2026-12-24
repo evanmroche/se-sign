@@ -32,7 +32,7 @@ final class DeskPairTests: XCTestCase {
     }
 
     /// Pairs through the local URL: a link's main URL must be https, and nothing listens there.
-    func pair() throws -> (Int32, String) {
+    func pair(enclave: Bool = false) throws -> (Int32, String) {
         var c = URLComponents()
         c.scheme = "agentsign"
         c.host = "pair"
@@ -41,7 +41,7 @@ final class DeskPairTests: XCTestCase {
                         .init(name: "local", value: fake.url.absoluteString)]
         let p = Process()
         p.executableURL = try desk()
-        p.arguments = ["pair", c.string!, "--device", "mac-desk", "--no-enclave", "--no-yubikey"]
+        p.arguments = ["pair", c.string!, "--device", "mac-desk", "--no-yubikey"] + [enclave ? "--allow-password" : "--no-enclave"]
         p.environment = ProcessInfo.processInfo.environment.merging(["AGENT_SIGN_DESK_HOME": dir.path, "AGENT_SIGN_DESK_SOFTWARE_TRANSPORT": "1",
                                                                      "AGENT_SIGN_DESK_AGENT": dir.path + "/none"]) { $1 }
         let out = Pipe()
@@ -61,13 +61,52 @@ final class DeskPairTests: XCTestCase {
         XCTAssertTrue(fake.calls.contains { $0.version == "0.0.0+dev" }, text)
     }
 
-    func testPairingWithSwappedKeysKeepsNothing() throws {
+    /// A relay with a newer protocol took the pairing, so the desk keeps it and its keys.
+    func testPairingWithANewerRelayIsStored() throws {
+        let rk = fake.relay.rk
+        fake.handler = { c in
+            guard c.path == "/v1/pair" else { return c.path == "/v1/requests" ? .json(200, #"{"requests":[]}"#) : nil }
+            return .json(200, #"{"relay":"vm","rk":"\#(rk)","body_sha256":"\#(Data(SHA256.hash(data: c.body)).hex)","protocol":2}"#)
+        }
+        let (status, text) = try pair()
+        XCTAssertEqual(status, 0, text)
+        XCTAssertTrue(text.contains("vm is newer than this app. Update Agent Sign on this device"), text)
+        XCTAssertEqual(DeskStore(dir: dir).relays.map(\.rk), [rk])
+    }
+
+    /// A proxy that puts its own transport key in the pairing. Returns that key.
+    func swapKeys() -> Data {
         let evil = P256.Signing.PrivateKey().publicKey.x963Representation
         fake.proxy = { body in
             guard var b = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any], b["transport_key"] != nil else { return body }
             b["transport_key"] = evil.base64EncodedString()
             return try! JSONSerialization.data(withJSONObject: b)
         }
+        return evil
+    }
+
+    /// The Mac keys that the refused run made go away. A key file from before the run stays.
+    func testPairingWithSwappedKeysDestroysOnlyItsNewKeys() throws {
+        guard SecureEnclave.isAvailable else { throw XCTSkip("no Secure Enclave") }
+        let store = DeskStore(dir: dir)
+        let old = try store.makeEnclaveKey("mac-git", userCheck: false)
+        try store.saveKeys(store.keys + [old])
+        let blob = try Data(contentsOf: store.enclaveURL("mac-git"))
+        let evil = swapKeys()
+        let (status, text) = try pair(enclave: true)
+        XCTAssertEqual(fake.pairedKey, evil)
+        XCTAssertEqual(status, 1, text)
+        // A Mac that cannot ask for its owner makes no key. Then this run has nothing to destroy.
+        guard !text.contains("key mac-login: not made") else { throw XCTSkip("this Mac cannot make a key: \(text)") }
+        XCTAssertTrue(text.contains("key mac-login: deleted again"), text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.enclaveURL("mac-login").path))
+        XCTAssertEqual(try Data(contentsOf: store.enclaveURL("mac-git")), blob)
+        XCTAssertEqual(store.keys.map(\.name), ["yk-git", "mac-git"])
+        XCTAssertEqual(store.relays, [])
+    }
+
+    func testPairingWithSwappedKeysKeepsNothing() throws {
+        let evil = swapKeys()
         let keys = try Data(contentsOf: dir.appendingPathComponent("keys.json"))
         let (status, text) = try pair()
         XCTAssertEqual(fake.pairedKey, evil)

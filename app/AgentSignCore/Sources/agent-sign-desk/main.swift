@@ -187,6 +187,7 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPas
                       transportKey: t.publicPoint!)
         }
         rk = res.rk
+        if let notice = res.updateNotice { print(notice) }
         guard rk == l.relay.rk else { fail("the relay answered with another identity") }
         // The local URL stays only when the relay answers through it with its signature.
         if relay.localURL != nil, let why = await probeLocal(relay, t) {
