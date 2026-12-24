@@ -6,8 +6,7 @@
 // With several names it sends cert-any@agent-sign.evanmroche.com: the relay asks every
 // device that holds one of the keys at once, and the first approval wins. A device whose
 // fresh presence report says it cannot sign now (a locked Mac, a YubiKey that is out) is
-// not asked. An older relay without cert-any gets a pick (pick@agent-sign.evanmroche.com)
-// and then a cert request to the picked key.
+// not asked.
 package certcmd
 
 import (
@@ -34,12 +33,6 @@ const ExtCert = "cert@agent-sign.evanmroche.com"
 // ExtCertAny asks several keys at once. The first approval wins.
 const ExtCertAny = "cert-any@agent-sign.evanmroche.com"
 
-// ExtPick picks one key of a candidate list by presence.
-const ExtPick = "pick@agent-sign.evanmroche.com"
-
-// pickWait is how long the client waits for a pick. A pick needs no device.
-const pickWait = 15 * time.Second
-
 // Wait is how long the client waits for the relay's answer. The client reads no
 // config, so this must stay above the largest timeout_seconds the relay accepts (70).
 const Wait = 75 * time.Second
@@ -51,9 +44,8 @@ const (
 	agentExtensionFailure = 28
 )
 
-// errNoCertAny means the relay made no cert-any request: an older relay, or a refusal.
-// Asking another way is safe, because no device saw a request.
-var errNoCertAny = errors.New("the relay made no cert-any request")
+// errNotAsked means the relay asked no device.
+var errNotAsked = errors.New("the relay asked no device: none can use these keys now, or there are too many requests")
 
 // ErrRefused means the relay answered FAILURE: the phone denied, the request
 // expired, or the relay refused it.
@@ -95,7 +87,7 @@ func RequestAny(sock, list string, keyBlob []byte, wait time.Duration) (string, 
 	switch reply[0] {
 	case agentSuccess:
 	case agentFailure:
-		return "", nil, errNoCertAny
+		return "", nil, errNotAsked
 	default:
 		return "", nil, ErrRefused
 	}
@@ -108,33 +100,11 @@ func RequestAny(sock, list string, keyBlob []byte, wait time.Duration) (string, 
 	return string(name), append([]byte(nil), cert...), nil
 }
 
-// Pick sends pick@agent-sign.evanmroche.com with the candidate list "a,b,c" and
-// returns the name of the key the relay chose.
-func Pick(sock, list string) (string, error) {
-	msg := []byte{agentExtension}
-	msg = sshwire.AppendString(msg, []byte(ExtPick))
-	msg = sshwire.AppendString(msg, []byte(list))
-	reply, err := agentclient.RoundTrip(sock, msg, pickWait)
-	if err != nil {
-		return "", err
-	}
-	if reply[0] != agentSuccess {
-		return "", errors.New("the relay picked no key: none of " + list + " is paired")
-	}
-	r := sshwire.NewReader(reply[1:])
-	name := r.String()
-	blob := r.String()
-	if r.Done() != nil || len(name) == 0 || len(blob) == 0 {
-		return "", errors.New("malformed pick reply from the agent")
-	}
-	return string(name), nil
-}
-
 // Run is the agent-sign cert subcommand. It returns the exit code.
 func Run(args []string, stderr io.Writer) int {
 	fl := flag.NewFlagSet("cert", flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	key := fl.String("key", "", "name of the paired key that signs the certificate (for example ssh-ca), or a comma list to pick from by presence (for example yk-ca,ssh-ca)")
+	key := fl.String("key", "", "name of the paired key that signs the certificate (for example ssh-ca), or a comma list (for example yk-ca,ssh-ca): the first approval wins")
 	in := fl.String("in", "", "public key to certify, in authorized_keys form")
 	out := fl.String("out", "", "file to write the certificate to")
 	sock := fl.String("sock", os.Getenv("SSH_AUTH_SOCK"), "agent socket (default $SSH_AUTH_SOCK)")
@@ -195,20 +165,11 @@ func ask(sock, name string, keyBlob []byte, stderr io.Writer) ([]byte, error) {
 		return Request(sock, name, keyBlob, Wait)
 	}
 	signer, blob, err := RequestAny(sock, name, keyBlob, Wait)
-	if err == nil {
-		fmt.Fprintln(stderr, "agent-sign: signed by", signer)
-		return blob, nil
-	}
-	if !errors.Is(err, errNoCertAny) {
-		return nil, err
-	}
-	// An older relay: pick one key, then ask only that key.
-	picked, err := Pick(sock, name)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(stderr, "agent-sign: asking", picked)
-	return Request(sock, picked, keyBlob, Wait)
+	fmt.Fprintln(stderr, "agent-sign: signed by", signer)
+	return blob, nil
 }
 
 // writeFile writes b to path with mode 0600 through a temp file and a rename.

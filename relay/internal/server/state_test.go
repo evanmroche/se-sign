@@ -51,7 +51,7 @@ func savedNames(t *testing.T, h *harness) string {
 
 // A lost device must lose its access even when the disk refuses the save.
 func TestUnpairWhenTheSaveFails(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	fix := breakSaves(t, h)
 	if err := h.s.UnpairDevice("desk"); err == nil || !strings.Contains(err.Error(), "blocked now") {
 		t.Fatalf("unpair: %v", err)
@@ -97,7 +97,7 @@ func TestUnpairWhenTheSaveFails(t *testing.T) {
 
 // Pairing, token, and keys save first. A failed save changes nothing.
 func TestFailedSaveChangesNothing(t *testing.T) {
-	h, _, desk := pickSetup(t)
+	h, _, desk := pairTwo(t)
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`); st != 200 {
 		t.Fatal("report")
 	}
@@ -105,7 +105,7 @@ func TestFailedSaveChangesNothing(t *testing.T) {
 	if st, _ := h.doAs(desk, "POST", "/v1/token", []byte(`{"apns_token":"aa","apns_env":"production"}`)); st != 500 {
 		t.Fatalf("token: %d", st)
 	}
-	if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
+	if !h.active("yk-git") {
 		t.Fatal("a failed token save lost the presence report")
 	}
 	if st, _ := h.updateKeys(desk); st != 500 {
@@ -121,7 +121,7 @@ func TestFailedSaveChangesNothing(t *testing.T) {
 }
 
 func TestLostRelayKey(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	key := filepath.Join(h.s.stateDir, "relay.key")
 	os.Remove(key)
 	_, err := New(h.s.cfg, h.s.stateDir, log.New(io.Discard, "", 0))
@@ -214,7 +214,7 @@ func TestConfigWarnings(t *testing.T) {
 }
 
 func TestPushHealth(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	var mu sync.Mutex
 	notes := 0
 	h.s.Notify = func(string) { mu.Lock(); notes++; mu.Unlock() }
@@ -251,7 +251,7 @@ func TestPushHealth(t *testing.T) {
 }
 
 func TestPushUnregisteredDropsTheToken(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	notes := make(chan string, 4)
 	h.s.Notify = func(m string) { notes <- m }
 	dead := fmt.Errorf("apns: status 410: %w", apns.ErrUnregistered)
@@ -286,7 +286,7 @@ func TestPushUnregisteredDropsTheToken(t *testing.T) {
 }
 
 func TestControlHealth(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	ctl := filepath.Join(shortDir(t), "control.sock")
 	l, err := net.Listen("unix", ctl)
 	if err != nil {

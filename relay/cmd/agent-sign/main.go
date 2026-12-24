@@ -295,9 +295,7 @@ func control(sock, line string) error {
 	}
 	fmt.Println(r.Link)
 	fmt.Println("The link works once, for 10 minutes.")
-	if r.RK != "" { // a daemon from before this field sends none
-		fmt.Printf("This relay's rk is %s. The device must show the same rk.\n", r.RK)
-	}
+	fmt.Printf("This relay's rk is %s. The device must show the same rk.\n", r.RK)
 	if q, err := exec.LookPath("qrencode"); err == nil {
 		qc := exec.Command(q, "-t", "ansiutf8", r.Link)
 		qc.Stdout, qc.Stderr = os.Stdout, os.Stderr

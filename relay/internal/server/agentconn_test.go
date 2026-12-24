@@ -589,7 +589,7 @@ func TestNewTokenSurvivesALateResult(t *testing.T) {
 // A token, a key set, or an auth mark can be saved while a request is made. The device is the
 // same one, so the request goes on.
 func TestRequestSurvivesASavedEntry(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	h.s.Timeout = 10 * time.Millisecond
 	ts, why := h.s.anyTargets("yk-git,git")
 	if why != "" || len(ts) != 2 {

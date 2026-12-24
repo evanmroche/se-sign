@@ -59,7 +59,7 @@ func savedAuth(t *testing.T, h *harness) map[string]int {
 }
 
 func TestAuthV2(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	path := "/v1/requests"
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`); st != 200 {
 		t.Fatal("report")
@@ -89,8 +89,8 @@ func TestAuthV2(t *testing.T) {
 		t.Fatalf("marks: %v", got)
 	}
 	// The mark changes the entry. The presence report stays.
-	if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
-		t.Fatalf("the presence report is gone: %q", n)
+	if !h.active("yk-git") {
+		t.Fatal("the presence report is gone")
 	}
 	if st, _ := h.doAs(desk, "GET", path, nil); st != 401 {
 		t.Fatalf("v1 after v2: %d", st)
@@ -139,7 +139,7 @@ func TestAuthV2OtherRelay(t *testing.T) {
 }
 
 func TestClockRefusal(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	st, b := h.raw("GET", "/v1/requests", nil, h.headers("GET", "/v1/requests", nil, authOpts{key: phone.transport, time: time.Now().Unix() - 130}))
 	var e errorBody
 	json.Unmarshal(b, &e)
@@ -155,7 +155,7 @@ func TestClockRefusal(t *testing.T) {
 
 // A nonce works once, for as long as its time is accepted.
 func TestNonceKeepTime(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	base := time.Now()
 	hd := h.headers("GET", "/v1/requests", nil, authOpts{key: phone.transport, time: base.Unix()})
 	if st, _ := h.raw("GET", "/v1/requests", nil, hd); st != 200 {
@@ -279,7 +279,7 @@ func TestAllowed(t *testing.T) {
 }
 
 func TestBodyCap(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	if st, _ := h.doAs(phone, "POST", "/v1/token", bytes.Repeat([]byte("x"), 64<<10)); st != 400 {
 		t.Fatalf("a body at the cap: %d", st)
 	}
@@ -290,7 +290,7 @@ func TestBodyCap(t *testing.T) {
 
 // Each refusal leaves a line with the reason, and a flood leaves one line a minute.
 func TestRefusalsAreLogged(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	base := time.Now()
 	h.raw("GET", "/v1/requests", nil, h.headers("GET", "/v1/requests", nil, authOpts{key: phone.transport, time: base.Unix() - 200}))
 	bad := h.pairBody(base64.RawURLEncoding.EncodeToString(make([]byte, 16)))
@@ -316,7 +316,7 @@ func TestRefusalsAreLogged(t *testing.T) {
 
 // The device may go between the signature check and the use of the call.
 func TestUnpairDuringCall(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	h.s.mu.Lock()
 	dev := h.s.devices[1]
 	h.s.mu.Unlock()
@@ -342,7 +342,7 @@ func TestUnpairDuringCall(t *testing.T) {
 // A token save while a keys call runs makes a new entry for the device. The keys call must
 // still work, and must keep the new token.
 func TestConcurrentCallsOfOneDevice(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	h.s.mu.Lock()
 	dev := h.s.devices[0]
 	h.s.mu.Unlock()
@@ -368,7 +368,7 @@ func TestConcurrentCallsOfOneDevice(t *testing.T) {
 }
 
 func TestRemoveDevice(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	ch := asyncSign(h.client(), desk.pub("yk-login"), []byte("x"))
 	r := h.waitPendingAs(desk)
 	if st, _ := h.doAs(desk, "POST", "/v1/device", nil); st != 405 {
@@ -452,7 +452,7 @@ func TestPairCodeLimits(t *testing.T) {
 
 // The sweep drops finished requests after 10 minutes, and git payloads after 2.
 func TestSweepFreesMemory(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	c := h.client()
 	if _, err := c.Extension(extPayload, []byte{0, 0, 0, 1, 'p'}); err != nil {
 		t.Fatal(err)

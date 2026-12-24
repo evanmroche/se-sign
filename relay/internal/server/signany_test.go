@@ -51,7 +51,7 @@ func parseSignAny(t *testing.T, b []byte) (string, []byte, []byte) {
 }
 
 func TestSignAnyFirstApprovalWins(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	fp := &fakePusher{ch: make(chan string, 4)}
 	h.s.Push = fp
 	payload := []byte("tree 1\nauthor A <a@b> 1 +0000\n\nRace\n")
@@ -102,7 +102,7 @@ func TestSignAnyFirstApprovalWins(t *testing.T) {
 }
 
 func TestClearPushOnlyForBannersSent(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	h.s.escalateAfter = 2 * time.Second
 	fp := &fakePusher{ch: make(chan string, 16)}
 	h.s.Push = fp
@@ -124,7 +124,7 @@ func TestClearPushOnlyForBannersSent(t *testing.T) {
 }
 
 func TestClearPushOnExpiry(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	h.s.Timeout = 300 * time.Millisecond
 	fp := &fakePusher{ch: make(chan string, 16)}
 	h.s.Push = fp
@@ -139,7 +139,7 @@ func TestClearPushOnExpiry(t *testing.T) {
 }
 
 func TestSignAnyDenyEndsAll(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	data := sshsigData([]byte("x"))
 	ch := h.asyncSignAny("yk-git,git", data)
 	rd := h.waitPendingAs(desk)
@@ -157,7 +157,7 @@ func TestSignAnyDenyEndsAll(t *testing.T) {
 }
 
 func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	h.s.escalateAfter = 400 * time.Millisecond
 	fp := &fakePusher{ch: make(chan string, 4)}
 	h.s.Push = fp
@@ -205,7 +205,7 @@ func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
 }
 
 func TestSignAnySkipsAKeyThatCannotSign(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	// The YubiKey is out: the fresh report does not list yk-git.
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["mac-git"]}`); st != 200 {
 		t.Fatal("report")
@@ -223,7 +223,7 @@ func TestSignAnySkipsAKeyThatCannotSign(t *testing.T) {
 }
 
 func TestSignAnyRefusals(t *testing.T) {
-	h, _, _ := pickSetup(t)
+	h, _, _ := pairTwo(t)
 	// Not an sshsig blob, no valid candidate, bad contents: FAILURE, no request.
 	for name, msg := range map[string][]byte{
 		"login data":   signAnyMsg("yk-git,git", []byte("not sshsig")),
@@ -238,7 +238,7 @@ func TestSignAnyRefusals(t *testing.T) {
 }
 
 func TestSignAnyCountsOncePerUID(t *testing.T) {
-	h, phone, _ := pickSetup(t)
+	h, phone, _ := pairTwo(t)
 	data := sshsigData([]byte("w"))
 	var chs []chan []byte
 	for i := 0; i < maxPendingPerUID; i++ {

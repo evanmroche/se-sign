@@ -18,15 +18,13 @@ import (
 	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
-// fakeAgent answers pick and cert like the relay. pick returns pickName (or FAILURE
-// when it is empty). cert signs with a test CA and records the key name it was asked for.
+// fakeAgent answers cert and cert-any like the relay. It signs with a test CA and records the
+// key names it was asked for.
 type fakeAgent struct {
-	pickName string
-	anyMode  string // "": no cert-any (an older relay), "ok": pickName signs, "deny": denied
+	anyMode  string // cert-any: "ok": yk-ca signs, "deny": denied, "none": no device was asked
 	anyLists []string
 	ca       ssh.Signer
 	mu       sync.Mutex
-	picks    []string
 	certKeys []string
 }
 
@@ -54,17 +52,6 @@ func (f *fakeAgent) handle(t *testing.T, c net.Conn) {
 	ext := string(r.String())
 	var out []byte
 	switch ext {
-	case ExtPick:
-		list := string(r.String())
-		f.mu.Lock()
-		f.picks = append(f.picks, list)
-		f.mu.Unlock()
-		if f.pickName == "" {
-			out = []byte{agentFailure}
-		} else {
-			out = sshwire.AppendString([]byte{agentSuccess}, []byte(f.pickName))
-			out = sshwire.AppendString(out, f.ca.PublicKey().Marshal())
-		}
 	case ExtCertAny:
 		list := string(r.String())
 		blob := r.String()
@@ -78,7 +65,7 @@ func (f *fakeAgent) handle(t *testing.T, c net.Conn) {
 				out = []byte{agentFailure}
 				break
 			}
-			out = sshwire.AppendString([]byte{agentSuccess}, []byte(f.pickName))
+			out = sshwire.AppendString([]byte{agentSuccess}, []byte("yk-ca"))
 			out = sshwire.AppendString(out, cert)
 		case "deny":
 			out = []byte{agentExtensionFailure}
@@ -117,7 +104,7 @@ func (f *fakeAgent) sign(blob []byte) ([]byte, bool) {
 	}
 }
 
-func setup(t *testing.T, pickName, anyMode string) (*fakeAgent, string, string, string) {
+func setup(t *testing.T, anyMode string) (*fakeAgent, string, string, string) {
 	t.Helper()
 	_, caKey, _ := ed25519.GenerateKey(rand.Reader)
 	ca, err := ssh.NewSignerFromKey(caKey)
@@ -135,7 +122,7 @@ func setup(t *testing.T, pickName, anyMode string) (*fakeAgent, string, string, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	f := &fakeAgent{pickName: pickName, anyMode: anyMode, ca: ca}
+	f := &fakeAgent{anyMode: anyMode, ca: ca}
 	go f.serve(t, l)
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	sp, _ := ssh.NewPublicKey(pub)
@@ -146,25 +133,25 @@ func setup(t *testing.T, pickName, anyMode string) (*fakeAgent, string, string, 
 	return f, sock, in, filepath.Join(dir, "key-cert.pub")
 }
 
-func TestOneKeyMakesNoPick(t *testing.T) {
-	f, sock, in, out := setup(t, "yk-ca", "ok")
+func TestOneKeyIsAskedAlone(t *testing.T) {
+	f, sock, in, out := setup(t, "ok")
 	var stderr bytes.Buffer
 	if code := Run([]string{"-key", "ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if len(f.picks) != 0 || len(f.anyLists) != 0 || len(f.certKeys) != 1 || f.certKeys[0] != "ssh-ca" {
-		t.Fatalf("picks=%v certKeys=%v", f.picks, f.certKeys)
+	if len(f.anyLists) != 0 || len(f.certKeys) != 1 || f.certKeys[0] != "ssh-ca" {
+		t.Fatalf("certKeys=%v", f.certKeys)
 	}
 }
 
 func TestListAsksAllAtOnce(t *testing.T) {
-	f, sock, in, out := setup(t, "yk-ca", "ok")
+	f, sock, in, out := setup(t, "ok")
 	var stderr bytes.Buffer
 	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if len(f.anyLists) != 1 || f.anyLists[0] != "yk-ca,ssh-ca" || len(f.picks) != 0 || len(f.certKeys) != 0 {
-		t.Fatalf("anyLists=%v picks=%v certKeys=%v", f.anyLists, f.picks, f.certKeys)
+	if len(f.anyLists) != 1 || f.anyLists[0] != "yk-ca,ssh-ca" || len(f.certKeys) != 0 {
+		t.Fatalf("anyLists=%v certKeys=%v", f.anyLists, f.certKeys)
 	}
 	if !strings.Contains(stderr.String(), "signed by yk-ca") {
 		t.Fatalf("stderr=%q", stderr.String())
@@ -174,48 +161,18 @@ func TestListAsksAllAtOnce(t *testing.T) {
 	}
 }
 
-func TestDeniedListAsksNoMore(t *testing.T) {
-	f, sock, in, out := setup(t, "yk-ca", "deny")
-	var stderr bytes.Buffer
-	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 1 {
-		t.Fatalf("exit %d, want 1: %s", code, stderr.String())
-	}
-	if len(f.picks) != 0 || len(f.certKeys) != 0 {
-		t.Fatalf("asked again: picks=%v certKeys=%v", f.picks, f.certKeys)
-	}
-}
-
-func TestOlderRelayPicksThenAsksThePickedKey(t *testing.T) {
-	f, sock, in, out := setup(t, "yk-ca", "")
-	var stderr bytes.Buffer
-	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr.String())
-	}
-	if len(f.picks) != 1 || f.picks[0] != "yk-ca,ssh-ca" {
-		t.Fatalf("picks=%v", f.picks)
-	}
-	if len(f.certKeys) != 1 || f.certKeys[0] != "yk-ca" {
-		t.Fatalf("certKeys=%v", f.certKeys)
-	}
-	if !strings.Contains(stderr.String(), "asking yk-ca") {
-		t.Fatalf("stderr=%q", stderr.String())
-	}
-	b, err := os.ReadFile(out)
-	if err != nil || !strings.HasPrefix(string(b), "ssh-ed25519-cert-v01@openssh.com ") {
-		t.Fatalf("cert file %q, %v", b, err)
-	}
-}
-
-func TestFailedPickAsksNoCert(t *testing.T) {
-	f, sock, in, out := setup(t, "", "")
-	var stderr bytes.Buffer
-	if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 1 {
-		t.Fatalf("exit %d, want 1: %s", code, stderr.String())
-	}
-	if len(f.certKeys) != 0 {
-		t.Fatalf("certKeys=%v", f.certKeys)
-	}
-	if _, err := os.Stat(out); err == nil {
-		t.Fatal("a certificate file was written")
+func TestFailedListAsksNoMore(t *testing.T) {
+	for mode, want := range map[string]string{"deny": ErrRefused.Error(), "none": errNotAsked.Error()} {
+		f, sock, in, out := setup(t, mode)
+		var stderr bytes.Buffer
+		if code := Run([]string{"-key", "yk-ca,ssh-ca", "-in", in, "-out", out, "-sock", sock}, &stderr); code != 1 {
+			t.Fatalf("%s: exit %d, want 1: %s", mode, code, stderr.String())
+		}
+		if len(f.certKeys) != 0 || len(f.anyLists) != 1 || !strings.Contains(stderr.String(), want) {
+			t.Fatalf("%s: anyLists=%v certKeys=%v stderr=%q", mode, f.anyLists, f.certKeys, stderr.String())
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Fatalf("%s: a certificate file was written", mode)
+		}
 	}
 }
