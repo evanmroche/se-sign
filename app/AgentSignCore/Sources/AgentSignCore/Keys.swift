@@ -19,6 +19,15 @@ public struct KeyError: Error, CustomStringConvertible {
         description = d
         self.canceled = canceled
     }
+
+    /// For an error of the system. Its plain description also holds its user info, such as a hash
+    /// of the enrolled fingers, so it must not reach a card or the log.
+    init(system error: Error, canceledText: String? = nil) {
+        let e = error as NSError
+        canceled = e.domain == LAErrorDomain && [LAError.userCancel.rawValue, LAError.appCancel.rawValue,
+                                                 LAError.systemCancel.rawValue].contains(e.code)
+        description = canceled ? canceledText ?? e.localizedDescription : e.localizedDescription
+    }
 }
 
 public enum Keys {
@@ -63,7 +72,7 @@ public enum Keys {
         // "after first unlock" for the service extension, and iOS has no passcode-bound form of that.
         let access = k == .transport ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
         guard let ac = SecAccessControlCreateWithFlags(nil, access, flags, &err) else {
-            throw err!.takeRetainedValue() as Error
+            throw KeyError(system: err!.takeRetainedValue())
         }
         let attrs: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -78,7 +87,7 @@ public enum Keys {
             ] as [String: Any],
         ]
         guard createRandomKey(attrs as CFDictionary, &err) != nil else {
-            throw err!.takeRetainedValue() as Error
+            throw KeyError(system: err!.takeRetainedValue())
         }
     }
 
@@ -120,10 +129,7 @@ public enum Keys {
         } catch let e as KeyError {
             throw e
         } catch {
-            let e = error as NSError
-            let canceled = e.domain == LAErrorDomain && [LAError.userCancel.rawValue, LAError.appCancel.rawValue,
-                                                         LAError.systemCancel.rawValue].contains(e.code)
-            throw KeyError(canceled ? "Canceled." : e.localizedDescription, canceled: canceled)
+            throw KeyError(system: error, canceledText: "Canceled.")
         }
     }
 
@@ -234,10 +240,7 @@ public enum Keys {
         guard let key = load(k) else { throw KeyError("The key \(k.raw) is missing. Create it in the app.") }
         var err: Unmanaged<CFError>?
         guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, data as CFData, &err) as Data? else {
-            let e = err!.takeRetainedValue() as Error as NSError
-            let canceled = e.domain == LAErrorDomain && [LAError.userCancel.rawValue, LAError.appCancel.rawValue,
-                                                         LAError.systemCancel.rawValue].contains(e.code)
-            throw KeyError(canceled ? "Face ID was canceled." : e.localizedDescription, canceled: canceled)
+            throw KeyError(system: err!.takeRetainedValue(), canceledText: "Face ID was canceled.")
         }
         return sig
     }

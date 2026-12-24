@@ -394,7 +394,7 @@ public struct DeskStore {
         }
         var err: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &err) else {
-            throw err!.takeRetainedValue() as Error
+            throw KeyError(system: err!.takeRetainedValue())
         }
         let url = enclaveURL(name)
         // Never over another key's blob: that would destroy the key for good.
@@ -411,10 +411,14 @@ public struct DeskStore {
     /// Signs with a Mac Secure Enclave key. Touch ID shows here when the key needs it. To take
     /// the prompt away, invalidate `ctx` from another thread.
     public func enclaveSign(_ name: String, _ data: Data, reason: String, context ctx: LAContext = LAContext()) throws -> Data {
-        let blob = try Data(contentsOf: enclaveURL(name))
-        ctx.localizedReason = reason
-        let k = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob, authenticationContext: ctx)
-        return SSHSignature.ecdsaP256Blob(raw: try k.signature(for: data).rawRepresentation)
+        do {
+            let blob = try Data(contentsOf: enclaveURL(name))
+            ctx.localizedReason = reason
+            let k = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob, authenticationContext: ctx)
+            return SSHSignature.ecdsaP256Blob(raw: try k.signature(for: data).rawRepresentation)
+        } catch {
+            throw KeyError(system: error)
+        }
     }
 
     /// This Mac's device name on the relays, from the last pairing.
