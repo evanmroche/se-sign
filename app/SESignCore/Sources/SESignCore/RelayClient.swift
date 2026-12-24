@@ -202,6 +202,14 @@ public struct RelayClient {
         }
     }
 
+    /// Why this device cannot use the relay at its URL, or nil when it can. The list shows that
+    /// the relay takes this device's calls. An answer recorded earlier can pass that, so the
+    /// relay must also prove its key.
+    public func problem() async -> String? {
+        do { _ = try await pending() } catch { return "\(error)" }
+        return await provesKey() ? nil : "\(relay.name) did not prove its key there"
+    }
+
     /// 16 random bytes as b64url: a nonce, in the form of a request ID.
     private static func randomID() -> String {
         var b = Data(count: 16)

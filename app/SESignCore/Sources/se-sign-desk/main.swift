@@ -225,16 +225,11 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPas
     }
 }
 
-/// Calls the relay through its local URL only. Returns nil when the relay answered with its
-/// signature, or the reason it did not.
+/// Calls the relay through its local URL only. Returns nil when the relay works and proves its
+/// key there, or the reason it does not.
 func probeLocal(_ relay: Relay, _ t: TransportSigner) async -> String? {
     guard relay.localURL != nil else { return "no local URL" }
-    do {
-        _ = try await RelayClient(relay: localOnly(relay), signer: t).pending()
-        return nil
-    } catch {
-        return "\(error)"
-    }
+    return await RelayClient(relay: localOnly(relay), signer: t).problem()
 }
 
 /// The relay with its local URL as its only URL.

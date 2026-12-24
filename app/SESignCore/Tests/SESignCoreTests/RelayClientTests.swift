@@ -232,6 +232,21 @@ final class RelayClientTests: XCTestCase {
         XCTAssertEqual(Data(base64URL: id)?.count, 16)
     }
 
+    /// A recorded request list is no proof that the relay is at the URL.
+    func testProblemNeedsAFreshAnswer() async throws {
+        let f = try fake(.new)
+        let good = await client(f.relay).problem()
+        XCTAssertNil(good)
+        let sig = f.signature("/v1/requests", #"{"requests":[]}"#)
+        f.handler = { _ in .raw(200, #"{"requests":[]}"#, signature: sig, headers: [:]) }
+        _ = try await client(f.relay).pending()
+        let replayed = await client(f.relay).problem()
+        XCTAssertNotNil(replayed)
+        // A relay that does not take this device's calls says why.
+        let unpaired = await client(try fake(.new, paired: false).relay).problem()
+        XCTAssertEqual(unpaired, "unauthorized")
+    }
+
     // MARK: Deadlines and limits
 
     func testTrickleEndsAtTheTotalDeadline() async throws {
