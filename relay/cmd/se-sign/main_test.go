@@ -42,6 +42,7 @@ func TestControlLine(t *testing.T) {
 		{"unpair", nil, "unpair"},
 		{"unpair", []string{"16 Pro"}, "unpair 16 Pro"},
 		{"devices", nil, "devices"},
+		{"health", nil, "health"},
 	} {
 		if got, err := controlLine(c.cmd, c.args); err != nil || got != c.want {
 			t.Errorf("%s %v: %q %v", c.cmd, c.args, got, err)
