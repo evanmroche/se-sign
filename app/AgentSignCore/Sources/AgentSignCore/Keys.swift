@@ -90,7 +90,7 @@ public enum Keys {
     private static func delete(tag: Data) -> Bool {
         let q: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: tag,
                                 kSecAttrAccessGroup as String: keychainGroup]
-        let status = SecItemDelete(q as CFDictionary)
+        let status = deleteItem(q as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
@@ -181,7 +181,7 @@ public enum Keys {
             kSecReturnRef as String: true,
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+        guard copyMatching(q as CFDictionary, &item) == errSecSuccess,
               let attrs = item as? [String: Any] else { return [("Status", "missing")] }
         var out: [(String, String)] = []
         let token = attrs[kSecAttrTokenID as String] as? String
