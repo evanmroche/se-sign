@@ -15,14 +15,11 @@ import (
 // Supported reports whether this platform gives real peer credentials.
 const Supported = true
 
-// Get reads SO_PEERCRED from the socket, then the caller's /proc entries.
-// The uid comes from the kernel. Everything else is best effort, because the
-// process can exit or change between the read and the use. exe and cwd need
-// ptrace access to the caller, so they stay empty when the relay may not read them.
-func Get(c *net.UnixConn) (Info, error) {
+// peerCred reads the uid and the pid of the peer from the kernel (SO_PEERCRED).
+func peerCred(c *net.UnixConn) (uid uint32, pid int, err error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return Info{}, err
+		return 0, 0, err
 	}
 	var cred *syscall.Ucred
 	var credErr error
@@ -30,16 +27,28 @@ func Get(c *net.UnixConn) (Info, error) {
 		cred, credErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	})
 	if err != nil {
-		return Info{}, err
+		return 0, 0, err
 	}
 	if credErr != nil {
-		return Info{}, credErr
+		return 0, 0, credErr
 	}
 	if cred == nil || cred.Pid <= 0 {
-		return Info{}, errors.New("caller: no peer credentials")
+		return 0, 0, errors.New("caller: no peer credentials")
 	}
-	info := Info{UID: cred.Uid, PID: cred.Pid, User: userName(cred.Uid)}
-	dir := "/proc/" + strconv.Itoa(int(cred.Pid))
+	return cred.Uid, int(cred.Pid), nil
+}
+
+// Get reads SO_PEERCRED from the socket, then the caller's /proc entries.
+// The uid comes from the kernel. Everything else is best effort, because the
+// process can exit or change between the read and the use. exe and cwd need
+// ptrace access to the caller, so they stay empty when the relay may not read them.
+func Get(c *net.UnixConn) (Info, error) {
+	uid, pid, err := peerCred(c)
+	if err != nil {
+		return Info{}, err
+	}
+	info := Info{UID: uid, PID: int32(pid), User: userName(uid)}
+	dir := "/proc/" + strconv.Itoa(pid)
 	info.Exe, _ = os.Readlink(dir + "/exe")
 	info.Cwd, _ = os.Readlink(dir + "/cwd")
 	if b, err := os.ReadFile(dir + "/cmdline"); err == nil {
@@ -49,7 +58,7 @@ func Get(c *net.UnixConn) (Info, error) {
 		b = bytes.TrimRight(b, "\x00")
 		info.Cmdline = string(bytes.ReplaceAll(b, []byte{0}, []byte{' '}))
 	}
-	info.Chain = chain(int(cred.Pid))
+	info.Chain = chain(pid)
 	return info, nil
 }
 

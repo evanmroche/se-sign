@@ -15,7 +15,7 @@ import (
 const Supported = true
 
 // macOS constants. They are stable kernel ABI. The syscall package does not
-// export them, and golang.org/x/sys is not a dependency of the relay.
+// export them. The relay needs golang.org/x/sys only through x/crypto.
 const (
 	solLocal        = 0 // SOL_LOCAL
 	localPeerCred   = 1 // LOCAL_PEERCRED, struct xucred
@@ -38,19 +38,14 @@ const (
 	maxArgs         = 256 << 10
 )
 
-// Get reads LOCAL_PEERCRED and LOCAL_PEERPID from the socket, then the
-// caller's process with sysctl and proc_info. The uid comes from the kernel.
-// Everything else is best effort, because the process can exit or change
-// between the read and the use. The kernel gives exe, cmdline, and cwd only
-// for a process of the same uid (or to root), so for another user's process
-// those fields stay empty. Nothing here blocks.
-func Get(c *net.UnixConn) (Info, error) {
+// peerCred reads the uid and the pid of the peer from the kernel (LOCAL_PEERCRED and
+// LOCAL_PEERPID).
+func peerCred(c *net.UnixConn) (uid uint32, pid int, err error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return Info{}, err
+		return 0, 0, err
 	}
 	var cred [sizeofXucred]byte
-	var pid int
 	var credErr, pidErr error
 	err = raw.Control(func(fd uintptr) {
 		n := uint32(len(cred))
@@ -64,18 +59,31 @@ func Get(c *net.UnixConn) (Info, error) {
 		pid, pidErr = syscall.GetsockoptInt(int(fd), solLocal, localPeerPID)
 	})
 	if err != nil {
-		return Info{}, err
+		return 0, 0, err
 	}
 	if credErr != nil {
-		return Info{}, credErr
+		return 0, 0, credErr
 	}
 	if binary.LittleEndian.Uint32(cred[0:4]) != xucredVersion {
-		return Info{}, errors.New("caller: unknown xucred version")
+		return 0, 0, errors.New("caller: unknown xucred version")
 	}
 	if pidErr != nil || pid <= 0 {
-		return Info{}, errors.New("caller: no peer pid")
+		return 0, 0, errors.New("caller: no peer pid")
 	}
-	uid := binary.LittleEndian.Uint32(cred[4:8])
+	return binary.LittleEndian.Uint32(cred[4:8]), pid, nil
+}
+
+// Get reads LOCAL_PEERCRED and LOCAL_PEERPID from the socket, then the
+// caller's process with sysctl and proc_info. The uid comes from the kernel.
+// Everything else is best effort, because the process can exit or change
+// between the read and the use. The kernel gives exe, cmdline, and cwd only
+// for a process of the same uid (or to root), so for another user's process
+// those fields stay empty. Nothing here blocks.
+func Get(c *net.UnixConn) (Info, error) {
+	uid, pid, err := peerCred(c)
+	if err != nil {
+		return Info{}, err
+	}
 	info := Info{UID: uid, PID: int32(pid), User: userName(uid)}
 	info.Exe, info.Cmdline = procArgs(pid)
 	info.Cwd = procCwd(pid)
