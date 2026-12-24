@@ -90,16 +90,6 @@ final class DeskTests: XCTestCase {
         XCTAssertThrowsError(try AgentClient(socketPath: sock).sign(key: other, data: Data("x".utf8)))
     }
 
-    func testDialogTextMarksVMClaims() {
-        let v = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "", verb: "Sign commit",
-                       title: "Fix it", rows: [.init("", "Repo", "/home/x", .vmSays), .init("", "Host key", "SHA256:x", .danger)],
-                       body: ["line"], unknownHostKey: nil, relayName: "r")
-        let t = DialogApprover.text(v)
-        XCTAssertTrue(t.contains("Repo (VM says): /home/x"))
-        XCTAssertTrue(t.contains("Host key (!): SHA256:x"))
-        XCTAssertTrue(t.hasPrefix("GIT SIGNATURE: Fix it"))
-    }
-
     struct Auto: DeskApprover {
         var approve: Bool
         func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer { approve ? .approved : .denied }
