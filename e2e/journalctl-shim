@@ -1,5 +1,19 @@
 #!/bin/sh
-# Test stand-in for journalctl on the host container. sshd writes to /var/log/sshd.log with -E.
-# Prints the message part of each line, like `journalctl -o cat`. Filters are ignored. Lines keep
-# sshd's CR LF ends, so the test also covers the cap's own CR handling.
-sed -E 's/^[A-Z][a-z]{2} +[0-9]+ [0-9:]+ [^ ]+ [^:]+: //' /var/log/sshd.log 2>/dev/null
+# Test stand-in for journalctl on the host container, where start-server writes sshd's log lines
+# with a time stamp to /var/log/sshd.log. It knows --since and --until with @<unix>, -o cat, and
+# -o short-unix, and ignores the other filters. Lines keep sshd's CR LF ends, so the test also
+# covers the cap's own CR handling.
+since=0 until=99999999999 out=short-unix
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --since) since=${2#@}; shift ;;
+    --until) until=${2#@}; shift ;;
+    -o) out=$2; shift ;;
+  esac
+  shift
+done
+case "$out" in cat|short-unix) ;; *) echo "journalctl-shim: no output format $out" >&2; exit 1 ;; esac
+awk -v since="$since" -v until="$until" -v out="$out" '
+  $1 + 0 < since + 0 || $1 + 0 > until + 0 { next }
+  out == "cat" { sub(/^[^ ]+ [^ ]+ [^ ]+ /, "") }
+  { print }' /var/log/sshd.log
