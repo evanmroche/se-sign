@@ -46,8 +46,9 @@ chmod +x ./*_test.sh
 want 0 "1 passed, 1 with skips" "shell-tests.sh counts skips" "$here/shell-tests.sh"
 printf '#!/bin/sh\necho "the reason"; exit 3\n' > a_test.sh
 want 1 "the reason" "shell-tests.sh prints a failure" "$here/shell-tests.sh"
+# The bash of a Mac has no BASHPID, so a child sends each signal to its parent.
 # shellcheck disable=SC2016
-printf '#!/bin/bash\nfor s in HUP INT TERM; do (trap "exit 7" $s; kill -$s $BASHPID; exit 0); [ $? = 7 ] || { echo "no trap for $s"; exit 1; }; done\n' > a_test.sh
+printf '#!/bin/bash\nfor s in HUP INT TERM; do (trap "exit 7" $s; sh -c "kill -$s \\$PPID"; exit 0); [ $? = 7 ] || { echo "no trap for $s"; exit 1; }; done\n' > a_test.sh
 want 0 "1 passed" "shell-tests.sh gives a test its signals back" \
   bash -c 'trap "" HUP INT TERM; exec "$1"' sh "$here/shell-tests.sh"
 printf '#!/bin/sh\n' > a_test.sh
