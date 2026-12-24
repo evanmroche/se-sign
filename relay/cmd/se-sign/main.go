@@ -124,6 +124,9 @@ func serve(cfgPath, stateDir, runDir string, agentMode os.FileMode) error {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
+		if err := checkOwner(d, os.Geteuid()); err != nil {
+			return err
+		}
 	}
 	// Two daemons on one state would overwrite each other's devices. A second one on the
 	// same runtime directory would take the sockets away. Two names, because -state and

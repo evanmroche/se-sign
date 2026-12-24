@@ -71,7 +71,10 @@ func mode(t *testing.T, path string) os.FileMode {
 	return fi.Mode().Perm()
 }
 
-func TestServeProcess(t *testing.T) {
+// newRelayProc returns a relay with its own folders, a free address, and a function that
+// writes the config.
+func newRelayProc(t *testing.T) (r *relayProc, addr string, conf func(listen, more string)) {
+	t.Helper()
 	// A short path: macOS limits a socket path to 104 bytes.
 	dir, err := os.MkdirTemp("/tmp", "ses")
 	if err != nil {
@@ -82,15 +85,21 @@ func TestServeProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := l.Addr().String()
+	addr = l.Addr().String()
 	l.Close()
-	r := &relayProc{t: t, cfg: filepath.Join(dir, "config.json"), state: filepath.Join(dir, "state"), run: filepath.Join(dir, "run")}
-	conf := func(listen, more string) {
+	r = &relayProc{t: t, cfg: filepath.Join(dir, "config.json"), state: filepath.Join(dir, "state"), run: filepath.Join(dir, "run")}
+	conf = func(listen, more string) {
 		body := fmt.Sprintf(`{"name":"vm","url":"https://s.example.com","listen":%q%s}`, listen, more)
 		if err := os.WriteFile(r.cfg, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return r, addr, conf
+}
+
+func TestServeProcess(t *testing.T) {
+	r, addr, conf := newRelayProc(t)
+	dir := filepath.Dir(r.cfg)
 	conf(addr, "")
 	first, _ := r.start()
 

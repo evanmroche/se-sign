@@ -24,11 +24,13 @@ func (s *Server) acceptLoop(l net.Listener, _ string, handle func(net.Conn)) err
 	}
 }
 
-// Shutdown fails the pending requests.
+// Shutdown fails the pending requests, and gives the replies a moment to go out. The
+// real one waits for each reply.
 func (s *Server) Shutdown(context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.failAllLocked("relay stopped")
+	s.mu.Unlock()
+	time.Sleep(200 * time.Millisecond)
 }
 
 // expireLocked ends every pending request past its expires time. The timer of a
