@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import XCTest
 @testable import AgentSignCore
@@ -186,14 +187,16 @@ final class DeskRunningLoadTests: XCTestCase {
     override func tearDown() { p.tearDown() }
 
     /// Puts the software key into the agent, as a load with the right PIN does.
-    private func loadKey() {
-        let file = p.q.dir.appendingPathComponent("key.pem")
-        try? Data(p.q.key.pemRepresentation.utf8).write(to: file)
+    private func loadKey() { Self.load(p.q.key, dir: p.q.dir, sock: p.sock) }
+
+    private static func load(_ key: P256.Signing.PrivateKey, dir: URL, sock: String) {
+        let file = dir.appendingPathComponent("key.pem")
+        try? Data(key.pemRepresentation.utf8).write(to: file)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         let add = Process()
         add.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-add")
         add.arguments = ["-q", file.path]
-        add.environment = ["SSH_AUTH_SOCK": p.sock]
+        add.environment = ["SSH_AUTH_SOCK": sock]
         try? add.run()
         add.waitUntilExit()
         XCTAssertEqual(add.terminationStatus, 0)
@@ -240,11 +243,11 @@ final class DeskRunningLoadTests: XCTestCase {
             _ = d.pinTries.attempt { "agent refused operation" }
             let hold = DispatchSemaphore(value: 0)
             let started = expectation(description: "load \(good)")
-            DispatchQueue.global().async { [self] in
+            DispatchQueue.global().async { [key = q.key, dir = q.dir, sock = p.sock] in
                 _ = d.pinTries.attempt {
                     started.fulfill()
                     hold.wait()
-                    if good { loadKey() }
+                    if good { Self.load(key, dir: dir, sock: sock) }
                     return good ? nil : "agent refused operation"
                 }
             }
