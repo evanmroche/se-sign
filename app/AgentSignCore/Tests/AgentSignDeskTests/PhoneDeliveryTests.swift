@@ -6,6 +6,14 @@ import LocalAuthentication
 import XCTest
 @testable import agent_sign_desk
 
+/// Skips the rest of a test while the screen of this Mac is locked. The upload key is made only on an
+/// unlocked Mac (kSecAttrAccessibleWhenUnlockedThisDeviceOnly), so a test cannot make one then.
+func skipIfScreenLocked() throws {
+    let r = UpdateWorker.run("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"], timeout: 10)
+    let root = try PropertyListSerialization.propertyList(from: Data(r.output.utf8), format: nil) as? [String: Any]
+    try XCTSkipIf(root?["IOConsoleLocked"] as? Bool == true, "the screen is locked, so the Secure Enclave makes no upload key")
+}
+
 /// The way through TestFlight: the setting, the plan, the questions to Apple, and the key box.
 final class PhoneDeliveryTests: XCTestCase {
     typealias Plan = FleetPlan
@@ -484,6 +492,7 @@ final class PhoneDeliveryTests: XCTestCase {
         XCTAssertThrowsError(try k.add(pem, id: "../../x", issuer: issuer))
         XCTAssertThrowsError(try k.add(pem, id: "2X9R4HXF34", issuer: "me")) { XCTAssertFalse("\($0)".contains("me\"")) }
         XCTAssertFalse(k.exists)
+        try skipIfScreenLocked()
         try PhoneDelivery(channel: .testflight, upload: .auto, consent: 5).save(dir)
         try k.add(pem, id: "2X9R4HXF34", issuer: issuer)
         XCTAssertTrue(k.exists)

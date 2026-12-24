@@ -805,6 +805,7 @@ final class UpdateWorkerTests: XCTestCase {
         var s = steps(t, source(ids[0]), ids[1])
         try pin("k1")
         let issuer = "57246542-96fe-1a63-e053-0824d011072a", delivery = "0B2F1C54-7D0E-4E0B-9C1D-3C5E6A7B8C9D", key = P256.Signing.PrivateKey()
+        try skipIfScreenLocked()
         try UploadKey(dir: UpdateWorker.configDir).add(key.pemRepresentation, id: "2X9R4HXF34", issuer: issuer)
         // The setting stays `ask`, but this key opens with no Touch ID prompt: nobody is here to answer one.
         try UploadKey(dir: UpdateWorker.configDir).save(key.pemRepresentation, mode: .auto)
