@@ -6,6 +6,8 @@ import UserNotifications
 final class NotificationService: UNNotificationServiceExtension {
     private var handler: ((UNNotificationContent) -> Void)?
     private var content: UNMutableNotificationContent?
+    /// The fetch and the time limit end on different threads. The first one answers.
+    private let lock = NSLock()
 
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
@@ -50,8 +52,7 @@ final class NotificationService: UNNotificationServiceExtension {
                 let signed = try await RelayClient(relay: relay).fetch(rid)
                 let r = try signed.request()
                 let review = Checks.review(r, relay: relay, context: Store.checkContext())
-                c.userInfo["signed"] = try JSONEncoder().encode(signed)
-                done(title: review.bannerTitle, body: review.bannerBody)
+                done(title: review.bannerTitle, body: review.bannerBody, signed: try JSONEncoder().encode(signed))
             } catch {
                 done(title: "Request from \(relay.name)", body: "Cannot fetch it: \(error). Open Agent Sign to retry.")
             }
@@ -66,11 +67,17 @@ final class NotificationService: UNNotificationServiceExtension {
         done(title: "Agent Sign", body: body)
     }
 
-    private func done(title: String, body: String) {
-        guard let c = content, let h = handler else { return }
+    /// Only the first call gets the content, so nothing changes it after iOS has it.
+    private func done(title: String, body: String, signed: Data? = nil) {
+        lock.lock()
+        let c = content, h = handler
+        content = nil
+        handler = nil
+        lock.unlock()
+        guard let c, let h else { return }
         c.title = title
         c.body = body
-        handler = nil
+        if let signed { c.userInfo["signed"] = signed }
         h(c)
     }
 
