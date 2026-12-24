@@ -340,7 +340,7 @@ func (c *Client) post(ctx context.Context, env, deviceToken string, n Notificati
 			return nil
 		}
 		if ctx.Err() == context.Canceled {
-			return err // the caller gave up, which says nothing about the connection
+			return canceled(ctx, err) // this says nothing about the connection
 		}
 
 		var wait time.Duration
@@ -383,9 +383,19 @@ func (c *Client) post(ctx context.Context, env, deviceToken string, n Notificati
 			return err
 		}
 		if attempt+1 >= maxAttempts || !sleep(ctx, wait) {
-			return err
+			return canceled(ctx, err)
 		}
 	}
+}
+
+// canceled returns err, the result of the last attempt. When the caller gave up, the error also
+// matches context.Canceled, so that it does not count as a push failure. ErrUnregistered stays as
+// it is: a dead device token is dead, whoever still waits.
+func canceled(ctx context.Context, err error) error {
+	if ctx.Err() == context.Canceled && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrUnregistered) {
+		return fmt.Errorf("%w (%w)", err, context.Canceled)
+	}
+	return err
 }
 
 // sleep waits d. It returns false, at once if it can, when ctx ends first.

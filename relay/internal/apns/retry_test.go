@@ -139,13 +139,18 @@ func silentProxy(t *testing.T, addr string) (proxy string, kill func(), conns fu
 }
 
 // deadConnClient returns a client from New whose one warm HTTP/2 connection has gone silent.
-func deadConnClient(t *testing.T) (c *Client, conns func() int) {
+// setup changes the transport before its first use.
+func deadConnClient(t *testing.T, setup ...func(*http.Transport)) (c *Client, conns func() int) {
 	t.Helper()
 	fake, _ := fakeAPNs(t)
 	proxy, kill, conns := silentProxy(t, strings.TrimPrefix(fake.DevURL, "https://"))
 	c = New(testKey(t), "KID", "TEAM", "com.example.sesign")
 	c.DevURL = proxy
-	c.HTTP.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr := c.HTTP.Transport.(*http.Transport)
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	for _, f := range setup {
+		f(tr)
+	}
 	if err := push(c, 5*time.Second); err != nil {
 		t.Fatalf("warm-up push: %v", err)
 	}
