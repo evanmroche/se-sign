@@ -4,12 +4,10 @@ import XCTest
 @testable import AgentSignCore
 
 /// A small HTTP/1.1 server on loopback for the tests of RelayClient. It checks the request
-/// signature as a relay does: `.old` knows only v1, `.new` takes v2, then v1, and refuses v1
-/// from a device that has used v2.
+/// signature as a relay does, takes a pairing, and answers status and update calls.
 final class FakeRelay: @unchecked Sendable {
-    enum Mode { case old, new }
-
-    struct Call { var method, path: String; var version: Int?; var body: Data; var connection: Int }
+    /// `version` is Agent-Sign-Version, when the signature covers it and the relay took the call.
+    struct Call { var method, path: String; var version: String?; var body: Data; var connection: Int }
 
     enum Reply {
         case json(Int, String)
@@ -30,15 +28,14 @@ final class FakeRelay: @unchecked Sendable {
     private let fd: Int32
     private let lock = NSLock()
     private var _calls: [Call] = []
-    private var _mode: Mode
     private var _handler: ((Call) -> Reply?)?
-    private var markedV2 = false
+    private var _proxy: ((Data) -> Data)?
+    private var _paired: Data?
     private var nonces = Set<String>()
     private var device: P256.Signing.PublicKey?
 
-    init(_ mode: Mode, device: P256.Signing.PublicKey?) throws {
+    init(device: P256.Signing.PublicKey?) throws {
         _ = signal(SIGPIPE, SIG_IGN)
-        _mode = mode
         self.device = device
         fd = socket(AF_INET, 1, 0) // SOCK_STREAM
         var a = sockaddr_in()
@@ -71,18 +68,18 @@ final class FakeRelay: @unchecked Sendable {
     var url: URL { URL(string: "http://127.0.0.1:\(port)")! }
     var relay: Relay { Relay(name: "vm", url: url, key: key.publicKey.rawRepresentation.base64URL) }
     var calls: [Call] { lock.lock(); defer { lock.unlock() }; return _calls }
-    /// The signature version of each call, for example [2, 1].
-    var versions: [Int?] { calls.map(\.version) }
-    var mode: Mode {
-        get { lock.lock(); defer { lock.unlock() }; return _mode }
-        set { lock.lock(); _mode = newValue; lock.unlock() }
+    /// What a proxy in front of the relay makes of each body.
+    var proxy: ((Data) -> Data)? {
+        get { lock.lock(); defer { lock.unlock() }; return _proxy }
+        set { lock.lock(); _proxy = newValue; lock.unlock() }
     }
+    /// The transport key of the last pairing that the relay took.
+    var pairedKey: Data? { lock.lock(); defer { lock.unlock() }; return _paired }
     /// Answers in place of the relay's own answer when it returns one.
     var handler: ((Call) -> Reply?)? {
         get { lock.lock(); defer { lock.unlock() }; return _handler }
         set { lock.lock(); _handler = newValue; lock.unlock() }
     }
-    func clear() { lock.lock(); _calls = []; lock.unlock() }
 
     func signature(_ path: String, _ body: String) -> String {
         try! key.signature(for: Data("agent-sign-relay-v1\n\(path)\n\(body)".utf8)).base64EncodedString()
@@ -102,14 +99,15 @@ final class FakeRelay: @unchecked Sendable {
         }
         var body = Data(buf[r.upperBound...])
         while body.count < Int(h["content-length"] ?? "0")! { guard Self.more(c, &body) else { return false } }
+        if let proxy { body = proxy(body) }
         let first = lines[0].split(separator: " ").map(String.init)
-        let (version, ok) = check(first[0], first[1], h, body)
+        let version = check(first[0], first[1], h, body)
         let call = Call(method: first[0], path: first[1], version: version, body: body, connection: connection)
         lock.lock()
         _calls.append(call)
         let handler = _handler
         lock.unlock()
-        return write(handler?(call) ?? answer(call, ok), to: c, path: call.path)
+        return write(handler?(call) ?? answer(call), to: c, path: call.path)
     }
 
     private static func more(_ c: Int32, _ buf: inout Data) -> Bool {
@@ -120,32 +118,52 @@ final class FakeRelay: @unchecked Sendable {
         return true
     }
 
-    /// The version that verified, and whether the relay takes it (decision D2).
-    private func check(_ method: String, _ path: String, _ h: [String: String], _ body: Data) -> (Int?, Bool) {
-        guard let time = h["agent-sign-time"], let nonce = h["agent-sign-nonce"], let sig = h["agent-sign-auth"].flatMap({ Data(base64Encoded: $0) }),
-              let device, let s = try? P256.Signing.ECDSASignature(derRepresentation: sig) else { return (nil, false) }
-        let rest = "\(method)\n\(path)\n\(time)\n\(nonce)\n\(Data(SHA256.hash(data: body)).hex)"
-        let v2 = device.isValidSignature(s, for: Data("agent-sign-phone-v2\n\(relay.rk)\n\(rest)".utf8))
-        let v1 = device.isValidSignature(s, for: Data("agent-sign-phone-v1\n\(rest)".utf8))
+    /// The version that the call names, or nil when the relay refuses the call.
+    private func check(_ method: String, _ path: String, _ h: [String: String], _ body: Data) -> String? {
         lock.lock(); defer { lock.unlock() }
-        guard v1 || v2, _mode == .new || v1, !(v1 && markedV2 && _mode == .new), nonces.insert(nonce).inserted else { return (v2 ? 2 : (v1 ? 1 : nil), false) }
-        if v2 { markedV2 = true }
-        return (v2 ? 2 : 1, true)
+        guard let time = h["agent-sign-time"], let nonce = h["agent-sign-nonce"], let version = h["agent-sign-version"],
+              let sig = h["agent-sign-auth"].flatMap({ Data(base64Encoded: $0) }),
+              let device, let s = try? P256.Signing.ECDSASignature(derRepresentation: sig) else { return nil }
+        let text = "agent-sign-phone-v1\n\(relay.rk)\n\(method)\n\(path)\n\(time)\n\(nonce)\n\(version)\n\(Data(SHA256.hash(data: body)).hex)"
+        guard device.isValidSignature(s, for: Data(text.utf8)), nonces.insert(nonce).inserted else { return nil }
+        return version
     }
 
-    private func answer(_ c: Call, _ ok: Bool) -> Reply {
-        guard ok else { return .json(401, #"{"error":"unauthorized"}"#) }
+    private func answer(_ c: Call) -> Reply {
+        if (c.method, c.path) == ("POST", "/v1/pair") { return pair(c.body) }
+        guard c.version != nil else { return .json(401, #"{"error":"unauthorized"}"#) }
         switch (c.method, c.path) {
         case ("GET", "/v1/requests"): return .json(200, #"{"requests":[]}"#)
         case ("POST", "/v1/token"), ("POST", "/v1/presence"): return .json(200, #"{"ok":true}"#)
         case ("POST", "/v1/keys"):
             let sent = (try? JSONDecoder().decode([String: [String: String]].self, from: c.body))?["keys"] ?? [:]
             return .json(200, #"{"keys":["\#(sent.keys.sorted().joined(separator: #"",""#))"],"ok":true}"#)
-        case ("DELETE", "/v1/device") where mode == .new:
+        case ("GET", "/v1/status"): return .json(200, Self.status)
+        case ("POST", "/v1/update"): return .json(200, #"{"update":{"mode":"on","state":"checking"}}"#)
+        case ("DELETE", "/v1/device"):
             lock.lock(); device = nil; lock.unlock()
             return .json(200, #"{"ok":true}"#)
         default: return .json(404, #"{"error":"not found"}"#)
         }
+    }
+
+    static let commit = String(repeating: "0123456789", count: 4)
+    static let status = #"""
+        {"version":"1.4.0","commit":"\#(commit)","os":"linux","started":1800000000,"protocol":1,
+         "update":{"mode":"on","state":"failed","target":"\#(commit)","error":"the build failed","checked":1800000100},
+         "devices":[{"device":"iPhone","version":"1.3.0+\#(commit)","seen":1800000200},{"device":"mac-desk","version":"","seen":0}]}
+        """#
+
+    /// Takes any code. The answer names the body that came in, as the real relay does.
+    private func pair(_ body: Data) -> Reply {
+        struct Sent: Decodable { var transport_key: Data }
+        guard let sent = try? JSONDecoder().decode(Sent.self, from: body),
+              let key = try? P256.Signing.PublicKey(x963Representation: sent.transport_key) else { return .json(400, #"{"error":"bad body"}"#) }
+        lock.lock()
+        device = key
+        _paired = sent.transport_key
+        lock.unlock()
+        return .json(200, #"{"relay":"vm","rk":"\#(relay.rk)","body_sha256":"\#(Data(SHA256.hash(data: body)).hex)","protocol":1}"#)
     }
 
     private func write(_ r: Reply, to c: Int32, path: String) -> Bool {

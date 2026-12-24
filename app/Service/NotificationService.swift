@@ -10,6 +10,7 @@ final class NotificationService: UNNotificationServiceExtension {
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         handler = contentHandler
+        RelayClient.appVersion = ReleaseVersion.app.text
         // A new push is a good moment to drop banners whose requests have expired.
         Banners.sweepExpired()
         guard let c = request.content.mutableCopy() as? UNMutableNotificationContent else {

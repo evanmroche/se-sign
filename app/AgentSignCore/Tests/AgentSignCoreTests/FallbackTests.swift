@@ -230,6 +230,11 @@ final class FallbackTests: XCTestCase {
         let old = Data(#"[{"name":"mac","url":"https://mac.example.ts.net:8443","key":"\#(relay.key)","paired":0}]"#.utf8)
         let rs = try JSONDecoder().decode([Relay].self, from: old)
         XCTAssertNil(rs.first?.localURL)
+        // Fields that this version no longer has are ignored, and a pairing is not lost.
+        let more = Data(#"[{"name":"mac","url":"https://mac.example.ts.net:8443","key":"\#(relay.key)","paired":0,"device":"mac-desk","authV2":true,"authV2Since":7}]"#.utf8)
+        let kept = try JSONDecoder().decode([Relay].self, from: more)
+        XCTAssertEqual(kept.first?.rk, relay.rk)
+        XCTAssertEqual(kept.first?.device, "mac-desk")
         let round = try JSONDecoder().decode([Relay].self, from: JSONEncoder().encode([relay!]))
         XCTAssertEqual(round.first?.localURL, relay.localURL)
     }

@@ -360,9 +360,42 @@ final class CoreTests: XCTestCase {
     }
 
     func testPhoneAuthMessage() {
-        let m = RelayClient.phoneAuthMessage(method: "GET", path: "/v1/requests", time: 1700000000, nonce: "n", body: Data())
+        let m = RelayClient.phoneAuthMessage(rk: "0011223344556677", method: "GET", path: "/v1/requests", time: 1700000000,
+                                             nonce: "n", version: "1.4.0+dev", body: Data())
         XCTAssertEqual(String(data: m, encoding: .utf8),
-                       "agent-sign-phone-v1\nGET\n/v1/requests\n1700000000\nn\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+                       "agent-sign-phone-v1\n0011223344556677\nGET\n/v1/requests\n1700000000\nn\n1.4.0+dev\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    }
+
+    func testReleaseVersion() throws {
+        let commit = FakeRelay.commit
+        for ok in ["1.4.0+\(commit)", "1.4.0+dev", "2.0.0-beta.1+dev"] {
+            let v = try XCTUnwrap(ReleaseVersion(ok), ok)
+            XCTAssertEqual(v.text, ok)
+            XCTAssertEqual(try JSONDecoder().decode([ReleaseVersion].self, from: JSONEncoder().encode([v])), [v])
+        }
+        XCTAssertEqual(ReleaseVersion("1.4.0+\(commit)")?.release, "1.4.0")
+        XCTAssertEqual(ReleaseVersion("1.4.0+\(commit)")?.commit, commit)
+        let dev = try XCTUnwrap(ReleaseVersion("1.4.0+dev"))
+        XCTAssertNil(dev.commit)
+        for bad in ["", "1.4.0", "1.4.0+", "+dev", "1.4.0+\(commit.dropLast())", "1.4.0+\(commit)0", "1.4.0+\(String(repeating: "A", count: 40))",
+                    "1.4.0+x+dev", "1.4 0+dev", "1.4.0\n+dev", "1.4.0+dev\n", "1.4.0é+dev", String(repeating: "1", count: 77) + "+dev"] {
+            XCTAssertNil(ReleaseVersion(bad), bad)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode([ReleaseVersion].self, from: Data(#"["1.4.0"]"#.utf8)))
+    }
+
+    /// The app never sends a version that the relay refuses.
+    func testReleaseVersionOfTheApp() {
+        func text(_ release: String?, _ commit: String?) -> String {
+            var info: [String: Any] = [:]
+            info["CFBundleShortVersionString"] = release
+            info["AgentSignCommit"] = commit
+            return ReleaseVersion(info: info).text
+        }
+        XCTAssertEqual(text("1.4.0", FakeRelay.commit), "1.4.0+\(FakeRelay.commit)")
+        for c in ["dev", "0", "", "abc1234", nil] { XCTAssertEqual(text("1.4.0", c), "1.4.0+dev") }
+        XCTAssertEqual(text("1.4 beta", FakeRelay.commit), "0.0.0+dev")
+        XCTAssertEqual(text(nil, nil), "0.0.0+dev")
     }
 
     func testPathSafe() {

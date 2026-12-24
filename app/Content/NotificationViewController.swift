@@ -12,6 +12,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        RelayClient.appVersion = ReleaseVersion.app.text
         preferredContentSize = CGSize(width: view.bounds.width, height: 120)
     }
 

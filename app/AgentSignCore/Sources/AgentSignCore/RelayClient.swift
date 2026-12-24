@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public struct RelayError: Error, CustomStringConvertible {
-    public let description: String
+    public internal(set) var description: String
     public var status: Int?
     /// For a 409: the request in its current state.
     public var current: SignRequest?
@@ -81,10 +81,19 @@ public struct RelayClient {
         transport = session.map { RelayTransport(configuration: $0.configuration) } ?? .shared
     }
 
-    /// Stores what a call showed about the relay's request signature version (`Relay.noteAuth`).
-    /// It gets the relay's rk and the version, and must read the stored relay again. The app
-    /// writes to `Store`. The desk sets `DeskStore.noteAuth` at its start.
-    public static var recordAuth: (_ rk: String, _ version: AuthVersion) -> Void = Store.noteAuth
+    /// The version of this app, as `ReleaseVersion.text`. Each signed call carries it. The app, its
+    /// extensions, and the desk set it at their start.
+    public static var appVersion: String {
+        get { versionLock.lock(); defer { versionLock.unlock() }; return version }
+        set { versionLock.lock(); defer { versionLock.unlock() }; version = newValue }
+    }
+    // iOS can start one extension process for several pushes: one push sets it while another reads.
+    private static let versionLock = NSLock()
+    private static var version = "0.0.0+dev"
+
+    /// The protocol that this app speaks (design: "API"). A relay with a higher number needs a
+    /// newer app.
+    public static let protocolNumber = 1
 
     // MARK: Signatures
 
@@ -95,20 +104,27 @@ public struct RelayClient {
         return pub.isValidSignature(sig, for: Data("agent-sign-relay-v1\n\(path)\n".utf8) + body)
     }
 
-    /// The version of the text that the transport key signs for a call. v2 names the relay, so
-    /// one relay cannot pass a call on to another relay of the same device.
-    public enum AuthVersion: Int, Sendable { case v1 = 1, v2 = 2 }
-
-    /// The bytes the transport key signs for one call. `rk` makes it v2.
-    public static func phoneAuthMessage(rk: String? = nil, method: String, path: String, time: Int, nonce: String, body: Data) -> Data {
+    /// The bytes the transport key signs for one call. `rk` ties the call to one relay.
+    public static func phoneAuthMessage(rk: String, method: String, path: String, time: Int, nonce: String, version: String,
+                                        body: Data) -> Data {
         let h = Data(SHA256.hash(data: body)).hex
-        let head = rk.map { "agent-sign-phone-v2\n\($0)" } ?? "agent-sign-phone-v1"
-        return Data("\(head)\n\(method)\n\(path)\n\(time)\n\(nonce)\n\(h)".utf8)
+        return Data("agent-sign-phone-v1\n\(rk)\n\(method)\n\(path)\n\(time)\n\(nonce)\n\(version)\n\(h)".utf8)
     }
 
     // MARK: Calls
 
-    public struct PairResult: Codable { public var relay: String; public var rk: String }
+    public struct PairResult: Decodable {
+        public var relay, rk: String
+        /// The SHA-256 of the body that the relay took, as hex.
+        var bodySHA256: String
+        var protocolNumber: Int?
+        /// What to tell the owner when the relay speaks a newer protocol than this app. The pairing
+        /// is good: a relay also accepts the apps of the release before it.
+        public var updateNotice: String? {
+            (protocolNumber ?? 1) > RelayClient.protocolNumber ? RelayClient.newerText(relay) : nil
+        }
+        enum CodingKeys: String, CodingKey { case relay, rk, bodySHA256 = "body_sha256", protocolNumber = "protocol" }
+    }
 
     struct PairBody: Codable {
         var code, device: String
@@ -120,15 +136,50 @@ public struct RelayClient {
     }
 
     /// `keys` maps each key name to its authorized_keys line (design: pairing).
+    ///
+    /// No key of this device signs this call, so a proxy can put its own keys in it. The signed
+    /// answer names the body that the relay took. Any other body than the one sent here is refused.
+    /// The caller stores the relay only after this returns.
     public func pair(code: String, device: String, apnsToken: String, apnsEnv: String, keys: [String: String],
                      transportKey: Data) async throws -> PairResult {
         let body = PairBody(code: code, device: device, apnsToken: apnsToken, apnsEnv: apnsEnv,
                             transportKey: transportKey.base64EncodedString(), keys: keys)
-        let r = try await call("POST", "/v1/pair", body: try JSONEncoder().encode(body), auth: false)
-        return try JSONDecoder().decode(PairResult.self, from: r.body)
+        // Encoded once: the order of the keys can change with each run of the encoder.
+        let sent = try JSONEncoder().encode(body)
+        let r: SignedResponse
+        do {
+            r = try await call("POST", "/v1/pair", body: sent, auth: false)
+        } catch var e as RelayError {
+            // A proxy can pair its own keys and then send back an error.
+            if e.description.hasSuffix(".") { e.description.removeLast() }
+            e.description += ". Before you try again, look for a device that you did not pair. On the relay's machine, run: sudo agent-sign devices"
+            throw e
+        }
+        guard let took = try? JSONDecoder().decode(PairResult.self, from: r.body),
+              took.bodySHA256 == Data(SHA256.hash(data: sent)).hex else {
+            throw RelayError("\(relay.name) did not confirm the keys that this device sent. Something between them may have changed the keys, so this device did not keep the pairing. On the relay's machine, run: sudo agent-sign unpair. That removes every device. Then pair each device again.")
+        }
+        return took
     }
 
-    /// Removes this device from the relay. A relay from before this call answers 404.
+    /// The relay speaks a protocol that this app does not know.
+    private static func newerText(_ relay: String) -> String {
+        "\(relay) is newer than this app. Update Agent Sign on this device"
+    }
+
+    /// The relay's version, the state of its updater, and the versions of the paired devices.
+    public func status() async throws -> RelayStatus {
+        try JSONDecoder().decode(RelayStatus.self, from: try await call("GET", "/v1/status").body)
+    }
+
+    /// Asks the relay to check for an update now. The relay fetches and checks the release itself.
+    /// A relay with updates turned off answers 409 with the reason.
+    public func requestUpdate() async throws -> RelayStatus.Update {
+        struct Answer: Decodable { var update: RelayStatus.Update }
+        return try JSONDecoder().decode(Answer.self, from: try await call("POST", "/v1/update").body).update
+    }
+
+    /// Removes this device from the relay.
     public func removeDevice() async throws {
         _ = try await confirmed("DELETE", "/v1/device")
     }
@@ -233,11 +284,8 @@ public struct RelayClient {
     /// The route of the last call that got a signed answer from this relay, or nil.
     public static func lastRoute(_ rk: String) -> Route? { RouteMemory.shared.last(rk) }
 
-    /// For tests: forgets every route failure, and which relays speak v1.
-    static func resetRoutes() {
-        RouteMemory.shared.reset()
-        AuthMemory.shared.reset()
-    }
+    /// For tests: forgets every route failure.
+    static func resetRoutes() { RouteMemory.shared.reset() }
 
     private func call(_ method: String, _ path: String, body: Data = Data(), auth: Bool = true,
                       maxBytes: Int = RelayClient.maxAnswer) async throws -> SignedResponse {
@@ -263,47 +311,24 @@ public struct RelayClient {
         throw e
     }
 
-    /// One call on one URL, in the request signature version that the relay speaks. A 401 that
-    /// the relay signed tries the other version once, unless the relay is marked v2.
+    /// One call on one URL. A connection that breaks gets one more try.
     private func exchange(_ method: String, _ path: String, base: URL, body: Data, auth: Bool, maxBytes: Int,
                           firstAnswer: TimeInterval) async throws -> SignedResponse {
         let end = ProcessInfo.processInfo.systemUptime + Self.totalTimeout
-        func once(_ version: AuthVersion?) async throws -> SignedResponse {
+        func once() async throws -> SignedResponse {
             let left = end - ProcessInfo.processInfo.systemUptime
-            return try await send(method, path, base: base, body: body, version: version, maxBytes: maxBytes,
+            return try await send(method, path, base: base, body: body, auth: auth, maxBytes: maxBytes,
                                   firstAnswer: min(firstAnswer, left), total: left)
         }
-        // The one-time pairing code is sent only once.
-        guard auth else { return try await once(nil) }
-        let versions = AuthMemory.shared.versions(relay)
-        for (i, version) in versions.enumerated() {
-            do {
-                let r: SignedResponse
-                do {
-                    r = try await once(version)
-                } catch let e as Unreachable where e.brokenConnection {
-                    // A pooled connection that the other side closed breaks at the first use.
-                    do { r = try await once(version) } catch var e as RelayError {
-                        e.resent = true
-                        throw e
-                    }
-                }
-                noteAuth(version)
-                return r
-            } catch let e as RelayError where e.status == 401 && !e.unsigned && i + 1 < versions.count {
-                continue
+        do {
+            return try await once()
+        } catch let e as Unreachable where e.brokenConnection && auth { // the one-time pairing code is sent only once
+            // A pooled connection that the other side closed breaks at the first use.
+            do { return try await once() } catch var e as RelayError {
+                e.resent = true
+                throw e
             }
         }
-        throw RelayError("unauthorized", status: 401) // not reached: the last version returns or throws
-    }
-
-    /// The relay took a call of this version.
-    private func noteAuth(_ version: AuthVersion) {
-        AuthMemory.shared.worked(version, relay)
-        var r = relay
-        guard r.noteAuth(version) else { return }
-        AuthMemory.shared.note(r)
-        Self.recordAuth(relay.rk, version)
     }
 
     /// A network error: no answer came back, so another route may work.
@@ -316,7 +341,7 @@ public struct RelayClient {
         }
     }
 
-    private func send(_ method: String, _ path: String, base: URL, body: Data, version: AuthVersion?, maxBytes: Int,
+    private func send(_ method: String, _ path: String, base: URL, body: Data, auth: Bool, maxBytes: Int,
                       firstAnswer: TimeInterval, total: TimeInterval) async throws -> SignedResponse {
         guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             throw RelayError("bad relay URL")
@@ -331,14 +356,15 @@ public struct RelayClient {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if let version {
+        if auth {
             // A fresh time and nonce for each try: the relay refuses a nonce it has seen.
             let time = Int(Date().timeIntervalSince1970)
-            let nonce = Self.randomID()
-            let sig = try signer.sign(Self.phoneAuthMessage(rk: version == .v2 ? relay.rk : nil, method: method, path: fullPath,
-                                                            time: time, nonce: nonce, body: body))
+            let nonce = Self.randomID(), version = Self.appVersion
+            let sig = try signer.sign(Self.phoneAuthMessage(rk: relay.rk, method: method, path: fullPath, time: time,
+                                                            nonce: nonce, version: version, body: body))
             req.setValue(String(time), forHTTPHeaderField: "Agent-Sign-Time")
             req.setValue(nonce, forHTTPHeaderField: "Agent-Sign-Nonce")
+            req.setValue(version, forHTTPHeaderField: "Agent-Sign-Version")
             req.setValue(sig.base64EncodedString(), forHTTPHeaderField: "Agent-Sign-Auth")
         }
         let (data, resp): (Data, URLResponse)
@@ -367,65 +393,26 @@ public struct RelayClient {
         struct E: Decodable {
             var error: String?
             var present = false
-            enum K: String, CodingKey { case error }
+            var protocolNumber: Int?
+            enum K: String, CodingKey { case error, protocolNumber = "protocol" }
             init(from d: Decoder) throws {
                 let c = try d.container(keyedBy: K.self)
                 present = c.contains(.error)
                 error = try? c.decode(String.self, forKey: .error)
+                protocolNumber = try? c.decode(Int.self, forKey: .protocolNumber)
             }
         }
         let failure = try? JSONDecoder().decode(E.self, from: data)
         guard (200..<300).contains(http.statusCode), failure?.present == false else {
+            // A newer relay can refuse the signature of an old app. The owner needs the cause. Every
+            // other error says its own cause: a wrong clock, a bad code, updates that are off.
+            if failure?.error == "unauthorized", let n = failure?.protocolNumber, n > Self.protocolNumber {
+                throw RelayError(Self.newerText(relay.name), status: http.statusCode)
+            }
             throw RelayError(failure?.error ?? "HTTP \(http.statusCode)", status: http.statusCode,
                              current: http.statusCode == 409 ? try? signed.request() : nil)
         }
         return signed
-    }
-}
-
-/// Per pairing: which request signature version the relay speaks. In memory only. The lasting
-/// mark is `Relay.authV2`. Shared by every RelayClient in the process.
-final class AuthMemory: @unchecked Sendable {
-    static let shared = AuthMemory()
-    /// How long a relay that took only v1 gets v1 first.
-    static let v1For: TimeInterval = 600
-
-    private let lock = NSLock()
-    private var v1Until: [String: Date] = [:]
-    /// Pairings seen with the mark. A client can hold a copy of the relay from before the mark.
-    private var marked = Set<String>()
-
-    /// A new pairing of the same relay starts again.
-    private func id(_ r: Relay) -> String { "\(r.rk) \(r.paired.timeIntervalSince1970)" }
-
-    /// Remembers the mark for clients that hold an older copy of the relay.
-    func note(_ r: Relay) {
-        lock.lock(); defer { lock.unlock() }
-        if r.authV2 == true { marked.insert(id(r)) }
-    }
-
-    /// The versions to try, in order. A relay marked v2 never gets v1.
-    func versions(_ r: Relay, now: Date = Date()) -> [RelayClient.AuthVersion] {
-        note(r)
-        lock.lock(); defer { lock.unlock() }
-        if marked.contains(id(r)) { return [.v2] }
-        return (v1Until[id(r)] ?? .distantPast) > now ? [.v1, .v2] : [.v2, .v1]
-    }
-
-    func worked(_ version: RelayClient.AuthVersion, _ r: Relay, now: Date = Date()) {
-        lock.lock(); defer { lock.unlock() }
-        if version == .v2 {
-            v1Until[id(r)] = nil
-        } else if (v1Until[id(r)] ?? .distantPast) <= now {
-            // The time does not grow with each v1 call, so v2 gets a new try after it.
-            v1Until[id(r)] = now.addingTimeInterval(Self.v1For)
-        }
-    }
-
-    func reset() {
-        lock.lock(); defer { lock.unlock() }
-        v1Until = [:]
-        marked = []
     }
 }
 
