@@ -13,12 +13,10 @@ package certcmd
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +24,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/evanmroche/se-sign/relay/internal/agentclient"
 	"github.com/evanmroche/se-sign/relay/internal/sshwire"
 )
 
@@ -50,7 +49,6 @@ const (
 	agentSuccess          = 6
 	agentExtension        = 27
 	agentExtensionFailure = 28
-	maxReply              = 256 << 10
 )
 
 // errNoCertAny means the relay made no cert-any request: an older relay, or a refusal.
@@ -68,7 +66,7 @@ func Request(sock, name string, keyBlob []byte, wait time.Duration) ([]byte, err
 	msg = sshwire.AppendString(msg, []byte(ExtCert))
 	msg = sshwire.AppendString(msg, []byte(name))
 	msg = sshwire.AppendString(msg, keyBlob)
-	reply, err := roundTrip(sock, msg, wait)
+	reply, err := agentclient.RoundTrip(sock, msg, wait)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +88,7 @@ func RequestAny(sock, list string, keyBlob []byte, wait time.Duration) (string, 
 	msg = sshwire.AppendString(msg, []byte(ExtCertAny))
 	msg = sshwire.AppendString(msg, []byte(list))
 	msg = sshwire.AppendString(msg, keyBlob)
-	reply, err := roundTrip(sock, msg, wait)
+	reply, err := agentclient.RoundTrip(sock, msg, wait)
 	if err != nil {
 		return "", nil, err
 	}
@@ -116,7 +114,7 @@ func Pick(sock, list string) (string, error) {
 	msg := []byte{agentExtension}
 	msg = sshwire.AppendString(msg, []byte(ExtPick))
 	msg = sshwire.AppendString(msg, []byte(list))
-	reply, err := roundTrip(sock, msg, pickWait)
+	reply, err := agentclient.RoundTrip(sock, msg, pickWait)
 	if err != nil {
 		return "", err
 	}
@@ -130,38 +128,6 @@ func Pick(sock, list string) (string, error) {
 		return "", errors.New("malformed pick reply from the agent")
 	}
 	return string(name), nil
-}
-
-// roundTrip sends one agent message on a new connection and returns the reply.
-// A timeout is ErrRefused.
-func roundTrip(sock string, msg []byte, wait time.Duration) ([]byte, error) {
-	c, err := net.DialTimeout("unix", sock, 5*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(wait))
-	frame := sshwire.AppendUint32(make([]byte, 0, 4+len(msg)), uint32(len(msg)))
-	if _, err := c.Write(append(frame, msg...)); err != nil {
-		return nil, err
-	}
-	var lb [4]byte
-	if _, err := io.ReadFull(c, lb[:]); err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			return nil, ErrRefused
-		}
-		return nil, err
-	}
-	n := binary.BigEndian.Uint32(lb[:])
-	if n == 0 || n > maxReply {
-		return nil, errors.New("bad reply length from the agent")
-	}
-	reply := make([]byte, n)
-	if _, err := io.ReadFull(c, reply); err != nil {
-		return nil, err
-	}
-	return reply, nil
 }
 
 // Run is the se-sign cert subcommand. It returns the exit code.
