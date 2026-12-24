@@ -16,6 +16,9 @@ settings:
     DEVELOPMENT_TEAM: ${AGENT_SIGN_TEAM_ID}
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
+    # The full commit of the source, for the version that the app sends to the relays. A build
+    # from a checked release sets it on the xcodebuild command line, with MARKETING_VERSION.
+    AGENT_SIGN_COMMIT: dev
 targets:
   AgentSign:
     type: application
@@ -29,6 +32,7 @@ targets:
         UIBackgroundModes: [remote-notification]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AgentSignCommit: $(AGENT_SIGN_COMMIT)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSFaceIDUsageDescription: Agent Sign uses Face ID to approve each signature.
@@ -70,6 +74,7 @@ targets:
         CFBundleDisplayName: Agent Sign Service
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AgentSignCommit: $(AGENT_SIGN_COMMIT)
         AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
         AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
@@ -99,6 +104,7 @@ targets:
         CFBundleDisplayName: Agent Sign Content
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AgentSignCommit: $(AGENT_SIGN_COMMIT)
         NSFaceIDUsageDescription: Agent Sign uses Face ID to approve each signature.
         AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}

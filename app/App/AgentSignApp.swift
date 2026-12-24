@@ -20,6 +20,7 @@ struct AgentSignApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        RelayClient.appVersion = ReleaseVersion.app.text
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         // No actions: Approve and Deny live in the long-press card, which can use Face ID. A
