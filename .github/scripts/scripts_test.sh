@@ -69,6 +69,13 @@ signed() { git -c gpg.format=ssh -c user.signingkey="$T/key" commit -q --allow-e
 echo "owner namespaces=\"git\" $(cat "$T/key.pub")" > allowed_signers
 git add . && signed one
 want 0 "signed by a key in allowed_signers" "allowed-signers.sh accepts a signed tip" "$here/allowed-signers.sh" --tip
+signed "Agent Sign release: 1.4.0 clearer cards"
+want 0 "1.4.0 clearer cards" "allowed-signers.sh --tip accepts a release with a version" "$here/allowed-signers.sh" --tip
+for subject in "clearer cards" "v1.4.0" "1.4.0-rc1"; do
+  signed "Agent Sign release: $subject"
+  want 1 "the release has no version" "allowed-signers.sh --tip refuses the release '$subject'" "$here/allowed-signers.sh" --tip
+done
+signed one
 git commit -q --allow-empty -m two
 want 0 " one" "allowed-signers.sh accepts a signed commit in the history" "$here/allowed-signers.sh"
 want 1 "the newest commit has no signature" "allowed-signers.sh --tip refuses an unsigned tip" "$here/allowed-signers.sh" --tip

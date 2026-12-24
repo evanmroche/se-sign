@@ -3,7 +3,8 @@
 # that ssh-keygen can read, and a key in the file signed a commit in the history of HEAD.
 #   .github/scripts/allowed-signers.sh          the checks above
 #   .github/scripts/allowed-signers.sh --tip    HEAD itself must have such a signature too, because
-#                                               the updaters refuse a newest commit without one
+#                                               the updaters refuse a newest commit without one. When
+#                                               HEAD is a release, its subject must have a version
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 keys=0 n=0
@@ -27,4 +28,10 @@ echo "newest commit signed by a key in allowed_signers: ${good%%$'\n'*}"
 if [ "${1:-}" = --tip ]; then
   tip=$(log -1 HEAD)
   [ "${tip%% *}" = G ] || { echo "the newest commit has no signature by a key in allowed_signers: ${tip#* }" >&2; exit 1; }
+  # Without a version, every part reports "dev", and app/build.sh archive stops.
+  subject=${tip#* }; subject=${subject#* }
+  if [[ "$subject" == "Agent Sign release: "* ]] && ! grep -Eqx '[0-9]+(\.[0-9]+){0,2}' <<<"$(awk '{ print $4 }' <<<"$subject")"; then
+    echo "the release has no version. Write the subject like this: Agent Sign release: 1.4.0" >&2
+    exit 1
+  fi
 fi
