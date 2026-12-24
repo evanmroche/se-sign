@@ -319,7 +319,7 @@ struct FleetSteps {
         }
     }
 
-    /// Sends the kept app to App Store Connect. The owner's Touch ID opens the key, or his saved
+    /// Sends the kept app to App Store Connect. The owner's Touch ID opens the key, or their saved
     /// consent. `token`: gets a token for the questions about this upload.
     func uploadPhone(_ b: FleetPlan.Build, token: (String) -> Void) -> Outcome {
         let set = PhoneDelivery.load(desk), key = UploadKey(dir: desk)
