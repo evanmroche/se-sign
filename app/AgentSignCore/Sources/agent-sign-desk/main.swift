@@ -26,6 +26,11 @@ import AgentSignCore
 //   agent-sign-desk update           the version and the state of every part: relays, this Mac, iPhone
 //   agent-sign-desk update now       ask the running desk to update every part
 //   agent-sign-desk update retry <part>   try one part again now
+//   agent-sign-desk phone                 how the iPhone gets a new version
+//   agent-sign-desk phone channel <xcode|testflight>
+//   agent-sign-desk phone key <AuthKey_ID.p8>   seal the App Store Connect key for uploads on this Mac
+//   agent-sign-desk phone key --remove    delete that key from this Mac
+//   agent-sign-desk phone upload          send the built app to TestFlight now (Touch ID)
 
 // ssh-add's askpass helper (YubiKeyLoader): print the PIN that the desk wrote to our stdin.
 // ssh-add starts us with AGENT_SIGN_ASKPASS=1 and its own stdin, which is the desk's pipe.
@@ -374,7 +379,6 @@ func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) asyn
 func updateCommand(_ a: [String]) {
     let usage = "usage: agent-sign-desk update [now | retry <part>]"
     let r = FleetFiles.load(store.dir) ?? FleetPlan.Rollout()
-    let request: FleetPlan.Request
     switch a.first {
     case nil:
         // The setting of the app, also when this command does not run in its bundle.
@@ -383,15 +387,63 @@ func updateCommand(_ a: [String]) {
         if !deskRuns() { print("Agent Sign Desk does not run, so this is the last known state.") }
         return
     case "now" where a.count == 1:
-        request = .all
+        request(.all)
     case "retry" where a.count == 2:
         var copy = r
         guard FleetPlan.retry(a[1], in: &copy) else { die("no part with the name \(a[1]). The parts are: \(r.parts.map(\.handle).joined(separator: ", "))") }
-        request = .retry(a[1])
+        request(.retry(a[1]))
     default:
         die(usage)
     }
-    do { try FleetFiles.add(request, store.dir) } catch { die(UpdateError.text(error)) }
+}
+
+/// `agent-sign-desk phone ...`: how the iPhone gets a new version. No command here submits an app,
+/// turns on automatic uploads, or prints the key.
+@MainActor
+func phoneCommand(_ a: [String]) {
+    let usage = "usage: agent-sign-desk phone [channel <xcode|testflight> | key <AuthKey_ID.p8> | key --remove | upload]"
+    var d = PhoneDelivery.load(store.dir)
+    let key = UploadKey(dir: store.dir), part = FleetFiles.load(store.dir)?.parts.first { $0.id == FleetPlan.phoneID }
+    do {
+        switch (a.first, a.count) {
+        case (nil, _):
+            print("channel     \(d.readable ? d.channel.rawValue : PhoneDelivery.damaged.description)")
+            print("upload key  \(key.exists ? "\(d.keyID), \(d.auto ? "sends without asking" : "Touch ID for each upload")" : "none")")
+            if let part { print("iPhone      \(FleetPlan.label(part.version))  \(FleetPlan.words(part))") }
+        case ("channel", 2):
+            guard let c = PhoneDelivery.Channel(rawValue: a[1]) else { die(usage) }
+            d.channel = c
+            try d.save(store.dir)
+            print(c == .xcode ? "This Mac installs the iPhone app with Xcode."
+                : "This Mac sends the iPhone app to TestFlight. Install it over the app on the iPhone. Do not delete that app: its keys go with it.")
+        case ("key", 2) where a[1] == "--remove":
+            try key.forget()
+            print("The upload key is gone from this Mac. Revoke it in App Store Connect too.")
+        case ("key", 2):
+            guard isatty(STDIN_FILENO) != 0 else { die("add the upload key at a terminal") }
+            let file = URL(fileURLWithPath: a[1]), name = file.deletingPathExtension().lastPathComponent
+            guard let pem = try? String(contentsOf: file, encoding: .utf8) else { die("cannot read \(a[1])") }
+            func ask(_ what: String) -> String {
+                print(what, terminator: " ")
+                fflush(stdout)
+                return (readLine() ?? "").trimmingCharacters(in: .whitespaces)
+            }
+            let id = name.hasPrefix("AuthKey_") ? String(name.dropFirst("AuthKey_".count)) : ask("Key ID:")
+            try key.add(pem, id: id, issuer: ask("Issuer ID:"))
+            print("This Mac encrypted the key \(id). Each upload needs Touch ID. Delete \(a[1]) now.")
+        case ("upload", 1):
+            if let why = d.cannotSend(key: key.exists, build: part?.build, runs: deskRuns()) { die(why) }
+            request(.upload)
+        default:
+            die(usage)
+        }
+    } catch { die(UpdateError.text(error)) }
+}
+
+/// Leaves a request for the desk, which can also start later.
+@MainActor
+func request(_ r: FleetPlan.Request) {
+    do { try FleetFiles.add(r, store.dir) } catch { die(UpdateError.text(error)) }
     print(deskRuns() ? "Asked Agent Sign Desk. To see the progress, run: agent-sign-desk update"
         : "Agent Sign Desk does not run. It takes this request when it starts.")
 }
@@ -489,7 +541,11 @@ func startApp(showWindow: Bool) -> Never {
     let state = DeskState(store: store, agentSocket: sock)
     let updater = Updater()
     let fleet = FleetState(worker: DeskFleet(store: store, updater: updater))
-    updater.updateAll = { fleet.updateAll() }
+    updater.updateAll = { [unowned updater] in
+        // The window warned the owner about a version that crashed before. The click is a Retry of it.
+        if updater.crashedBefore != nil { fleet.retry(FleetPlan.deskID) }
+        fleet.updateAll()
+    }
     let window = DeskWindowController(state: state, updater: updater)
     let menu = MenuBarController(state: state, updater: updater, iconDir: store.dir, openWindow: { window.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() })
@@ -634,6 +690,8 @@ case "local":
     await localCommand(Array(args.dropFirst()))
 case "update":
     updateCommand(Array(args.dropFirst()))
+case "phone":
+    phoneCommand(Array(args.dropFirst()))
 case "trust":
     guard args.count == 3, args[1].hasPrefix("SHA256:") else { die("usage: agent-sign-desk trust SHA256:<fp> <name>") }
     do {
@@ -649,7 +707,7 @@ case "trust":
         print("note: \(fp) has the name \(name) too. If that is another host, give one of them another name.")
     }
 default:
-    print("usage: agent-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ... | update [now | retry <part>]")
+    print("usage: agent-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ... | update [now | retry <part>] | phone [channel|key|upload] ...")
     exit(args.isEmpty ? 0 : 1)
 }
 #endif

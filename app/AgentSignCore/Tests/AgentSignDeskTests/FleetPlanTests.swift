@@ -146,7 +146,7 @@ final class FleetPlanTests: XCTestCase {
         step(mac(), desk())
         apply(.waiting("x"), .installMacRelay("rkm"))
         XCTAssertEqual(step(mac(), desk(), after: 300), [.installMacRelay("rkm")])
-        apply(.needsYou("a", next: "b"), .installMacRelay("rkm"))
+        apply(.needsYou("a", next: "b", .noGo), .installMacRelay("rkm"))
         XCTAssertEqual(step(mac(), desk()), [.installDesk])
     }
 
@@ -180,6 +180,10 @@ final class FleetPlanTests: XCTestCase {
     func testUpdatesOffShowsTheCommand() {
         XCTAssertEqual(step(relay(.behind, update("idle", mode: "off")), desk()), [.installDesk], "it does not stop the others")
         check("rk1", .needsYou, "Updates are off on vm", "sudo agent-sign-update enable \(new)")
+        // Updates can be on there: the same command would pin the keys again for nothing.
+        step(relay(.behind, update("idle", mode: "off", error: "the relay cannot read the state of the updater")))
+        check("rk1", .needsYou, "cannot read the state of its updater", "On vm, run: sudo agent-sign-update now")
+        XCTAssertEqual(part().reason, .unreadable)
         var s = relay()
         s.update = nil
         step(s)
@@ -345,13 +349,16 @@ final class FleetPlanTests: XCTestCase {
             r = .init()
             automatic = true
             step(mac())
-            apply(.stopped(state, "It did not work", next: "Choose Retry"), .installMacRelay("rkm"))
+            apply(.stopped(state, "It did not work", next: "Choose Retry", .wentBack), .installMacRelay("rkm"))
             for answer in [Plan.Answer.yes, .away] {
                 XCTAssertEqual(step(mac(answer: answer), after: 86400), [])
                 check("rkm", state, "It did not work", "Retry")
             }
             XCTAssertEqual(step(mac(), desk()), [.installDesk], "it does not stop the others")
             Plan.updateAll(&r)
+            XCTAssertEqual(step(mac()), [], "Update everything leaves it out")
+            check("rkm", state, "It did not work", "Retry")
+            XCTAssertTrue(Plan.retry("mac", in: &r))
             XCTAssertEqual(step(mac()), [.installMacRelay("rkm")])
         }
     }
@@ -389,7 +396,7 @@ final class FleetPlanTests: XCTestCase {
         check("desk", .waiting, "approval card")
         XCTAssertEqual(step(desk(), after: 299), [])
         XCTAssertEqual(step(desk(), after: 1), [.installDesk])
-        apply(.needsYou("a", next: "b"), .installDesk)
+        apply(.needsYou("a", next: "b", .noGo), .installDesk)
         check("desk", .needsYou, "a", "b")
         step(desk(), after: 300)
         apply(.failed("line 1\nthe reason\u{1b}\n", next: "c"), .installDesk)
@@ -480,11 +487,11 @@ final class FleetPlanTests: XCTestCase {
         apply(.built(b), .buildPhone)
         for _ in 0..<5 {
             XCTAssertEqual(step(phone(), after: 300), [.installPhone(b)])
-            Plan.began(.installPhone(b), in: &r)
-            check("iphone", .updating, "Installing the app")
+            Plan.began(.installPhone(b), .installing, in: &r, now: now)
+            check("iphone", .updating, "Installing")
             apply(.waiting(Plan.phoneAway), .installPhone(b))
             XCTAssertEqual(step(phone(), after: 10), [])
-            Plan.began(.installPhone(b), in: &r)
+            Plan.began(.installPhone(b), .installing, in: &r, now: now)
             check("iphone", .waiting, "Connect or unlock your iPhone")
         }
         // The profile of the kept app ended meanwhile.
@@ -594,7 +601,7 @@ final class FleetPlanTests: XCTestCase {
         XCTAssertTrue(text(.init(xcodegen: false, settings: env)).contains("brew install xcodegen"))
         XCTAssertTrue(text(.init()).contains("build.env.example"))
         XCTAssertTrue(text(.init(settings: env, identity: false)).contains("sign in"))
-        XCTAssertEqual(Plan.blocked(.init(settings: env, battery: 29)), .waiting("The battery is at 29%. Connect this Mac to power"))
+        XCTAssertEqual(Plan.blocked(.init(settings: env, battery: 29)), .waiting("The battery is at 29%. Connect this Mac to power", .battery))
         for k in env.keys {
             var e = env
             e[k] = ""
@@ -619,9 +626,9 @@ final class FleetPlanTests: XCTestCase {
         let good = #""tunnelState":"disconnected","pairingState":"paired""#
         XCTAssertNil(Plan.phoneBlock(list(good), device: "ab-1"))
         XCTAssertNil(Plan.phoneBlock(list(good), device: "0000-1"))
-        XCTAssertEqual(Plan.phoneBlock(list(good), device: "other"), .waiting(Plan.phoneAway))
-        XCTAssertEqual(Plan.phoneBlock(list(#""tunnelState":"unavailable""#), device: "AB-1"), .waiting(Plan.phoneAway))
-        XCTAssertEqual(Plan.phoneBlock(Data(), device: "AB-1"), .waiting(Plan.phoneAway))
+        XCTAssertEqual(Plan.phoneBlock(list(good), device: "other"), .waiting(Plan.phoneAway, .away))
+        XCTAssertEqual(Plan.phoneBlock(list(#""tunnelState":"unavailable""#), device: "AB-1"), .waiting(Plan.phoneAway, .away))
+        XCTAssertEqual(Plan.phoneBlock(Data(), device: "AB-1"), .waiting(Plan.phoneAway, .away))
         XCTAssertTrue("\(Plan.phoneBlock(list(#""pairingState":"unpaired""#), device: "AB-1")!)".contains("tap Trust"))
         XCTAssertTrue("\(Plan.phoneBlock(list(good, "disabled"), device: "AB-1")!)".contains("Developer Mode"))
         XCTAssertTrue(Plan.isLocked(Data(#"{"result":{"passcodeRequired":true}}"#.utf8)))
@@ -635,12 +642,17 @@ final class FleetPlanTests: XCTestCase {
 
     func testProfileDates() throws {
         let made = Date(timeIntervalSince1970: 1_700_000_000), ends = Date(timeIntervalSince1970: 1_731_536_000)
-        let plist = try PropertyListSerialization.data(fromPropertyList: ["CreationDate": made, "ExpirationDate": ends], format: .xml, options: 0)
-        let d = try XCTUnwrap(Plan.profileDates(Data([0x30, 0x82, 0xff]) + plist + Data([0, 1, 2])))
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["Name": "P", "CreationDate": made, "ExpirationDate": ends, "DeveloperCertificates": [Data([1]), Data([2])]] as [String: Any], format: .xml, options: 0)
+        let d = try XCTUnwrap(Plan.profile(Data([0x30, 0x82, 0xff]) + plist + Data([0, 1, 2])))
         XCTAssertEqual(d.made, made)
         XCTAssertEqual(d.ends, ends)
-        XCTAssertNil(Plan.profileDates(Data("x".utf8)))
-        XCTAssertNil(Plan.profileDates(Data("<?xml ?><plist><dict/></plist>".utf8)))
+        XCTAssertEqual(d.name, "P")
+        XCTAssertEqual(d.certificate, Data([1]))
+        XCTAssertEqual(Plan.certificateEnds("notAfter=Nov 13 22:13:20 2024 GMT"), ends)
+        XCTAssertEqual(Plan.certificateEnds("notAfter=Dec  1 00:00:00 2027 GMT"), Date(timeIntervalSince1970: 1_827_619_200))
+        XCTAssertNil(Plan.certificateEnds("unable to load certificate"))
+        XCTAssertNil(Plan.profile(Data("x".utf8)))
+        XCTAssertNil(Plan.profile(Data("<?xml ?><plist><dict/></plist>".utf8)))
     }
 
     // MARK: Texts
@@ -667,7 +679,7 @@ final class FleetPlanTests: XCTestCase {
     }
 
     func testRequests() {
-        for q in [Plan.Request.all, .retry("my relay")] { XCTAssertEqual(Plan.Request(Substring(q.line)), q) }
+        for q in [Plan.Request.all, .retry("my relay"), .upload] { XCTAssertEqual(Plan.Request(Substring(q.line)), q) }
         for bad in ["", "retry ", "x"] { XCTAssertNil(Plan.Request(Substring(bad))) }
     }
 
@@ -677,7 +689,9 @@ final class FleetPlanTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../..").standardizedFileURL
         guard FileManager.default.fileExists(atPath: root.appendingPathComponent("allowed_signers").path) else { throw XCTSkip("not in a checkout") }
         for k in [Plan.Kind.relay, .macRelay, .desk, .phone] {
-            for p in Plan.paths(k) { XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(p).path), p) }
+            // The Mac scripts read the version there. check-app.sh comes with the script that calls it.
+            XCTAssertTrue(Plan.paths(k).contains { "relay/deploy/version.sh".hasPrefix($0) })
+            for p in Plan.paths(k) where p != "app/check-app.sh" { XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(p).path), p) }
         }
     }
 }
