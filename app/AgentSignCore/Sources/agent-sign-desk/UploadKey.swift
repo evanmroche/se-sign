@@ -100,8 +100,10 @@ struct UploadKey {
     /// Adds a key. Each upload then needs Touch ID.
     func add(_ pem: String, id: String, issuer: String) throws {
         if let why = Self.badID(key: id, issuer: issuer) { throw UpdateError(why) }
-        try save(pem, mode: .ask)
         var d = PhoneDelivery.load(dir)
+        // `d.save` would fail too, but only after the new key is there.
+        guard d.readable else { throw PhoneDelivery.damaged }
+        try save(pem, mode: .ask)
         (d.upload, d.keyID, d.issuer, d.consent) = (.ask, id, issuer, 0)
         try d.save(dir)
     }

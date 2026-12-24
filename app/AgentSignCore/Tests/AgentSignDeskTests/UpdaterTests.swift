@@ -574,6 +574,8 @@ final class UpdateWorkerTests: XCTestCase {
         var graces: [TimeInterval] = []
         /// The Info.plist in the .ipa.
         var info: [String: Any] = [:]
+        /// The desk has saved that the step starts.
+        var saved = true
         var idle = true, began = 0, steps: [FleetPlan.Reason] = [], has: Set<String> = ["go", "xcodegen"]
 
         func spawn(_ path: String, _ args: [String], _ env: [String: String], _ cwd: String?, _ timeout: TimeInterval, _ termGrace: TimeInterval, _ echo: Bool) -> (status: Int32, output: String) {
@@ -600,7 +602,7 @@ final class UpdateWorkerTests: XCTestCase {
     }
 
     private func steps(_ t: Tools, _ s: UpdateLogic.Source, _ commit: String) -> FleetSteps {
-        FleetSteps(source: s, stamped: nil, target: .init(commit: commit, release: "1.5.0"), began: { t.began += 1; t.steps.append($0) }, idle: { t.idle },
+        FleetSteps(source: s, stamped: nil, target: .init(commit: commit, release: "1.5.0"), began: { t.began += 1; t.steps.append($0); return t.saved }, idle: { t.idle },
                    phoneHold: { t.holds.isEmpty ? nil : t.holds.removeFirst() }, spawn: t.spawn, has: { t.has.contains($0) })
     }
 
@@ -806,6 +808,10 @@ final class UpdateWorkerTests: XCTestCase {
         t.holds = [nil, "Waits for an open request on vm"]
         XCTAssertEqual(upload(), .waiting("Waits for an open request on vm"))
         XCTAssertEqual(t.steps, [], "nothing is saved as started")
+        t.saved = false
+        guard case .needsYou(_, _, .failed) = upload() else { return XCTFail("it was sent") }
+        t.saved = true
+        t.steps = []
         XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("sent").path))
         XCTAssertEqual(upload(), .sent(delivery))
         XCTAssertEqual(t.steps, [.sending])
@@ -830,7 +836,7 @@ final class UpdateWorkerTests: XCTestCase {
         (d.upload, d.consent) = (.auto, 1)
         try d.save(UpdateWorker.configDir)
         t.steps = []
-        guard case .needsYou(_, _, .ready) = upload() else { return XCTFail("it opened") }
+        guard case .needsYou(_, _, .keyClosed) = upload() else { return XCTFail("it opened") }
         XCTAssertEqual(t.steps, [])
         try UploadKey(dir: UpdateWorker.configDir).save(key.pemRepresentation, mode: .auto)
         try sh("rm code")
@@ -856,6 +862,15 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(s.signingEnds(), day + 86400)
         t.answers["/usr/bin/openssl"] = "notAfter=Nov 13 22:13:20 2024 GMT"
         XCTAssertEqual(s.signingEnds(), day, "the certificate ends first")
+        // Xcode keeps the old file of a renewed profile. build.env can also have the UUID.
+        t.answers["/usr/bin/openssl"] = "no"
+        for (file, id, name, ends) in [("a", "U1", "App", day + 9 * 86400), ("b", "U2", "Service", day + 8 * 86400), ("c", "U3", "Third", day + 5 * 86400)] {
+            try PropertyListSerialization.data(fromPropertyList: ["Name": name, "UUID": id, "CreationDate": day, "ExpirationDate": ends] as [String: Any],
+                                               format: .xml, options: 0).write(to: folder.appendingPathComponent("\(file).mobileprovision"))
+        }
+        XCTAssertEqual(s.signingEnds(), day + 8 * 86400)
+        try "AGENT_SIGN_PROFILE_APP=App\nAGENT_SIGN_PROFILE_SERVICE=Service\nAGENT_SIGN_PROFILE_CONTENT=U3\n".write(to: FleetSteps.buildEnvURL, atomically: true, encoding: .utf8)
+        XCTAssertEqual(s.signingEnds(), day + 5 * 86400)
     }
 
     func testFleetFiles() throws {
@@ -979,22 +994,25 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(d.delivery, PhoneDelivery())
         // In the mode `ask`, with no token, there is no question to Apple.
         let up = FleetPlan.Upload(commit: ids[1], release: "1.5.0", number: "2.0", sha256: "", started: Date(), sent: Date())
-        let asked = await d.run(.askApple(up), t) { _ in }
+        let asked = await d.run(.askApple(up), t) { _ in true }
         XCTAssertEqual(asked, .inTestFlight(nil))
-        let gone = await d.run(.ask("rk"), t) { _ in }
+        let gone = await d.run(.ask("rk"), t) { _ in true }
         XCTAssertEqual(gone, .failed("this Mac is no longer paired with it", next: nil))
         // The tree has no install.sh: the build of the desk fails, and the installed app stays.
-        let failed = await d.run(.installDesk, t) { _ in }
+        let failed = await d.run(.installDesk, t) { _ in true }
         XCTAssertEqual(failed, .failed("the commit has no install.sh", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
         XCTAssertTrue(isApp(installed, ids[0]))
-        let mac = await d.run(.installMacRelay("rk"), t) { _ in }
+        let mac = await d.run(.installMacRelay("rk"), t) { _ in true }
         guard case .needsYou = mac else { return XCTFail("\(mac)") }
 
         var r = FleetPlan.Rollout(target: t)
         r.parts = [.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, detail: FleetPlan.phoneAway)]
-        d.save(r)
+        XCTAssertTrue(d.save(r))
         XCTAssertEqual(d.load(), r)
         XCTAssertEqual(u.phoneNote, "iPhone app: waiting: Connect or unlock your iPhone")
+        try sh("mv desk away-desk")
+        XCTAssertFalse(d.save(r))
+        try sh("mv away-desk desk")
         // "Install and restart" updates every part.
         var all = 0
         u.updateAll = { all += 1 }

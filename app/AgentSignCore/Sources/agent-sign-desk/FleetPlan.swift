@@ -41,6 +41,10 @@ enum FleetPlan {
         case expires, ended
         // The iPhone app through TestFlight.
         case archiving, ready, sending, appleChecks, inTestFlight, appStore, noAnswer, refused, noKey, badKey, agreement, signing
+        /// The upload key does not open without a person, for example while this Mac is locked.
+        case keyClosed
+        /// phone-delivery.json cannot be read.
+        case badDelivery
     }
 
     /// A release that the desk has verified.
@@ -76,6 +80,9 @@ enum FleetPlan {
         var again = false
         /// Apple has the file.
         var sent: Date?
+        /// The version that the iPhone had when Apple got the file. A rebuild of the same release has the
+        /// same text, so this version alone does not say that the iPhone has the build.
+        var over: String?
         /// Apple's ID of the upload.
         var id: String?
         /// Apple's check ended well, or nobody can ask any more.
@@ -132,7 +139,7 @@ enum FleetPlan {
         /// The newest build number that this desk made for TestFlight.
         var number: String?
         var upload: Upload?
-        /// The owner chose to send the kept build.
+        /// The owner chose to send the kept build. Only the next step takes it.
         var send: Bool?
 
         /// The name for `agent-sign-desk update retry <part>`.
@@ -339,8 +346,15 @@ enum FleetPlan {
                     hold = (.queued, "Waits for another step on this Mac")
                 }
                 let runs = running.contains(s.id)
+                // The click counts now or never: a prompt must not open by itself later.
+                let send = r.parts[i].send == true
+                r.parts[i].send = nil
+                if kind == .phone, !delivery.readable {
+                    if !runs { say(&r.parts[i], .needsYou, .badDelivery, PhoneDelivery.unreadable, next: PhoneDelivery.correct) }
+                    continue
+                }
                 let a = kind == .phone && delivery.channel == .testflight
-                    ? testFlight(&r.parts[i], s, t, delivery, may: may, hold: hold, running: runs, now: now)
+                    ? testFlight(&r.parts[i], s, t, delivery, may: may, send: send, hold: hold, running: runs, now: now)
                     : local(&r.parts[i], s, t, may: may, hold: hold, running: runs, now: now)
                 if let a { actions.append(a) }
             }
@@ -553,14 +567,16 @@ enum FleetPlan {
 
     /// The iPhone app through TestFlight: build it, send it, wait for Apple, and wait for the iPhone.
     /// iOS installs it, so the desk never touches the iPhone here.
-    private static func testFlight(_ p: inout Part, _ s: Seen, _ t: Target, _ d: PhoneDelivery, may: Bool, hold: (Reason, String)?, running: Bool, now: Date) -> Action? {
+    private static func testFlight(_ p: inout Part, _ s: Seen, _ t: Target, _ d: PhoneDelivery, may: Bool, send: Bool, hold: (Reason, String)?, running: Bool, now: Date) -> Action? {
         if running { return nil }
         if let started = p.since { interrupted(&p, started, now) }
         func soon(_ e: Date?) -> Bool { e.map { $0.timeIntervalSince(now) < profileWarning } ?? false }
         let up = p.upload.flatMap { $0.sent == nil ? nil : $0 }
         // The iPhone has the newest build, or the target from TestFlight in a copy that still works
         // for a while. An app from Xcode does not count: the owner chose another channel.
-        let there = (up != nil && s.build == up?.number) || (s.standing == .current && s.channel != "xcode" && !soon(s.ends))
+        // After a rebuild, an older relay still reports the version from before it: that says nothing.
+        let says = p.version != up?.over || s.ends != nil || s.channel == "appstore"
+        let there = (up != nil && s.build == up?.number) || (s.standing == .current && s.channel != "xcode" && !soon(s.ends) && says)
         if let up, let sent = up.sent, up.ready == nil, !there {
             if p.stopped && !p.forced || !due(p, now) { return nil }
             p.nextTry = now.addingTimeInterval(now.timeIntervalSince(sent) < 2 * 3600 ? 60 : 600)
@@ -588,13 +604,12 @@ enum FleetPlan {
             return nil
         }
         if p.stopped && !p.forced { return nil }
-        guard may || p.send == true else {
+        guard may || send else {
             if renew, let ends { say(&p, .needsYou, ends > now ? .expires : .ended, stops(ends, now), next: everything) } else { offer(&p, t) }
             return nil
         }
-        guard due(p, now) || p.send == true else { return nil }
+        guard due(p, now) || send else { return nil }
         if let hold {
-            p.send = nil
             say(&p, .waiting, hold.0, hold.1)
             return nil
         }
@@ -603,19 +618,19 @@ enum FleetPlan {
                 say(&p, .needsYou, reason, why, next: next)
                 return nil
             }
-            guard d.auto || p.send == true else {
-                let what = "Version \(t.release), build \(b.number ?? ""), is ready"
+            guard d.auto || send else {
+                let what = "Version \(t.release), build \(b.number ?? ""), is ready. After you send it, iOS picks the time of the install, also while a request is open"
                 if renew, let ends {
-                    say(&p, .needsYou, ends > now ? .expires : .ended, "\(stops(ends, now)). \(what)", next: send)
+                    say(&p, .needsYou, ends > now ? .expires : .ended, "\(stops(ends, now)). \(what)", next: sendIt)
                 } else {
-                    say(&p, .needsYou, .ready, what, next: send)
+                    say(&p, .needsYou, .ready, what, next: sendIt)
                 }
                 return nil
             }
-            (p.since, p.nextTry, p.send) = (now, nil, nil)
+            (p.since, p.nextTry) = (now, nil)
             return .uploadPhone(b)
         }
-        (p.since, p.nextTry, p.send, p.build) = (now, nil, nil, nil)
+        (p.since, p.nextTry, p.build) = (now, nil, nil)
         return .archivePhone
     }
 
@@ -719,7 +734,11 @@ enum FleetPlan {
             p.build = nil
             fail(&p, "Apple already has a build with this number", next: nil, .failed, now: now)
         case .processing:
-            if let sent = p.upload?.sent, now.timeIntervalSince(sent) > day {
+            if let sent = p.upload?.sent, now.timeIntervalSince(sent) > day, p.forced {
+                // The owner chose Retry, and Apple still has no end: the next step builds another one.
+                (p.upload, p.nextTry) = (nil, nil)
+                say(&p, .waiting, .queued, "Apple did not finish its check, so the desk builds the app again")
+            } else if let sent = p.upload?.sent, now.timeIntervalSince(sent) > day {
                 p.stopped = true
                 fail(&p, "Apple did not finish its check in 24 hours", next: "Look at the build in App Store Connect. Then choose Retry", .timeout, now: now)
             } else {
@@ -737,21 +756,24 @@ enum FleetPlan {
     /// Apple has the file. Its 90 days start now, until Apple says another date.
     private static func sent(_ b: Build, _ id: String?, _ p: inout Part, _ now: Date) {
         p.upload = Upload(commit: b.commit, release: b.release ?? "", number: b.number ?? "", sha256: b.sha256 ?? "", started: p.upload?.started ?? now,
-                          sent: now, id: id, ends: now.addingTimeInterval(PhoneDelivery.lifetime))
+                          sent: now, over: p.version, id: id, ends: now.addingTimeInterval(PhoneDelivery.lifetime))
         (p.since, p.held, p.build, p.nextTry) = (nil, nil, nil, nil)
         (p.failures, p.stopped, p.forced) = (0, false, false)
         say(&p, .updating, .appleChecks, progress(.appleChecks))
     }
 
     /// A step of the action starts: the row says what runs now. The start of an upload is saved
-    /// before it, so that a desk that stopped knows that Apple can have the file.
-    static func began(_ a: Action, _ step: Reason, in r: inout Rollout, now: Date) {
-        guard let i = r.parts.firstIndex(where: { $0.id == a.part }), r.parts[i].since != nil else { return }
+    /// before it, so that a desk that stopped knows that Apple can have the file. False: a newer
+    /// release took the place of this one, so the action must not send anything.
+    @discardableResult
+    static func began(_ a: Action, _ step: Reason, in r: inout Rollout, now: Date) -> Bool {
+        guard let i = r.parts.firstIndex(where: { $0.id == a.part }), r.parts[i].since != nil else { return false }
         if case .uploadPhone(let b) = a {
             r.parts[i].upload = Upload(commit: b.commit, release: b.release ?? "", number: b.number ?? "", sha256: b.sha256 ?? "", started: now,
                                        again: r.parts[i].upload.map { $0.sent == nil && $0.sha256 == b.sha256 } ?? false)
         }
         say(&r.parts[i], .updating, step, progress(step))
+        return true
     }
 
     private static func progress(_ step: Reason) -> String {
@@ -780,9 +802,10 @@ enum FleetPlan {
         }
     }
 
-    /// "Send to TestFlight": the owner is there for Touch ID. False: no build waits for it.
-    static func sendPhone(_ r: inout Rollout) -> Bool {
-        guard let i = r.parts.firstIndex(where: { $0.id == phoneID }), r.parts[i].since == nil, r.parts[i].build?.ipa != nil else { return false }
+    /// "Send to TestFlight": the owner is there for Touch ID. False: no build waits for it,
+    /// or there is no key.
+    static func sendPhone(_ r: inout Rollout, _ d: PhoneDelivery) -> Bool {
+        guard d.channel == .testflight, d.upload != .off, let i = r.parts.firstIndex(where: { $0.id == phoneID }), r.parts[i].since == nil, r.parts[i].build?.ipa != nil else { return false }
         (r.parts[i].send, r.parts[i].stopped) = (true, false)
         return true
     }
@@ -812,7 +835,7 @@ enum FleetPlan {
     // MARK: Helpers
 
     private static let everything = "Choose Update everything"
-    static let send = "To send it to TestFlight, run: agent-sign-desk phone upload"
+    static let sendIt = "To send it to TestFlight, run: agent-sign-desk phone upload"
 
     private static func say(_ p: inout Part, _ s: State, _ reason: Reason?, _ detail: String, next: String? = nil) {
         (p.state, p.reason, p.detail, p.next) = (s, reason, detail, next)
@@ -1029,11 +1052,11 @@ enum FleetPlan {
 
     /// What the desk reads from a .mobileprovision. It is a signed message around a property list.
     /// `certificate`: the first one that it allows, as DER.
-    static func profile(_ data: Data) -> (name: String, made: Date, ends: Date, certificate: Data?)? {
+    static func profile(_ data: Data) -> (name: String, id: String, made: Date, ends: Date, certificate: Data?)? {
         guard let a = data.range(of: Data("<?xml".utf8)), let b = data.range(of: Data("</plist>".utf8), in: a.lowerBound..<data.endIndex),
               let d = try? PropertyListSerialization.propertyList(from: data[a.lowerBound..<b.upperBound], format: nil) as? [String: Any],
               let made = d["CreationDate"] as? Date, let ends = d["ExpirationDate"] as? Date else { return nil }
-        return (d["Name"] as? String ?? "", made, ends, (d["DeveloperCertificates"] as? [Data])?.first)
+        return (d["Name"] as? String ?? "", d["UUID"] as? String ?? "", made, ends, (d["DeveloperCertificates"] as? [Data])?.first)
     }
 
     /// The date in "notAfter=Dec  1 10:00:00 2027 GMT" of openssl.

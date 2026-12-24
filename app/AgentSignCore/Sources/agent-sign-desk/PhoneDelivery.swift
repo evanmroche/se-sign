@@ -25,6 +25,8 @@ struct PhoneDelivery: Codable, Equatable {
     /// When the owner agreed to automatic uploads (Unix time), and to which text. 0: never.
     var consent = 0
     var consentText = PhoneDelivery.consentText
+    /// False: the file is there, and the desk cannot read it. No iPhone step starts then.
+    var readable = true
 
     enum CodingKeys: String, CodingKey {
         case channel, upload, keyID = "key_id", issuer, consent, consentText = "consent_text"
@@ -40,16 +42,34 @@ struct PhoneDelivery: Codable, Equatable {
 
     static func url(_ dir: URL) -> URL { dir.appendingPathComponent("phone-delivery.json") }
 
-    /// A file that cannot be read gives the setting that sends nothing.
+    static let unreadable = "The desk cannot read phone-delivery.json"
+    static let correct = "Correct ~/.config/agent-sign/desk/phone-delivery.json. Or delete it: this Mac then installs the iPhone app with Xcode"
+    static let damaged = UpdateError("\(unreadable). \(correct)")
+
+    /// Only a missing file means Xcode. An app from Xcode over the one from TestFlight does harm.
     static func load(_ dir: URL) -> PhoneDelivery {
-        (try? Data(contentsOf: url(dir))).flatMap { try? JSONDecoder().decode(PhoneDelivery.self, from: $0) } ?? .init()
+        do { return try JSONDecoder().decode(PhoneDelivery.self, from: Data(contentsOf: url(dir))) } catch CocoaError.fileReadNoSuchFile { return .init() } catch {
+            return .init(readable: false)
+        }
     }
 
+    /// It does not replace a file that the desk cannot read.
     func save(_ dir: URL) throws {
+        guard readable else { throw Self.damaged }
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(self).write(to: Self.url(dir), options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.url(dir).path)
+    }
+
+    /// Why `agent-sign-desk phone upload` cannot work now. The desk takes the request only while it
+    /// runs: a prompt must not open at a later start.
+    func cannotSend(key: Bool, build: FleetPlan.Build?, runs: Bool) -> String? {
+        if !readable { return Self.damaged.description }
+        if channel != .testflight { return "the channel is xcode. Run: agent-sign-desk phone channel testflight" }
+        if upload == .off || !key { return "there is no upload key. Run: agent-sign-desk phone key <AuthKey_ID.p8>" }
+        if build?.ipa == nil { return "no built app waits for an upload. Run: agent-sign-desk update now" }
+        return runs ? nil : "Agent Sign Desk does not run. Start it, then run this again"
     }
 
     // MARK: The build
@@ -119,5 +139,15 @@ struct PhoneDelivery: Codable, Equatable {
         struct Line: Decodable { var delivery_id: String }
         let line = output.split(whereSeparator: \.isNewline).last ?? ""
         return (try? JSONDecoder().decode(Line.self, from: Data(line.utf8))).flatMap { UUID(uuidString: $0.delivery_id) == nil ? nil : $0.delivery_id }
+    }
+}
+
+extension PhoneDelivery {
+    /// The channel must be there. Another value that is missing gives the setting that sends nothing.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        self.init(channel: try c.decode(Channel.self, forKey: .channel), upload: try c.decodeIfPresent(Upload.self, forKey: .upload) ?? .off,
+                  keyID: try c.decodeIfPresent(String.self, forKey: .keyID) ?? "", issuer: try c.decodeIfPresent(String.self, forKey: .issuer) ?? "",
+                  consent: try c.decodeIfPresent(Int.self, forKey: .consent) ?? 0, consentText: try c.decodeIfPresent(Int.self, forKey: .consentText) ?? 0)
     }
 }

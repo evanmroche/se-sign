@@ -407,7 +407,7 @@ func phoneCommand(_ a: [String]) {
     do {
         switch (a.first, a.count) {
         case (nil, _):
-            print("channel     \(d.channel.rawValue)")
+            print("channel     \(d.readable ? d.channel.rawValue : PhoneDelivery.damaged.description)")
             print("upload key  \(key.exists ? "\(d.keyID), \(d.auto ? "sends without asking" : "Touch ID for each upload")" : "none")")
             if let part { print("iPhone      \(FleetPlan.label(part.version))  \(FleetPlan.words(part))") }
         case ("channel", 2):
@@ -432,8 +432,7 @@ func phoneCommand(_ a: [String]) {
             try key.add(pem, id: id, issuer: ask("Issuer ID:"))
             print("This Mac encrypted the key \(id). Each upload needs Touch ID. Delete \(a[1]) now.")
         case ("upload", 1):
-            guard d.channel == .testflight else { die("the channel is xcode. Run: agent-sign-desk phone channel testflight") }
-            guard part?.build?.ipa != nil else { die("no built app waits for an upload. Run: agent-sign-desk update now") }
+            if let why = d.cannotSend(key: key.exists, build: part?.build, runs: deskRuns()) { die(why) }
             request(.upload)
         default:
             die(usage)

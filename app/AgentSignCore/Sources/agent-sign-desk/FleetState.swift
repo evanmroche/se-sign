@@ -29,11 +29,13 @@ protocol FleetWorker: AnyObject {
     /// Looks for a newer release now.
     func check() async
     /// Runs one action to its end. `began`: the checks before a step of it passed, and it starts.
-    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Void) async -> FleetPlan.Outcome
+    /// It gives false when an upload must not start: a newer release came, or the start is not saved.
+    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Bool) async -> FleetPlan.Outcome
     /// What the command line asked since the last call.
     func requests() -> [FleetPlan.Request]
     func load() -> FleetPlan.Rollout?
-    func save(_ r: FleetPlan.Rollout)
+    /// False: the disk does not have it.
+    func save(_ r: FleetPlan.Rollout) -> Bool
     func log(_ line: String)
 }
 
@@ -99,11 +101,12 @@ final class FleetState: ObservableObject {
         return found
     }
 
-    /// Sends the kept iPhone app to TestFlight: the owner is there for Touch ID. False: no app waits.
+    /// Sends the kept iPhone app to TestFlight: the owner is there for Touch ID. False: no app waits,
+    /// or there is no key.
     @discardableResult
     func sendPhone() -> Bool {
         var found = false
-        change { found = FleetPlan.sendPhone(&$0) }
+        change { found = FleetPlan.sendPhone(&$0, worker.delivery) }
         if found { Task { await tick() } }
         return found
     }
@@ -134,7 +137,7 @@ final class FleetState: ObservableObject {
         for r in worker.requests() {
             switch r {
             case .all: updateAll()
-            case .upload: if !sendPhone() { worker.log("no iPhone app waits for an upload") }
+            case .upload: if !sendPhone() { worker.log("no iPhone app waits for an upload, or there is no upload key") }
             case .retry(let part): if !retry(part) { worker.log("no part with the name \(part)") }
             }
         }
@@ -187,11 +190,20 @@ final class FleetState: ObservableObject {
     private func run(_ a: FleetPlan.Action) {
         guard let t = rollout.target, running[a.part] == nil else { return }
         running[a.part] = Task {
-            let o = await worker.run(a, t) { step in self.change { FleetPlan.began(a, step, in: &$0, now: self.worker.now) } }
+            let o = await worker.run(a, t) { self.began(a, $0) }
             running[a.part] = nil
             results += 1
             change { FleetPlan.apply(o, of: a, for: t, to: &$0, now: worker.now) }
         }
+    }
+
+    private func began(_ a: FleetPlan.Action, _ step: FleetPlan.Reason) -> Bool {
+        let old = rollout
+        var ok = false
+        let saved = change { ok = FleetPlan.began(a, step, in: &$0, now: worker.now) }
+        // The upload does not start, so the desk must not believe later that Apple can have the file.
+        if case .uploadPhone = a, !saved { rollout = old }
+        return ok && saved
     }
 
     private func see(_ relays: [FleetPlan.Paired], _ now: Date) async -> [FleetPlan.Seen] {
@@ -243,18 +255,21 @@ final class FleetState: ObservableObject {
     // MARK: Changes
 
     /// Every change of the rollout goes through here: it is saved before anything else happens, and
-    /// the log gets one line for each part with another state.
-    private func change(_ body: (inout FleetPlan.Rollout) -> Void) {
+    /// the log gets one line for each part with another state. False: the disk does not have the change.
+    @discardableResult
+    private func change(_ body: (inout FleetPlan.Rollout) -> Void) -> Bool {
         let old = rollout
         body(&rollout)
+        var saved = true
         if rollout != old {
-            worker.save(rollout)
+            saved = worker.save(rollout)
             for p in rollout.parts {
                 let q = old.parts.first { $0.id == p.id }
                 if q?.state != p.state || q?.detail != p.detail { worker.log("\(p.name) \(FleetPlan.label(p.version)): \(FleetPlan.words(p))") }
             }
         }
         show()
+        return saved
     }
 
     /// Publishes only a changed value. The setting changes the text without a change of the rollout.

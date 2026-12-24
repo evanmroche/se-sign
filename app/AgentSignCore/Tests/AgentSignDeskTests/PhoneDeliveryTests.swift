@@ -39,7 +39,7 @@ final class PhoneDeliveryTests: XCTestCase {
         r = .init()
         step(phone())
         apply(.built(built), .archivePhone)
-        XCTAssertTrue(Plan.sendPhone(&r))
+        XCTAssertTrue(Plan.sendPhone(&r, d))
         XCTAssertEqual(step(phone()), .uploadPhone(built))
         Plan.began(.uploadPhone(built), .sending, in: &r, now: now)
         apply(o, .uploadPhone(built))
@@ -57,8 +57,25 @@ final class PhoneDeliveryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int, 0o600)
         let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]).keys.sorted()
         XCTAssertEqual(keys, ["channel", "consent", "consent_text", "issuer", "key_id", "upload"])
-        try Data(#"{"channel":"new","upload":"auto"}"#.utf8).write(to: url)
-        XCTAssertEqual(PhoneDelivery.load(dir), PhoneDelivery(), "what it cannot read sends nothing")
+        // What it cannot read starts nothing, also not the way with Xcode, and it stays on the disk.
+        for bad in [#"{"channel":"new"}"#, #"{"channel":"testflight","upload":"later"}"#, "{}", "", #"{"channel":"testflight","consent":"x"}"#] {
+            try Data(bad.utf8).write(to: url)
+            let p = PhoneDelivery.load(dir), key = UploadKey(dir: dir)
+            XCTAssertFalse(p.readable, bad)
+            XCTAssertThrowsError(try p.save(dir))
+            XCTAssertThrowsError(try key.add(P256.Signing.PrivateKey().pemRepresentation, id: "2X9R4HXF34", issuer: UUID().uuidString))
+            XCTAssertFalse(key.exists)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), bad)
+        }
+        // A folder with the name cannot be read either.
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        XCTAssertFalse(PhoneDelivery.load(dir).readable)
+        try FileManager.default.removeItem(at: url)
+        try Data(#"{"channel":"testflight"}"#.utf8).write(to: url)
+        XCTAssertEqual(PhoneDelivery.load(dir), PhoneDelivery(channel: .testflight, consentText: 0))
+        try Data(#"{"channel":"testflight","upload":"auto","consent":5}"#.utf8).write(to: url)
+        XCTAssertFalse(PhoneDelivery.load(dir).auto, "no text, no consent")
         XCTAssertFalse(PhoneDelivery(upload: .auto).auto, "no consent")
         XCTAssertTrue(PhoneDelivery(upload: .auto, consent: 1).auto)
         XCTAssertFalse(PhoneDelivery(upload: .auto, consent: 1, consentText: 0).auto, "consent to another text")
@@ -146,14 +163,14 @@ final class PhoneDeliveryTests: XCTestCase {
         XCTAssertNil(step(phone(), after: 86400), "no prompt by itself")
         // Touch ID did not pass, or a request is open: the click is used up.
         for o in [Plan.Outcome.needsYou("Nothing was sent", next: "x", .ready), .waiting("Waits for an open request on vm")] {
-            XCTAssertTrue(Plan.sendPhone(&r))
+            XCTAssertTrue(Plan.sendPhone(&r, d))
             XCTAssertEqual(step(phone()), .uploadPhone(built))
             apply(o, .uploadPhone(built))
             XCTAssertNil(part.upload)
             XCTAssertNil(step(phone(), after: 400))
             XCTAssertEqual(part.reason, .ready)
         }
-        XCTAssertTrue(Plan.sendPhone(&r))
+        XCTAssertTrue(Plan.sendPhone(&r, d))
         step(phone())
         Plan.began(.uploadPhone(built), .sending, in: &r, now: now)
         XCTAssertEqual(part.upload?.sha256, "h", "saved before the upload")
@@ -172,6 +189,61 @@ final class PhoneDeliveryTests: XCTestCase {
         XCTAssertEqual(part.upload?.ends, now + 1000, "Apple's date wins")
     }
 
+    func testASettingThatCannotBeRead() {
+        d = .init(readable: false)
+        XCTAssertNil(step(phone()))
+        XCTAssertEqual(part.reason, .badDelivery)
+        XCTAssertTrue(part.next!.contains("phone-delivery.json"))
+        XCTAssertTrue(Plan.retry("iphone", in: &r))
+        XCTAssertNil(step(phone()))
+        d = .init()
+        XCTAssertEqual(step(phone()), .buildPhone)
+    }
+
+    /// The click counts for the next step only.
+    func testTheClickIsNotKept() {
+        func ready() {
+            r = .init()
+            d = .init(channel: .testflight, upload: .ask)
+            step(phone())
+            apply(.built(built), .archivePhone)
+            step(phone())
+            XCTAssertTrue(part.detail.contains("iOS picks the time"))
+        }
+        // No key: the click does nothing, also later.
+        ready()
+        d.upload = .off
+        XCTAssertFalse(Plan.sendPhone(&r, d))
+        r.parts[0].send = true
+        XCTAssertNil(step(phone()))
+        XCTAssertEqual(part.reason, .noKey)
+        d.upload = .ask
+        XCTAssertNil(step(phone()))
+        // The other channel, the iPhone has it already, and a file that cannot be read.
+        let ways: [() -> Void] = [{ self.d.channel = .xcode; self.step(self.phone(.current)) }, { self.step(self.phone(.current)) }, { self.d.readable = false; self.step(self.phone()) }]
+        for way in ways {
+            ready()
+            XCTAssertTrue(Plan.sendPhone(&r, d))
+            way()
+            XCTAssertNil(part.send)
+            d = .init(channel: .testflight, upload: .ask)
+            XCTAssertNil(step(phone()))
+        }
+        XCTAssertFalse(Plan.sendPhone(&r, .init(upload: .ask)))
+    }
+
+    func testTheCommandSaysWhyItCannotSend() {
+        func why(_ p: PhoneDelivery, key: Bool = true, _ b: Plan.Build?, runs: Bool = true) -> String? { p.cannotSend(key: key, build: b, runs: runs) }
+        XCTAssertNil(why(d, built))
+        XCTAssertTrue(why(d, built, runs: false)!.contains("does not run"))
+        XCTAssertTrue(why(d, nil)!.contains("no built app"))
+        XCTAssertTrue(why(d, .init(commit: new, path: "/x.app"))!.contains("no built app"))
+        XCTAssertTrue(why(d, key: false, built)!.contains("no upload key"))
+        XCTAssertTrue(why(.init(channel: .testflight), built)!.contains("no upload key"))
+        XCTAssertTrue(why(.init(upload: .ask), built)!.contains("channel is xcode"))
+        XCTAssertTrue(why(.init(readable: false), built)!.contains("cannot read"))
+    }
+
     func testUploadsThatDoNotEndWell() {
         // Another build has the number.
         upload(.taken)
@@ -185,7 +257,7 @@ final class PhoneDeliveryTests: XCTestCase {
         XCTAssertEqual(part.reason, .noAnswer)
         XCTAssertNil(step(phone(), after: 1))
         XCTAssertEqual(part.reason, .ready, "each try needs the owner")
-        XCTAssertTrue(Plan.sendPhone(&r))
+        XCTAssertTrue(Plan.sendPhone(&r, d))
         XCTAssertEqual(step(phone()), .uploadPhone(built))
         Plan.began(.uploadPhone(built), .sending, in: &r, now: now)
         apply(.taken, .uploadPhone(built))
@@ -230,7 +302,7 @@ final class PhoneDeliveryTests: XCTestCase {
     func testANewerReleaseDuringTheUpload() {
         step(phone())
         apply(.built(built), .archivePhone)
-        XCTAssertTrue(Plan.sendPhone(&r))
+        XCTAssertTrue(Plan.sendPhone(&r, d))
         step(phone())
         Plan.began(.uploadPhone(built), .sending, in: &r, now: now)
         let next = Plan.Target(commit: String(repeating: "c", count: 40), release: "1.6.0")

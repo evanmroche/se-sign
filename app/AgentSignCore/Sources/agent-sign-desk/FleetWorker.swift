@@ -52,8 +52,9 @@ struct FleetSteps {
     let source: UpdateLogic.Source
     let stamped: String?
     let target: FleetPlan.Target
-    /// The checks before a step passed, and it starts. The caller has saved that when this returns.
-    let began: (FleetPlan.Reason) -> Void
+    /// The checks before a step passed, and it starts. The caller has saved that when this returns
+    /// true. False: an upload must not start.
+    let began: (FleetPlan.Reason) -> Bool
     /// False: the desk works on a request, or a key change runs.
     var idle: () -> Bool = { PollGate.shared.isIdle }
     /// `FleetPlan.phoneHold` of every relay, asked now.
@@ -163,15 +164,15 @@ struct FleetSteps {
         guard has("go") else { return .needsYou("The relay on this Mac needs Go", next: "Run: brew install go", .noGo) }
         if earlierRuns { return .waiting(Self.earlier, .queued) }
         if relayBusy { return .waiting(Self.open) }
-        began(.checking)
+        _ = began(.checking)
         return withTree { tree in
-            began(.building)
+            _ = began(.building)
             let bundle = tree.deletingLastPathComponent().appendingPathComponent("relay", isDirectory: true)
             if script(tree, "relay/deploy/build.sh", [bundle.path], env: ["GOOS": "darwin"]).code != 0 {
                 return .failed("The build of the relay failed", next: Self.logNext)
             }
             if relayBusy { return .waiting(Self.open) }
-            began(.installing)
+            _ = began(.installing)
             // After TERM, the script puts the old relay back, and waits until it answers.
             let (code, why, _) = script(tree, "relay/deploy/macos/install.sh", ["--update", "--from", bundle.path], termGrace: 60)
             // The exit codes are in the script.
@@ -208,7 +209,7 @@ struct FleetSteps {
     func buildPhone() -> Outcome {
         if let o = FleetPlan.blocked(setup()) { return o }
         if earlierRuns { return .waiting(Self.earlier, .queued) }
-        began(.building)
+        _ = began(.building)
         return withTree { tree in
             let out = tree.deletingLastPathComponent().appendingPathComponent("iphone", isDirectory: true)
             let r = script(tree, "app/build.sh", ["package", out.path], env: buildEnv)
@@ -256,7 +257,7 @@ struct FleetSteps {
         guard info["CFBundleIdentifier"] as? String == bundle, run("/usr/bin/codesign", ["--verify", "--deep", "--strict", b.path]).status == 0 else {
             return .failed("The built iPhone app is damaged", next: nil)
         }
-        began(.installing)
+        _ = began(.installing)
         let o = withTree { tree in
             // The steps before took some time. A request that came meanwhile goes first.
             if let o = phoneBusy { return o }
@@ -265,7 +266,7 @@ struct FleetSteps {
         }
         if case .waiting = o { return o }
         guard o == .done else { return phoneBlock(device) ?? o }
-        began(.checkingVersion)
+        _ = began(.checkingVersion)
         let want = "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
         if let got = FleetPlan.installedApp(devicectl(["device", "info", "apps", "--device", device]), bundleID: bundle), got != want {
             return .failed("The iPhone has version \(got), not \(want)", next: Self.logNext)
@@ -290,7 +291,7 @@ struct FleetSteps {
         let set = setup(testFlight: true)
         if let o = FleetPlan.blocked(set) { return o }
         if earlierRuns { return .waiting(Self.earlier, .queued) }
-        began(.archiving)
+        _ = began(.archiving)
         return withTree { tree in
             // The extract has no history, so the clone counts the commits.
             guard UpdateWorker.git(source, ["rev-parse", "--is-shallow-repository"]).output == "false",
@@ -333,9 +334,14 @@ struct FleetSteps {
             let pem: String
             do { pem = try key.open(set.auto ? nil : "Send Agent Sign \(target.release) (\(number)) to TestFlight") } catch {
                 UpdateWorker.log("the upload key did not open: \(error.localizedDescription)")
-                return .needsYou("Nothing was sent: the upload key did not open", next: FleetPlan.send, .ready)
+                // With the consent, the desk tries again by itself, so this has its own reason and a later try.
+                return set.auto ? .needsYou("Nothing was sent: the upload key did not open", next: "Unlock this Mac. If that does not help, add the upload key again", .keyClosed)
+                    : .needsYou("Nothing was sent: the upload key did not open", next: FleetPlan.sendIt, .ready)
             }
-            began(.sending)
+            // The prompt can stay open for a long time.
+            guard began(.sending) else {
+                return .needsYou("Nothing was sent: the desk cannot write rollout.json", next: "Make sure that this Mac has free disk space", .failed)
+            }
             let r = try key.withFile(pem, id: set.keyID) { folder in
                 script(tree, "app/build.sh", ["upload", ipa],
                        env: buildEnv.merging(["AGENT_SIGN_UPLOAD_SHA256": hash, "AGENT_SIGN_ASC_KEY_ID": set.keyID, "AGENT_SIGN_ASC_ISSUER": set.issuer,
@@ -356,20 +362,22 @@ struct FleetSteps {
         return AppleConnect.paths(u, app: env["AGENT_SIGN_APPLE_ID"] ?? "")
     }
 
-    /// When the first of the three profiles, and of the certificate in them, ends. nil: not known.
+    /// When the first of the three profiles, or the certificate in it, ends. nil: not known. Xcode keeps
+    /// the old file of a renewed profile, so the one that works longest counts. build.env has the name
+    /// of a profile, or its UUID, as app/check-app.sh takes them.
     func signingEnds() -> Date? {
         let env = (try? String(contentsOf: Self.buildEnvURL, encoding: .utf8)).map(FleetPlan.settings) ?? [:]
         let names = PhoneDelivery.settings.compactMap { env[$0] }.filter { !$0.isEmpty }
-        var ends: [Date] = []
+        var ends: [String: Date] = [:]
         for dir in ["Library/Developer/Xcode/UserData/Provisioning Profiles", "Library/MobileDevice/Provisioning Profiles"] {
             let folder = home.appendingPathComponent(dir, isDirectory: true)
             for n in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
-                guard let p = (try? Data(contentsOf: folder.appendingPathComponent(n))).flatMap(FleetPlan.profile), names.contains(p.name) else { continue }
-                ends.append(p.ends)
-                if let c = p.certificate.flatMap(certificateEnds) { ends.append(c) }
+                guard let p = (try? Data(contentsOf: folder.appendingPathComponent(n))).flatMap(FleetPlan.profile), names.contains(p.name) || names.contains(p.id) else { continue }
+                let end = min(p.ends, p.certificate.flatMap(certificateEnds) ?? p.ends)
+                for name in [p.name, p.id] where names.contains(name) { ends[name] = max(end, ends[name] ?? end) }
             }
         }
-        return ends.min()
+        return ends.values.min()
     }
 
     private func certificateEnds(_ der: Data) -> Date? {
@@ -454,7 +462,7 @@ final class DeskFleet: FleetWorker {
         return box.value!
     }
 
-    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Void) async -> FleetPlan.Outcome {
+    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Bool) async -> FleetPlan.Outcome {
         switch a {
         case .ask(let id):
             do {
@@ -490,11 +498,11 @@ final class DeskFleet: FleetWorker {
         }
     }
 
-    private func installDesk(_ t: FleetPlan.Target, _ began: (FleetPlan.Reason) -> Void) async -> FleetPlan.Outcome {
+    private func installDesk(_ t: FleetPlan.Target, _ began: (FleetPlan.Reason) -> Bool) async -> FleetPlan.Outcome {
         for _ in 0..<300 where updater.busy { try? await Task.sleep(nanoseconds: 1_000_000_000) }
         if updater.installedCommit != nil { return .needsYou("The new version is installed", next: "Quit and open Agent Sign Desk", .restart) }
         if updater.busy { return .waiting("Waits for a check that runs", .queued) }
-        switch await updater.installDesk(t.commit, began: began) {
+        switch await updater.installDesk(t.commit, began: { _ = began($0) }) {
         case .installed: return .done
         case .deferred: return .waiting("Installs when the approval card closes and no key change runs")
         case .failed:
@@ -509,7 +517,7 @@ final class DeskFleet: FleetWorker {
     func signingEnds() async -> Date? {
         if let s = signing, abs(now.timeIntervalSince(s.at)) < 3600 { return s.ends }
         guard let src = updater.source else { return nil }
-        let steps = FleetSteps(source: src, stamped: nil, target: .init(commit: "", release: ""), began: { _ in }, phoneHold: { nil })
+        let steps = FleetSteps(source: src, stamped: nil, target: .init(commit: "", release: ""), began: { _ in false }, phoneHold: { nil })
         let ends = await Task.detached { steps.signingEnds() }.value
         signing = (ends, now)
         return ends
@@ -532,7 +540,7 @@ final class DeskFleet: FleetWorker {
     func requests() -> [FleetPlan.Request] { FleetFiles.take(store.dir) }
     func load() -> FleetPlan.Rollout? { FleetFiles.load(store.dir) }
 
-    func save(_ r: FleetPlan.Rollout) {
+    func save(_ r: FleetPlan.Rollout) -> Bool {
         do {
             try FleetFiles.save(r, store.dir)
             saveFailed = false
@@ -543,6 +551,7 @@ final class DeskFleet: FleetWorker {
         // The window shows this line. It is empty while the iPhone is up to date.
         let note = r.parts.first { $0.id == FleetPlan.phoneID && $0.state != .current }.map { "iPhone app: \(FleetPlan.words($0))" }
         if updater.phoneNote != note { updater.phoneNote = note }
+        return !saveFailed
     }
 
     func log(_ line: String) { UpdateWorker.log(line) }

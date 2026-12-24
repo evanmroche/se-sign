@@ -80,6 +80,8 @@ private final class Worker: FleetWorker {
     /// The number of actions that wait for the clock.
     var asleep = 0
     var checked = true
+    /// How long the owner takes for Touch ID, and a disk that takes no more files.
+    var prompt: TimeInterval = 0, full = false
     var delivery = PhoneDelivery()
     func signingEnds() async -> Date? { nil }
 
@@ -125,14 +127,15 @@ private final class Worker: FleetWorker {
         return asked
     }
     func load() -> FleetPlan.Rollout? { w.disk.map { try! JSONDecoder().decode(FleetPlan.Rollout.self, from: $0) } }
-    func save(_ r: FleetPlan.Rollout) {
-        guard !dead else { return }
+    func save(_ r: FleetPlan.Rollout) -> Bool {
+        guard !dead, !full else { return false }
         saves += 1
         w.disk = try! JSONEncoder().encode(r)
+        return true
     }
     func log(_ line: String) { w.log.append(line) }
 
-    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Void) async -> FleetPlan.Outcome {
+    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Bool) async -> FleetPlan.Outcome {
         guard !dead else { return .waiting("dead") }
         actions.append(a)
         if let o = result(a) { return o }
@@ -143,36 +146,37 @@ private final class Worker: FleetWorker {
             if r.ends == nil { (r.state, r.ends) = ("building", w.now + 120) }
         case .installMacRelay(let id):
             if w.script != nil { return .waiting("earlier script") }
-            began(.checking)
+            _ = began(.checking)
             await sleep(60)
             if w.card { return .waiting("card") }
             w.script = (relay(id), t.commit, w.now + 60)
             await sleep(60)
         case .installDesk:
-            began(.unpacking)
+            _ = began(.unpacking)
             await sleep(90)
             if w.card { return .waiting("card") }
             if !dead { w.desk = t.commit }
         case .buildPhone:
-            began(.building)
+            _ = began(.building)
             await sleep(120)
             return .built(.init(commit: t.commit, path: "/kept.app", profileMade: w.now, profileEnds: w.now + 365 * 86400))
         case .installPhone:
             guard w.phoneThere else { return .waiting(FleetPlan.phoneAway, .away) }
-            began(.installing)
+            _ = began(.installing)
             await sleep(20)
             if w.card { return .waiting("card") }
             if let why = FleetPlan.phoneHold(w.relays.filter { $0.value.up }.map { ($0.key, $0.value.pending) }) { return .waiting(why) }
             // The relays hear of it only when the app calls them.
             if !dead { w.phone = t.commit }
         case .archivePhone:
-            began(.archiving)
+            _ = began(.archiving)
             await sleep(120)
             let number = PhoneDelivery.number(commits: ["a": 1, "b": 2, "c": 3][t.commit.prefix(1)]!, after: load()?.parts.first { $0.kind == .phone }?.number)
             return .built(.init(commit: t.commit, path: "", release: t.release, ipa: "/kept.ipa", number: number, sha256: "hash \(number)", built: w.now))
         case .uploadPhone(let b):
             if let why = FleetPlan.phoneHold(w.relays.map { ($0.key, $0.value.pending) }) { return .waiting(why) }
-            began(.sending)
+            await sleep(prompt)
+            guard began(.sending) else { return .needsYou("Nothing was sent", next: "x", .failed) }
             w.uploads += 1
             if w.apple[b.number!] != nil { return .taken }
             w.apple[b.number!] = b.sha256!
@@ -184,6 +188,7 @@ private final class Worker: FleetWorker {
     }
 
     private func sleep(_ s: TimeInterval) async {
+        if s == 0 { return }
         asleep += 1
         await withCheckedContinuation { w.asleep.append((w.now + s, self, $0)) }
     }
@@ -640,7 +645,7 @@ final class FleetStateTests: XCTestCase {
         XCTAssertEqual(w.uploads, 1)
         d.asked = [.upload]
         await run(10)
-        XCTAssertTrue(w.log.contains("no iPhone app waits for an upload"))
+        XCTAssertTrue(w.log.contains("no iPhone app waits for an upload, or there is no upload key"))
     }
 
     func testTestFlightAlone() async {
@@ -683,6 +688,15 @@ final class FleetStateTests: XCTestCase {
         XCTAssertEqual(state("iphone"), .failed)
         XCTAssertEqual(part("iphone").reason, .timeout)
         XCTAssertEqual(w.uploads, 1)
+        // Retry asks one more time, then builds the same release again.
+        let asks = d.actions.count
+        f.retry("iphone")
+        await run(600)
+        XCTAssertEqual(d.actions.dropFirst(asks).prefix(3).map { if case .askApple = $0 { "ask" } else if case .uploadPhone = $0 { "upload" } else { "archive" } }, ["ask", "archive", "upload"])
+        XCTAssertEqual(w.apple.keys.sorted(), ["2.0", "2.1"])
+        XCTAssertEqual(part("iphone").reason, .appleChecks)
+        await run(25 * 3600)
+        XCTAssertEqual(part("iphone").reason, .timeout, "it does not go on by itself")
         // The next release does not wait for it.
         w.newest = c2
         await d.check()
@@ -690,7 +704,54 @@ final class FleetStateTests: XCTestCase {
         w.desk = c2
         restart()
         await run(1800)
-        XCTAssertEqual(w.apple.keys.sorted(), ["2.0", "3.0"])
+        XCTAssertEqual(w.apple.keys.sorted(), ["2.0", "2.1", "3.0"])
+    }
+
+    /// A key that does not open, for example on a locked Mac, starts no loop.
+    func testTheUploadKeyDoesNotOpen() async {
+        beginTestFlight(auto)
+        d.result = { if case .uploadPhone = $0 { .needsYou("Nothing was sent", next: "x", .keyClosed) } else { nil } }
+        await run(3600)
+        XCTAssertEqual(part("iphone").reason, .keyClosed)
+        let tries = d.actions.filter { if case .uploadPhone = $0 { true } else { false } }.count
+        XCTAssertTrue((10...12).contains(tries), "\(tries)")
+        d.result = { _ in nil }
+        await run(400)
+        XCTAssertEqual(w.apple, ["2.0": "hash 2.0"], "the same build")
+    }
+
+    /// Nothing goes to Apple when the disk does not have the start of the upload.
+    func testAFullDiskStopsTheUpload() async {
+        beginTestFlight(ask)
+        await run(300)
+        d.full = true
+        f.sendPhone()
+        await run(60)
+        XCTAssertEqual(w.uploads, 0)
+        XCTAssertEqual(state("iphone"), .needsYou)
+        XCTAssertNil(part("iphone").upload)
+        d.full = false
+        await run(600)
+        XCTAssertEqual(part("iphone").reason, .ready, "the same build waits for a new click")
+        f.sendPhone()
+        await run(60)
+        XCTAssertEqual(w.apple, ["2.0": "hash 2.0"])
+    }
+
+    /// A newer release comes while the Touch ID prompt is open: the old one does not go.
+    func testANewerReleaseDuringTouchID() async {
+        beginTestFlight(ask)
+        await run(300)
+        d.prompt = 60
+        f.sendPhone()
+        await run(20)
+        w.newest = c2
+        await d.check()
+        await run(20)
+        XCTAssertEqual(f.rollout.target?.commit, c2)
+        await run(60)
+        XCTAssertEqual(w.uploads, 0)
+        XCTAssertNil(part("iphone").upload)
     }
 
     /// The desk stops before the upload is saved, during it, and after Apple took the file.
@@ -754,6 +815,21 @@ final class FleetStateTests: XCTestCase {
         await run(120)
         XCTAssertTrue(allDone, f.overall)
         XCTAssertEqual(w.uploads, 1)
+        // The rebuild has the same commit, so this relay cannot say that the iPhone has it.
+        w.now += 77 * 86400
+        await run(600)
+        XCTAssertEqual(w.uploads, 2)
+        guard case .askApple = d.actions.last else { return XCTFail("no question") }
+        XCTAssertEqual(part("iphone").reason, .inTestFlight)
+        XCTAssertTrue(part("iphone").next!.contains("Open TestFlight"))
+        restart()
+        await run(2 * 86400)
+        XCTAssertEqual(state("iphone"), .waiting)
+        XCTAssertEqual(w.uploads, 2)
+        // The relay is new now.
+        installFromTestFlight()
+        await run(120)
+        XCTAssertTrue(allDone, f.overall)
     }
 
     func testUnpairedRelayGoesAway() async {
