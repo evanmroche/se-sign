@@ -63,6 +63,9 @@ fresh; rm -r "$service"; want 22 "AgentSignService.appex has the bundle ID None"
 # 2. iPhone only, and the privacy manifest.
 broken "AgentSignContent.appex is not for iPhone only" "iPad" set_key "$content/Info.plist" UIDeviceFamily '[1, 2]'
 broken "AgentSign.app has no good PrivacyInfo" "one reason is missing" set_key "$app/PrivacyInfo.xcprivacy" NSPrivacyAccessedAPITypes '[]'
+broken "AgentSign.app has no good PrivacyInfo" "a reason that Apple does not list" set_key "$app/PrivacyInfo.xcprivacy" NSPrivacyAccessedAPITypes \
+  '[{"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults", "NSPrivacyAccessedAPITypeReasons": ["CA92.1", "1C8F"]},
+    {"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime", "NSPrivacyAccessedAPITypeReasons": ["35F9.1"]}]'
 garbage() { echo no > "$service/PrivacyInfo.xcprivacy"; }
 broken "AgentSignService.appex has no good PrivacyInfo" "a broken manifest" garbage
 # 3. The settings of the app.
@@ -74,6 +77,18 @@ broken "has a setting with no value" "a setting that XcodeGen left" set_key "$se
 broken "asks for development push" "development push" set_key "$app/Info.plist" AgentSignAPNSEnv '"development"'
 broken "time of its build" "no build time" set_key "$app/Info.plist" AgentSignBuilt '"0"'
 broken "has the app group group.other" "another app group in Info.plist" set_key "$app/Info.plist" AgentSignAppGroup '"group.other"'
+# shellcheck disable=SC2016
+broken "has a setting with no value" "a setting that Xcode left" set_key "$content/Info.plist" AgentSignRights '"$(AGENT_SIGN_RIGHTS)"'
+broken "AgentSignContent.appex has the key prefix com.example.other, and the app has com.example.agentsign" "another key prefix" set_key "$content/Info.plist" AgentSignKeyPrefix '"com.example.other"'
+broken "AgentSignService.appex has the extension point com.apple.widgetkit-extension" "another extension point" set_key "$service/Info.plist" NSExtension/NSExtensionPointIdentifier '"com.apple.widgetkit-extension"'
+broken "AgentSign.app has no text for Face ID" "no text for Face ID" set_key "$app/Info.plist" NSFaceIDUsageDescription ''
+broken "AgentSignContent.appex has no text for Face ID" "no text for Face ID in the extension" set_key "$content/Info.plist" NSFaceIDUsageDescription ''
+broken "no launch screen" "no launch screen" set_key "$app/Info.plist" UILaunchScreen ''
+broken "no icon" "no name of the icon" set_key "$app/Info.plist" CFBundleIcons/CFBundlePrimaryIcon/CFBundleIconName ''
+broken "no icon" "no Assets.car" rm "$app/Assets.car"
+broken "no pushes in the background" "no background push" set_key "$app/Info.plist" UIBackgroundModes ''
+broken "does not open pairing links" "no URL scheme" set_key "$app/Info.plist" CFBundleURLTypes ''
+broken "AgentSignService.appex has no program" "no program" rm "$service/AgentSignService"
 # 4. Files that must not leave the Mac.
 sample() { printf 'aSAMPLE_ONLY_MARKb' > "$content/AgentSignContent"; }
 broken "AgentSignContent has sample code" "sample code" sample
@@ -81,6 +96,8 @@ key() { echo x > "$app/AuthKey_1.p8"; }
 broken "the package has the file AuthKey_1.p8" "a key" key
 settings() { echo x > "$service/build.env"; }
 broken "the package has the file build.env" "build.env" settings
+broken "the app has the extra code AgentSign.debug.dylib" "the library of a debug build" touch "$app/AgentSign.debug.dylib"
+broken "the app has the extra code Tests.xctest" "a test bundle" mkdir "$app/PlugIns/Tests.xctest"
 fresh; pack "$app" "$T/a.ipa"; (cd "$T/pack" && echo x > a.p8 && python3 -m zipfile -c "$T/a.ipa" Payload a.p8)
 want 22 "the package has the file a.p8" "a key beside the app" "$T/a.ipa"
 # 5. The signature.
@@ -92,6 +109,8 @@ team() { sed -i.bak 's/^Team.*/TeamIdentifier=ZZZZZ12345/' "$content/signature";
 broken "AgentSignContent.appex is not signed by the team" "another team" team
 broken "get-task-allow" "a debug right" set_key "$service/entitlements" get-task-allow true
 broken "push environment development" "development push in the signature" set_key "$app/entitlements" aps-environment '"development"'
+broken "AgentSign.app does not have time-sensitive notifications" "no time-sensitive right" set_key "$app/entitlements" com.apple.developer.usernotifications.time-sensitive ''
+broken "bad profile: it does not have time-sensitive notifications" "a profile with no time-sensitive right" set_key "$app/embedded.mobileprovision" Entitlements/com.apple.developer.usernotifications.time-sensitive ''
 broken "does not have the keychain group ABCDE12345.com.example.agentsign" "another keychain group" set_key "$content/entitlements" keychain-access-groups '["ABCDE12345.other"]'
 broken "does not have the app group" "another app group" set_key "$service/entitlements" com.apple.security.application-groups '["group.other"]'
 broken "bad profile: it is not an App Store profile" "a profile with devices" set_key "$app/embedded.mobileprovision" ProvisionedDevices '["0"]'

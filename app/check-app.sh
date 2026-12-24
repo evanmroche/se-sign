@@ -64,15 +64,24 @@ API = {
     "DiskSpace": r"volumeAvailableCapacity|volumeTotalCapacity|systemFreeSize|\.systemSize|\bf?statv?fs\(",
     "ActiveKeyboards": r"activeInputModes",
 }
+# The reasons that Apple takes from an app. It refuses a package with any other text.
+REASONS = {
+    "UserDefaults": {"CA92.1", "1C8F.1", "AC6B.1"},
+    "SystemBootTime": {"35F9.1", "8FFB.1", "3D61.1"},
+    "FileTimestamp": {"DDA9.1", "C617.1", "3B52.1"},
+    "DiskSpace": {"85F4.1", "E174.1", "7D9E.1", "B728.1"},
+    "ActiveKeyboards": {"3EC4.1", "54BD.1"},
+}
 PREFIX = "NSPrivacyAccessedAPICategory"
 
 
 def reasons(manifest):
-    found = {}
+    found = set()
     for d in plist(read(manifest)).get("NSPrivacyAccessedAPITypes", []):
-        if d.get("NSPrivacyAccessedAPITypeReasons"):
-            found[d.get("NSPrivacyAccessedAPIType", "").replace(PREFIX, "")] = True
-    return set(found)
+        name, given = d.get("NSPrivacyAccessedAPIType", "").replace(PREFIX, ""), d.get("NSPrivacyAccessedAPITypeReasons")
+        if given and set(given) <= REASONS.get(name, set()):
+            found.add(name)
+    return found
 
 
 def check_source():
@@ -100,6 +109,9 @@ def check_source():
 
 
 # --- The profiles.
+TIME_SENSITIVE = "com.apple.developer.usernotifications.time-sensitive"
+
+
 def profile(path):
     data = read(path)  # a signed message around a property list
     start, end = data.find(b"<?xml"), data.find(b"</plist>")
@@ -121,6 +133,8 @@ def check_profile(p, bid):
         why.append("it does not have the app group " + group)
     if bid == bundle and e.get("aps-environment") != "production":
         why.append("it does not have production push")
+    if bid == bundle and not e.get(TIME_SENSITIVE):
+        why.append("it does not have time-sensitive notifications")
     ends = p.get("ExpirationDate")
     if not isinstance(ends, datetime.datetime) or ends < datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(days=7):
         why.append("it ends on %s" % (ends or "no date"))
@@ -168,6 +182,8 @@ def check_signature(path, name, bid, info):
         bad(name + " lets a debugger in (get-task-allow)")
     if bid == bundle and e.get("aps-environment") != "production":
         bad("%s has the push environment %s, not production" % (name, e.get("aps-environment")))
+    if bid == bundle and not e.get(TIME_SENSITIVE):
+        bad(name + " does not have time-sensitive notifications")
     if e.get("keychain-access-groups") != [keychain] or info.get("AgentSignKeychainGroup") != keychain:
         bad("%s does not have the keychain group %s" % (name, keychain))
     if e.get("com.apple.security.application-groups") != [group]:
@@ -175,6 +191,9 @@ def check_signature(path, name, bid, info):
     why = check_profile(p, bid) if p else "it is missing"
     if why:
         bad("%s has a bad profile: %s" % (name, why))
+
+
+POINTS = {"App": None, "Service": "com.apple.usernotifications.service", "Content": "com.apple.usernotifications.content-extension"}
 
 
 def check_app(app, package):
@@ -185,7 +204,8 @@ def check_app(app, package):
     keys = {"version": "CFBundleShortVersionString", "build": "CFBundleVersion", "commit": "AgentSignCommit", "release": "AgentSignRelease"}
     main = plist(read(os.path.join(app, "Info.plist")))
     result = {k: str(main.get(v, "")) for k, v in keys.items()}
-    for bid, path in expect.items():
+    for folder, bid, _ in parts:
+        path = expect[bid]
         name = os.path.basename(path)
         info = plist(read(os.path.join(path, "Info.plist")))
         if info.get("CFBundleIdentifier") != bid:
@@ -197,8 +217,17 @@ def check_app(app, package):
             bad(name + " is not for iPhone only (UIDeviceFamily)")
         if info.get("AgentSignAppGroup") != group:
             bad("%s has the app group %s, not %s" % (name, info.get("AgentSignAppGroup"), group))
-        if "${" in str(info):
+        if re.search(r"\$[{(]", str(info)):
             bad(name + " has a setting with no value in its Info.plist")
+        elif info.get("AgentSignKeyPrefix") != main.get("AgentSignKeyPrefix"):
+            bad("%s has the key prefix %s, and the app has %s" % (name, info.get("AgentSignKeyPrefix"), main.get("AgentSignKeyPrefix")))
+        if not os.path.isfile(os.path.join(path, str(info.get("CFBundleExecutable")))):
+            bad(name + " has no program (CFBundleExecutable)")
+        point = info.get("NSExtension", {}).get("NSExtensionPointIdentifier")
+        if point != POINTS[folder]:
+            bad("%s has the extension point %s, not %s" % (name, point, POINTS[folder]))
+        if folder != "Service" and not info.get("NSFaceIDUsageDescription"):
+            bad(name + " has no text for Face ID (NSFaceIDUsageDescription)")
         if reasons(os.path.join(path, "PrivacyInfo.xcprivacy")) != {"UserDefaults", "SystemBootTime"}:
             bad(name + " has no good PrivacyInfo.xcprivacy")
         if mode == "app":
@@ -207,6 +236,15 @@ def check_app(app, package):
         bad("the app does not answer the encryption question (ITSAppUsesNonExemptEncryption)")
     if not main.get("NSLocalNetworkUsageDescription"):
         bad("the app has no text for the local network (NSLocalNetworkUsageDescription)")
+    if "UILaunchScreen" not in main:  # Apple refuses an app from the iOS 27 SDK without it (ITMS-90870)
+        bad("the app has no launch screen (UILaunchScreen)")
+    icon = main.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName")
+    if not icon or not os.path.isfile(os.path.join(app, "Assets.car")):
+        bad("the app has no icon (CFBundleIconName, Assets.car)")
+    if "remote-notification" not in main.get("UIBackgroundModes", []):
+        bad("the app gets no pushes in the background (UIBackgroundModes)")
+    if not any(t.get("CFBundleURLSchemes") for t in main.get("CFBundleURLTypes", [])):
+        bad("the app does not open pairing links (CFBundleURLTypes)")
     if main.get("AgentSignAPNSEnv") != "production":
         bad("the app asks for %s push, not production" % main.get("AgentSignAPNSEnv"))
     if not re.match(r"[1-9][0-9]*$", str(main.get("AgentSignBuilt"))):
@@ -218,6 +256,11 @@ def check_app(app, package):
             bad("the build number %s is not <commits>.<rebuild>" % result["build"])
         if not re.match(r"[0-9a-f]{40}$", result["commit"]):
             bad("the commit %s is not a commit ID" % result["commit"])
+    # The app links its own code into its programs, so other code is from a debug build or a test.
+    for folder, folders, files in os.walk(app):
+        for f in folders + files:
+            if f.endswith((".dylib", ".framework", ".xctest", ".dSYM")):
+                bad("the app has the extra code " + f)
     for folder, _, files in os.walk(package):
         for f in files:
             if f.endswith(".p8") or f.startswith("build.env"):
