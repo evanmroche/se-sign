@@ -14,8 +14,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  # On main, each commit keeps its result.
+  # On main, each commit has a group of its own, so a newer push cancels neither its run nor its
+  # place in the queue. On other refs, only the newest commit matters.
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 defaults:
   run:
