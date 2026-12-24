@@ -55,8 +55,8 @@ answer_wait=${AGENT_SIGN_UPDATE_ANSWER_WAIT:-30}
 settle=${AGENT_SIGN_UPDATE_SETTLE:-10}
 # The shortest time between two checks that the paired devices ask for, in seconds.
 request_gap=${AGENT_SIGN_UPDATE_REQUEST_GAP:-600}
-# How long pending requests can hold back an update, in seconds. After that a restart fails them.
-busy_limit=86400
+# How long to wait between two looks at an update that runs, in seconds.
+request_poll=${AGENT_SIGN_UPDATE_REQUEST_POLL:-5}
 
 log() { echo "update: $*"; }
 die() { echo "update: $*" >&2; exit 1; }
@@ -572,16 +572,16 @@ cmd_boot() {
   [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
 }
 
-# must_not_wait: true when pending requests held back the updates for longer than $busy_limit.
-# Otherwise one user could hold back every update. $etc/waits-since holds the time of the first wait.
-must_not_wait() {
+# waits_long: true when pending requests held back the updates for a day. An update never fails a
+# request, so the owner must know. $etc/waits-since holds the time of the first wait.
+waits_long() {
   since=$(cat "$etc/waits-since" 2>/dev/null || true)
   now=$(date +%s)
   if [ -z "$since" ] || [ "$since" -gt "$now" ]; then
     since=$now
     write "$etc/waits-since" "$since"
   fi
-  [ $((now - since)) -ge "$busy_limit" ]
+  [ $((now - since)) -ge 86400 ]
 }
 
 # --- install: runs as root after a build. Swaps the files in, restarts the relay, checks it.
@@ -619,13 +619,13 @@ cmd_install() {
       st=$(relay_status)
       case $st in "pending 0" | down) break ;; esac
       if [ "$waited" -ge "$idle_wait" ]; then
-        if must_not_wait; then
-          log "the relay was busy for too long ($st): install now. The pending requests fail."
-          break
-        fi
         clean_new
         log "the relay is busy ($st) after ${idle_wait}s. The next check tries again."
-        write "$etc/result" "$commit waits: the relay was busy ($st). The next check tries again."
+        text="the relay was busy ($st). The next check tries again."
+        if waits_long; then
+          text="the relay was busy ($st) at each check for more than a day. Find out on the server who sends the requests."
+        fi
+        write "$etc/result" "$commit waits: $text"
         return 0
       fi
       sleep 10
@@ -733,12 +733,14 @@ cmd_finish() {
   sandbox_clean || true
 }
 
-# not_now: stops when an update runs.
-not_now() {
+# update_runs: true while agent-sign-update.service runs. not_now stops then.
+update_runs() {
   case $(systemctl show -p ActiveState --value agent-sign-update.service) in
-    active | activating | deactivating) die "an update runs now. Try again when it is done." ;;
+    active | activating | deactivating) return 0 ;;
   esac
+  return 1
 }
+not_now() { ! update_runs || die "an update runs now. Try again when it is done."; }
 
 cmd_enable() {
   need_root
@@ -817,11 +819,13 @@ cmd_now() {
 # --- request: runs as root in agent-sign-update-request.service, which removed the request. A paired
 # device asked for a check now. The wait holds back the next start, so no number of requests gives
 # more than one check in $request_gap. The next request waits in the folder, and is not lost.
+# A device cannot clear the tries of a failed release. Only "now" does that, on the server.
 cmd_request() {
   need_root
+  # A start joins a check that runs, and that check can have read the branch before the request.
+  while update_runs; do sleep "$request_poll"; done
   if updates_on; then
     log "a paired device asked for a check"
-    rm -f "$etc/build-failed" "$etc/install-failed"
     systemctl start --no-block agent-sign-update.service || log "could not start agent-sign-update.service"
   else
     log "a paired device asked for a check, but automatic updates are off"

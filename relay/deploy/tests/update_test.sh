@@ -486,7 +486,7 @@ test_busy_relay() {
   check; eq "$(installed)" "$n" installed
 }
 
-# Requests cannot hold back an update for ever, and "status" does not call the wait a good check.
+# An update never fails a pending request. After a day, "status" and the devices say so.
 test_relay_busy_for_a_day() {
   local n t f=$R/etc/agent-sign/update/waits-since
   commit good "Agent Sign release: two" > /dev/null
@@ -496,10 +496,12 @@ test_relay_busy_for_a_day() {
   status; has "WARNING: no check was successful since"
   # A newer release does not start a new wait.
   n=$(commit good "Agent Sign release: three")
-  echo $(($(date +%s) - 80000)) > "$f"
-  check; eq $rc 0 rc; eq "$(installed)" "$A" "installed before the limit"
-  echo $t > "$f"
-  check; eq $rc 0 rc; has "busy for too long"; eq "$(installed)" "$n" "installed after the limit"
+  echo $t > "$f"; : > "$T/systemctl.log"
+  check; eq $rc 0 rc; eq "$(installed)" "$A" "installed with a pending request"
+  if grep -q ^restart "$T/systemctl.log"; then fail "it restarted the relay with a pending request"; fi
+  state on waiting "$n" "(pending 1) at each check for more than a day"
+  echo "pending 0" > "$T/ctl/status"
+  check; eq $rc 0 rc; eq "$(installed)" "$n" "installed after the last request"
   [ ! -e "$f" ] || fail "the time of the wait stays"
   status; if grep -q WARNING "$T/out"; then fail "a warning after an install"; fi
 }
@@ -696,16 +698,35 @@ test_state_has_no_private_text() {
 test_request() {
   local u=$R/etc/agent-sign/update t
   export AGENT_SIGN_UPDATE_REQUEST_GAP=1
-  echo "$A 3 $(date +%s)" > "$u/build-failed"; echo "$A" > "$u/failed-commits"
+  echo "$A 3 $(date +%s)" | tee "$u/build-failed" > "$u/install-failed"; echo "$A" > "$u/failed-commits"
   t=$(date +%s%N); upd request > "$T/out" 2>&1 || fail request
   [ $(($(date +%s%N) - t)) -ge 1000000000 ] || fail "it did not hold back the next start"
   grep -qx "start --no-block agent-sign-update.service" "$T/systemctl.log" || fail "no check"
-  [ ! -e "$u/build-failed" ] || fail "the wait of a failed build stays"
+  [ -e "$u/build-failed" ] && [ -e "$u/install-failed" ] || fail "a device cleared the tries of a failed release"
   [ -e "$u/failed-commits" ] || fail "a device made a bad release count as good"
+  upd now > "$T/out" 2>&1 || fail now
+  [ ! -e "$u/build-failed" ] && [ ! -e "$u/install-failed" ] || fail "the owner did not clear the tries"
   : > "$T/systemctl.log"; rm "$T/sd/timer"
   upd request > "$T/out" 2>&1 || fail "request with updates off"
   has "updates are off"
   if grep -q ^start "$T/systemctl.log"; then fail "a device started an update that is off"; fi
+}
+# A check that runs can have read the branch before the request. So the request gives a new check.
+test_request_during_a_check() {
+  local p
+  export AGENT_SIGN_UPDATE_REQUEST_GAP=0 AGENT_SIGN_UPDATE_REQUEST_POLL=0.1
+  : > "$T/systemctl.log"; echo activating > "$T/ctl/updater-state"
+  upd request > "$T/out" 2>&1 & p=$!
+  sleep 1
+  if grep -q ^start "$T/systemctl.log"; then fail "the start joins the check that runs"; fi
+  rm "$T/ctl/updater-state"; wait $p || fail request
+  grep -qx "start --no-block agent-sign-update.service" "$T/systemctl.log" || fail "no new check"
+  # The owner turns the updates off during the wait.
+  : > "$T/systemctl.log"; echo active > "$T/ctl/updater-state"
+  upd request > "$T/out" 2>&1 & p=$!
+  sleep 0.5; rm "$T/sd/timer" "$T/ctl/updater-state"; wait $p || fail request
+  has "updates are off"
+  if grep -q ^start "$T/systemctl.log"; then fail "it started an update that is off"; fi
 }
 # Root must not touch what the relay's user can put in its folder.
 test_request_units() {

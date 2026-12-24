@@ -16,6 +16,8 @@ RestartSec=2
 # The directory is 0750 so members of the agent-sign group can reach agent.sock.
 RuntimeDirectory=agent-sign
 RuntimeDirectoryMode=0750
+# An update restarts the relay. The request of a device for the next check must stay in the folder.
+RuntimeDirectoryPreserve=restart
 # /var/lib/agent-sign: relay.key and pairing.json.
 StateDirectory=agent-sign
 StateDirectoryMode=0700

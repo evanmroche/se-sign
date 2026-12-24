@@ -236,9 +236,26 @@ sleep 20; before=$(n)
 # shellcheck disable=SC2016
 in_c 'for _ in $(seq 100); do runuser -u agent-sign -- touch /run/agent-sign/update-request; sleep 0.05; done; sleep 12'
 eq "$(n)" $((before + 1)) "starts after 100 requests"
+# A request during a check gives one more check after it. A drop-in makes the first one slow.
+echo "ok: requests of a paired device"
+sleep 20
+I=$(commit "Agent Sign release: asked for during a check")
+in_c 'printf "[Service]\nExecStartPre=/bin/sleep 12\n" > /etc/systemd/system/agent-sign-update.service.d/slow.conf && systemctl daemon-reload'
+in_c 'systemctl start --no-block agent-sign-update; sleep 4; runuser -u agent-sign -- touch /run/agent-sign/update-request; rm /etc/systemd/system/agent-sign-update.service.d/slow.conf; systemctl daemon-reload'
+checks() { in_c "journalctl -u agent-sign-update -o cat | grep -c '^update: up to date at $I'" || true; }
+for _ in $(seq 300); do
+  if [ "$(checks)" = 1 ] && [ "$(in_c 'systemctl show -p ActiveState --value agent-sign-update')" = inactive ]; then break; fi
+  sleep 0.5
+done
+eq "$(installed)" "$I" "installed by the check that ran"
+eq "$(checks)" 1 "checks after the one that ran"
+# An update restarts the relay. A request that waits must stay.
+in_c 'cd /run/agent-sign && runuser -u agent-sign -- touch marker && systemctl restart agent-sign && sleep 1 && ls marker' >/dev/null || fail "a restart removed the request"
+eq "$(answers)" "pending 0" "the relay after a restart"
+echo "ok: a request during a check"
+
 in_c 'agent-sign-update disable' >/dev/null; json_has '"mode":"off"'
 eq "$(in_c 'systemctl is-active agent-sign-update-request.path' || true)" inactive "the path unit when updates are off"
-echo "ok: requests of a paired device"
 
 in_c 'rm -r /srv/keep /etc/systemd/system/agent-sign-update*.d; /t/bundle/install.sh --uninstall --purge' >/dev/null || fail uninstall
 eq "$(in_c 'find / -xdev -name "*agent-sign*" -not -path "/proc/*" -not -path "/usr/local/go/*" -not -path "/var/log/*" -not -path "/sys/*" -not -path "/tmp/*" -not -path "/run/*" -not -path "/var/tmp/*"')" "" "files after the uninstall"

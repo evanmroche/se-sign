@@ -2,6 +2,7 @@
 # Install at /etc/systemd/system/agent-sign-update-request.service.
 # The user agent-sign controls the folder of the request, and can put anything there. So the
 # relay's user removes it, with only its own rights. Root never opens, reads, or removes it.
+# When a check runs already, the service waits for its end, and then starts a new one.
 # The service then runs for 10 more minutes. The path unit starts it again only after its end, so
 # this is the limit for the starts. A StartLimit would leave the path unit failed until a boot.
 [Unit]
