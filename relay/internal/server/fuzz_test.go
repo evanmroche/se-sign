@@ -115,7 +115,7 @@ func FuzzParsers(f *testing.F) {
 	f.Add(sshwire.AppendString(nil, []byte("yk-git,git")))
 	f.Add([]byte("https://example.com/\u202e"))
 	f.Fuzz(func(t *testing.T, in []byte) {
-		if sig, err := paragentSignature(in); err == nil {
+		if sig, err := parseSignature(in); err == nil {
 			b := sshwire.AppendString(sshwire.AppendString(nil, []byte(sig.Format)), sig.Blob)
 			if !bytes.Equal(b, in) {
 				t.Fatalf("signature %x -> %x", in, b)

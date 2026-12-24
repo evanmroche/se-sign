@@ -137,7 +137,7 @@ Agent-Sign-Signature: <b64 Ed25519 signature>
 
 over the bytes `agent-sign-relay-v1\n` + request path + `\n` + response body. The path is the
 URL path the phone asked for, with no query (for example `/v1/requests/AbC`). The app drops a
-response whoagent signature does not verify with the pinned relay key.
+response whose signature does not verify with the pinned relay key.
 
 Errors are JSON too: `{"error": "<text>"}` with a 4xx or 5xx status, and they are signed.
 
@@ -311,7 +311,7 @@ extension (banner text), the content extension (card), the app (its request list
 
 Common checks, for every request:
 
-1. The relay responagent signature verifies with the pinned key of the relay that `rk` names.
+1. The relay response signature verifies with the pinned key of the relay that `rk` names.
 2. The request ID is 16 bytes as base64url (22 characters). It goes into the certificate key ID.
 3. The key name has a check, and `public_key` equals the device's own key with that name. Anything
    else: **Refused: Unknown key**.

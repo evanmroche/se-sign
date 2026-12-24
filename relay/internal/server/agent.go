@@ -392,9 +392,9 @@ func (s *Server) identities() []byte {
 	return out
 }
 
-// paragentSignature parses an SSH signature blob: string format, string blob.
+// parseSignature parses an SSH signature blob: string format, string blob.
 // Trailing bytes are refused.
-func paragentSignature(b []byte) (*ssh.Signature, error) {
+func parseSignature(b []byte) (*ssh.Signature, error) {
 	r := sshwire.NewReader(b)
 	format := r.String()
 	blob := r.String()
@@ -441,7 +441,7 @@ func (st *agentConn) addBind(contents []byte) string {
 	if err != nil {
 		return "bad host key"
 	}
-	sig, err := paragentSignature(sigBlob)
+	sig, err := parseSignature(sigBlob)
 	if err != nil {
 		return "bad signature"
 	}

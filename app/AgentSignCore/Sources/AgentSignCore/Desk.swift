@@ -1637,7 +1637,7 @@ public final class DeskSigner: @unchecked Sendable {
 
     private enum CardEnd {
         /// The signature, and a note for the log.
-        caagent signed(Data, String)
+        case signed(Data, String)
         case denied
         case timedOut
         case ended(String)

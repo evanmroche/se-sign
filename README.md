@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/header-dark.png">
+  <img alt="Agent Sign" src="docs/brand/header-light.png" width="800">
+</picture>
+
 # Agent Sign
 
 Approve SSH logins and git signatures for AI coding agents from your iPhone, with keys that

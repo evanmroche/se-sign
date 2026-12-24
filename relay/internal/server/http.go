@@ -287,7 +287,7 @@ func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
 	return call, why
 }
 
-// admitLocked accepts a call whoagent signature verified with dev's transport key.
+// admitLocked accepts a call whose signature verified with dev's transport key.
 // It returns the current entry of the device, or why it refuses the call.
 func (s *Server) admitLocked(dev *Device, call phoneCall, v2 bool, now time.Time) (*Device, string) {
 	// The device may have changed or gone while we checked.
@@ -762,7 +762,7 @@ func (s *Server) answer(dev *Device, id string, approve bool, blob []byte) (int,
 		s.finishLocked(r, StateApproved, "", blob)
 		return http.StatusOK, r.Request
 	}
-	sig, err := paragentSignature(blob)
+	sig, err := parseSignature(blob)
 	if err != nil {
 		return refuse("bad signature", err)
 	}

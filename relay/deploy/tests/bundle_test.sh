@@ -22,7 +22,7 @@ for arch in amd64 arm64; do
   GOARCH=$arch AGENT_SIGN_GO=$gov AGENT_SIGN_VERSION=test-1 "$deploy/build.sh" "$out" >/dev/null
   (cd "$out" && sha -c SHA256SUMS >/dev/null) || fail "$arch: SHA256SUMS does not match"
   got=$(cd "$out" && echo *)
-  [ "$got" = "SHA256SUMS VERSION install.sh agent-sign agent-sign-apns.conf agent-sign-git agent-sign-git-setup agent-sign-update agent-sign-update-recover.service agent-sign-update.service agent-sign-update.timer agent-sign.service" ] ||
+  [ "$got" = "SHA256SUMS VERSION agent-sign agent-sign-apns.conf agent-sign-git agent-sign-git-setup agent-sign-update agent-sign-update-recover.service agent-sign-update.service agent-sign-update.timer agent-sign.service install.sh" ] ||
     fail "$arch: the bundle holds: $got"
   [ "$(wc -l < "$out/SHA256SUMS")" -eq 11 ] || fail "$arch: SHA256SUMS does not list every file"
   for f in agent-sign agent-sign-git agent-sign-git-setup agent-sign-update install.sh; do
