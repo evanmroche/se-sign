@@ -104,9 +104,44 @@ type pairedKey struct {
 // Limits on the key map.
 const maxKeys = 16
 
-var keyNameRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+var (
+	keyNameRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+	commentRE = regexp.MustCompile(`^[A-Za-z0-9._@-]{0,64}$`)
+)
 
-// check parses every key and refuses anything the design does not allow.
+// commentOK reports whether the key with this name may have this comment. People and scripts
+// find a key by its comment in "ssh-add -L", and put the line in shell files. So a comment holds
+// no shell characters, and a comment of the phone app belongs to the key that it names.
+func commentOK(name, comment string) bool {
+	if !commentRE.MatchString(comment) {
+		return false
+	}
+	of, phone := strings.CutPrefix(comment, "iphone-agent-sign-")
+	switch {
+	case !phone:
+		return true
+	case of == "ca": // the app's comment for ssh-ca
+		return name == "ssh-ca"
+	default:
+		return of == name
+	}
+}
+
+// checkNew is check for the keys that a device sends. It also refuses a comment that is not OK.
+func (p *Device) checkNew() error {
+	if err := p.check(); err != nil {
+		return err
+	}
+	for _, k := range p.keys {
+		if _, comment, err := parseP256AuthorizedKey(p.Keys[k.name]); err != nil || !commentOK(k.name, comment) {
+			return errors.New("keys." + k.name + ": bad comment")
+		}
+	}
+	return nil
+}
+
+// check parses every key and refuses anything the design does not allow. A pairing from an older
+// relay can hold a comment that is not OK. The agent then serves "key-<name>" in its place.
 func (p *Device) check() error {
 	if len(p.Device) > 200 {
 		return errors.New("device is too long")
@@ -151,6 +186,9 @@ func (p *Device) check() error {
 			return errors.New("keys: the same key is given twice")
 		}
 		seen[string(blob)] = true
+		if !commentOK(n, comment) {
+			comment = "key-" + n
+		}
 		keys = append(keys, pairedKey{name: n, pub: pub, blob: blob, comment: comment})
 	}
 	p.transport, p.tkRaw, p.notifyKey, p.keys, p.lastCall = tk, raw, notify, keys, new(int64)

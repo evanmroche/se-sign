@@ -116,5 +116,17 @@ fresh
 eq "sets the relay for one process tree" "$(setup --env >"$T/env"; sh -c '. "$1"; echo "$SSH_AUTH_SOCK $(git config gpg.ssh.program)"' sh "$T/env")" "$T/agent.sock $T/agent-sign-git"
 eq "leaves the global config alone" "$(config)" ""
 
+echo "== a key comment with shell code"
+SSH_AUTH_SOCK=$AGENT_SIGN_SOCK ssh-add -q -D 2>/dev/null
+ssh-keygen -q -t ecdsa -N '' -C "x'; touch $T/PWNED; : ' iphone-agent-sign-git" -f "$T/evil"
+agent "$T/evil"
+out=$(setup --env); eq "only that key: exit status" "$?" 1
+has "only that key: the reason" "$out" "Pair the phone first"
+agent "$T/git"
+setup --env >"$T/env"
+sh -c '. "$1"' sh "$T/env"
+eq "nothing in the comment runs" "$([ ! -e "$T/PWNED" ] || echo ran)" ""
+has "the good key is still found" "$(cat "$T/env")" "'key::$(cat "$T/git.pub")'"
+
 [ "$fails" = 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo PASS

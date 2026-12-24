@@ -41,10 +41,13 @@ func (d *signer) pub(n string) ssh.PublicKey {
 	return p
 }
 
+// comment is the comment of the key n. A comment holds no space.
+func (d *signer) comment(n string) string { return strings.ReplaceAll(d.name, " ", "-") + "-" + n }
+
 func (d *signer) body(code string) []byte {
 	lines := map[string]string{}
 	for n := range d.keys {
-		lines[n] = authorizedLine(d.pub(n), d.name+"-"+n)
+		lines[n] = authorizedLine(d.pub(n), d.comment(n))
 	}
 	b, _ := json.Marshal(map[string]any{
 		"code":          code,
@@ -135,7 +138,7 @@ func TestTwoDevices(t *testing.T) {
 	h.mustPair(b)
 
 	// Every key of every device, sorted by name.
-	want := []string{"16 Pro-git", "16 Pro-login", "16 Pro-ssh-ca", "desk-yk-git", "desk-yk-login"}
+	want := []string{"16-Pro-git", "16-Pro-login", "16-Pro-ssh-ca", "desk-yk-git", "desk-yk-login"}
 	if got := listNames(t, h); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("list: %v", got)
 	}
@@ -242,7 +245,7 @@ func TestRepairReplaces(t *testing.T) {
 		t.Fatal("the desk's request was failed")
 	}
 	h.s.mu.Unlock()
-	want := []string{"16 Pro-git", "16 Pro-login", "16 Pro-ssh-ca", "desk-yk-git"}
+	want := []string{"16-Pro-git", "16-Pro-login", "16-Pro-ssh-ca", "desk-yk-git"}
 	if got := listNames(t, h); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("list: %v", got)
 	}
@@ -491,7 +494,7 @@ func TestControlDevices(t *testing.T) {
 		t.Fatal("the phone's request was failed")
 	}
 	h.s.mu.Unlock()
-	if got := listNames(t, h); strings.Join(got, ",") != "16 Pro-git,16 Pro-login" {
+	if got := listNames(t, h); strings.Join(got, ",") != "16-Pro-git,16-Pro-login" {
 		t.Fatalf("list: %v", got)
 	}
 	if st, _ := h.doAs(b, "GET", "/v1/requests", nil); st != 401 {
