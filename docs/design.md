@@ -1,7 +1,8 @@
 # SE Sign: system design and protocol
 
-Status: version 1. This file is the contract between the relay (`relay/`, Go) and the app
-(`app/`, Swift). Change it first, then the code on both sides.
+Status: version 1, with request authentication v2. This file is the contract between the relay
+(`relay/`, Go), the iPhone app, and SE Sign Desk (`app/`, Swift). Change it first, then the code
+on both sides. To install and run SE Sign, read [operations.md](operations.md).
 
 ## Overview
 
@@ -34,20 +35,28 @@ Findings from the prototype that fixed this shape:
 
 ## Keys
 
-All three keys are P-256 keys in the Secure Enclave, made by the app, never exported. They live
-in the keychain group `<TEAM>.<bundle id>`, so the app and both extensions use them.
+The app makes four P-256 keys in the Secure Enclave. They cannot be exported, backed up, or
+synced. They live in the keychain group `<TEAM>.<bundle id>`, so the app and both extensions use
+them. The owner can add more signing keys (see "Adding and deleting keys").
 
 | Name (tag) | Access control | Accessible | Use |
 |------------|----------------|------------|-----|
 | `<bundle id>.login` | `.privateKeyUsage` + `.biometryCurrentSet` | passcode set, this device | SSH logins only |
 | `<bundle id>.git` | `.privateKeyUsage` + `.biometryCurrentSet` | passcode set, this device | `sshsig` with namespace `git` only |
+| `<bundle id>.ssh-ca` | `.privateKeyUsage` + `.biometryCurrentSet` | passcode set, this device | SSH user certificates only |
 | `<bundle id>.transport` | `.privateKeyUsage` | after first unlock, this device | Signs the phone's API calls. No Face ID. |
 
-The SSH public keys are `ecdsa-sha2-nistp256`. Their comments are `iphone-se-sign-login` and
-`iphone-se-sign-git`.
+`SESIGN_KEY_PREFIX` can replace `<bundle id>` in the tags. The SSH public keys are
+`ecdsa-sha2-nistp256`. Their comments are `iphone-se-sign-login`, `iphone-se-sign-git`, and
+`iphone-se-sign-ca`. A key with a label has the comment `iphone-se-sign-<key name>`.
 
-A new Face ID enrolment kills the login and git keys. The app then makes new ones, and the
-owner installs the new public keys again.
+A change of the Face ID enrolment makes the three signing keys unusable. iOS deletes them when
+the owner removes the passcode. The app does not detect a new enrolment, and it never replaces a
+key by itself. The owner taps **Replace all keys**, then installs the new public keys everywhere.
+The transport key stays, so the relays still know the phone and get the new public keys.
+
+To replace a key, the app first makes a trial key with the same settings. It deletes the old key
+only when that worked.
 
 ## Encodings
 
@@ -64,16 +73,32 @@ owner installs the new public keys again.
 
 Each relay has an Ed25519 key, made on first start, in `/var/lib/se-sign/relay.key`. Its ID is
 `rk` = the first 8 bytes of `SHA-256(public key)`, as lowercase hex (16 characters).
+A relay with paired devices and no `relay.key` does not start. A new key would be a new identity,
+and every device pins the old one.
+
+The relay has a name. The app accepts only 1 to 32 of `a-z`, `0-9`, and `-`. The base URL must be
+`https`, with no user, query, or fragment. The relay also refuses to make a link for a URL with a
+path, because the phone signs the path. With another name or URL the relay runs, but it logs a
+warning, `se-sign health` reports it, and `se-sign pair` refuses.
+
+The name goes into every certificate, so a renamed relay refuses certificates from the devices
+that paired under the old name. Each device must pair again. Logins and git signatures still work.
 
 `se-sign pair` prints a pairing link, and a QR code of it if `qrencode` is installed:
 
 ```
-sesign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public key>&code=<b64url 16 random bytes>
+sesign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public key>&code=<b64url 16 random bytes>[&local=<local URL>]
 ```
+
+`local` is for the desk only (see "Offline fallback").
 
 - The code is valid for 10 minutes and for one use. A new `se-sign pair` replaces it.
 - The iOS Camera app opens the link in SE Sign. The app also accepts a pasted link.
-- The app shows the relay name and URL, and asks the owner to confirm.
+- An app that is built with its own `SESIGN_URL_SCHEME` accepts links with that scheme and with
+  `sesign`.
+- The app shows the relay name, the URL, and `rk`, and asks the owner to confirm.
+- The app and the desk refuse a relay whose name another paired relay has with another `rk`. The
+  owner must forget the old one first.
 
 `POST /v1/pair` carries no phone signature. The code authenticates it. Body:
 
@@ -86,24 +111,25 @@ sesign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public ke
   "transport_key": "<b64 X9.63 uncompressed P-256 point, 65 bytes>",
   "keys": {
     "login": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-login",
-    "git": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-git"
+    "git": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-git",
+    "ssh-ca": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-ca"
   }
 }
 ```
 
 - `keys` maps a key name to its `authorized_keys` line. Names are 1 to 32 characters of
-  `a-z`, `0-9`, and `-`. The relay accepts any names and any number of keys (at most 16), and
-  does not give them a meaning: the phone decides what each key may sign (see "Adding a
-  method"). Version 1 of the app sends `login` and `git`.
-
-- `apns_env` is `development` (Xcode builds) or `production` (TestFlight).
-- A relay holds one phone. A new pairing replaces the old one.
-- The response is `{"relay": "<name>", "rk": "<rk>"}`, signed like every relay response.
-- `se-sign unpair` deletes the pairing. The agent then lists no keys.
+  `a-z`, `0-9`, and `-`. The relay accepts any names, from 1 to 16 keys, and does not give them a
+  meaning: the phone decides what each key may sign (see "Adding a method").
+- `apns_env` is `development` (Debug builds) or `production` (Release builds, TestFlight).
+- A relay holds up to 4 devices. "Several signer devices" says when a pairing replaces a device,
+  and when it gets `409`.
+- The response is `{"relay": "<name>", "rk": "<rk>"}`, signed like every relay response. The app
+  compares `rk` with the key in the link.
+- `se-sign unpair` removes every device. The agent then lists no keys.
 
 ## Relay responses
 
-Every JSON response from the relay carries the header:
+Every JSON response for a path in the API table carries the header:
 
 ```
 SE-Sign-Signature: <b64 Ed25519 signature>
@@ -115,6 +141,12 @@ response whose signature does not verify with the pinned relay key.
 
 Errors are JSON too: `{"error": "<text>"}` with a 4xx or 5xx status, and they are signed.
 
+- The signature does not cover the HTTP status. So a success needs a 2xx status, a body with the
+  form of a success, and no `error` in it.
+- Any other path gets a `404` `{"error":"not found"}` with no signature. This includes a request
+  ID that is not 22 base64url characters. So the relay never signs text that a caller chose.
+- The app follows no redirect. An answer may have at most 4 MiB, or 32 MiB for `GET /v1/requests`.
+
 ## Phone authentication
 
 Every call except `POST /v1/pair` carries three headers:
@@ -125,15 +157,42 @@ SE-Sign-Nonce: <b64url 16 random bytes>
 SE-Sign-Auth:  <b64 DER ECDSA P-256 SHA-256 signature by the transport key>
 ```
 
-The signed bytes are:
+The signed bytes (version 2) are:
 
 ```
-se-sign-phone-v1\n<METHOD>\n<path>\n<time>\n<nonce>\n<hex SHA-256 of the body>
+se-sign-phone-v2\n<rk>\n<METHOD>\n<path>\n<time>\n<nonce>\n<hex SHA-256 of the body>
 ```
 
-The body is empty for `GET`, so its hash is the SHA-256 of zero bytes. The relay accepts a
-time within 120 seconds of its clock and refuses a nonce it saw in the last 10 minutes. On a
-failure it answers `401`.
+`rk` binds the call to one relay. The body is empty for `GET` and `DELETE`, so its hash is the
+SHA-256 of zero bytes. There is no version header.
+
+The relay accepts a time within 120 seconds of its clock. It refuses a nonce that it saw in the
+last 10 minutes. It keeps the nonces in memory, and the nonces of applied `/v1/keys` and
+`/v1/token` calls also in `pairing.json`, so they count after a restart too.
+
+On a failure the relay answers `401` `{"error":"unauthorized"}`. When a paired device signed the
+call but the clocks differ too much, the answer names the cause and the relay's time:
+
+```json
+{"error": "unauthorized: the clocks of this device and the relay differ by more than 2 minutes", "time": 1797465600}
+```
+
+### Version 1
+
+Version 1 has the same headers. Its text starts with `se-sign-phone-v1\n<METHOD>` and has no
+`rk`. It exists only so that the parts can be updated one at a time.
+
+- **Relay:** it tries version 2 first, then version 1. The first good version 2 call of a device
+  marks that device in `pairing.json` (`"auth": 2`). The relay then refuses version 1 from it. A
+  pairing that replaces the device starts again without the mark.
+- **App and desk:** they send version 2 first. After a signed `401` they try version 1 once. When
+  that works, they send version 1 first for 10 minutes. The time is in memory only.
+- **The mark on the device:** the first version 2 success sets `authV2Since` in the stored relay.
+  A version 2 success more than 1 hour later sets `authV2`. A version 1 success before that clears
+  `authV2Since`. A device never sends version 1 to a marked relay. A new pairing has no mark.
+
+The hour gives an update of the relay time to roll back. "Going back to an earlier version" in
+`operations.md` says what the marks mean for the owner.
 
 ## API
 
@@ -145,13 +204,45 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 | `POST /v1/token` | `{"apns_token","apns_env"}` | `{"ok": true}` |
 | `POST /v1/keys` | `{"keys": {"<name>": "<authorized_keys line>", ...}}` | `{"ok": true, "keys": ["<name>", ...]}`, sorted |
 | `POST /v1/presence` | `{"active": true\|false, "keys": ["<name>", ...]}` | `{"ok": true}` |
+| `DELETE /v1/device` | none | `{"ok": true}` |
 | `GET /v1/requests` | none | `{"requests": [Request, ...]}`, pending ones only, oldest first |
 | `GET /v1/requests/{id}` | none | `Request`, in any state, kept 10 minutes after it ends |
 | `POST /v1/requests/{id}/answer` | `{"approve": true, "signature": "<b64 signature blob>"}` or `{"approve": false}` | `Request` with its new state |
 
-`answer` on a request that is not `pending` answers `409` with the current `Request`. Before it
-returns an approval to the client, the relay verifies the signature blob over `data` with
-`public_key`. A bad signature answers `400` and leaves the request pending.
+- `DELETE /v1/device` removes the device that signs the call, like `se-sign unpair <device>`. Its
+  pending requests fail with `unpaired`. An open pairing code stays valid. The desk calls it from
+  `forget`.
+- `POST /v1/keys` must return the names that the device sent. The device treats any other list as
+  an error.
+- Before the relay returns an approval to the client, it verifies the signature blob over `data`
+  with `public_key`. It checks a certificate too (see "Method `ssh-ca`"). A bad one gets `400`, and
+  the request stays pending.
+- A time in the past counts: at or after `expires`, an answer gets `409`, also when the machine
+  slept until then.
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400` | A bad body, a bad key set, a bad signature, or a bad certificate |
+| `401` | `bad pairing code` (wrong, used, or over 10 minutes old), or a call that "Phone authentication" refuses |
+| `403` | The source address is not in `allow_from` |
+| `404` | No such request for this device, or a path that does not exist |
+| `405` | A method that the path does not have |
+| `409` | See below |
+| `413` | A body over 64 KiB |
+| `500` | The relay could not save `pairing.json`. For `DELETE /v1/device`, the device is blocked all the same. |
+
+The `409` cases:
+
+| Call | Text or body | What to do |
+|------|--------------|------------|
+| `POST /v1/pair` | `device name <x> is taken by another device. Unpair it first, or pair under another name.` | Unpair the old device, or use another name |
+| `POST /v1/pair`, `POST /v1/keys` | `key name <x> is held by another device`, `key <x> is held by another device` | Delete the key on one device, or use another label |
+| `POST /v1/pair` | `the relay holds 4 devices already` | Unpair one |
+| `answer` | The `Request` in its current state | Nothing. The request has ended. |
+
+A pairing code stays usable after a `409`, and nothing changes.
 
 ## The Request object
 
@@ -164,6 +255,7 @@ returns an approval to the client, the relay verifies the signature blob over `d
   "created": 1797465600,
   "expires": 1797465660,
   "key": "login",
+  "device": "iPhone",
   "public_key": "<b64 public key blob>",
   "data": "<b64 the exact bytes the client asked the agent to sign>",
   "flags": 0,
@@ -186,12 +278,15 @@ returns an approval to the client, the relay verifies the signature blob over `d
   ],
   "payload": null,
   "result": null,
-  "remote": "https://github.com/acme/widgets.git"
+  "remote": "https://github.com/acme/widgets.git",
+  "others": ["mac-desk"]
 }
 ```
 
 - `state`: `pending`, `approved`, `denied`, `expired`, or `failed`.
-- `key`: the name of the paired key that `public_key` matches (`login` or `git` in version 1).
+- `expires`: `created` plus `timeout_seconds`, rounded up.
+- `key`: the name of the paired key that `public_key` matches.
+- `device`: the paired device that holds the key.
 - `caller` comes from `SO_PEERCRED` and `/proc` at the time of the request. `chain` is the
   `comm` names of the process and up to 4 parents. The phone shows it as the VM's claim.
 - `binds`: every `session-bind@openssh.com` the client sent on this agent connection, in order.
@@ -199,61 +294,105 @@ returns an approval to the client, the relay verifies the signature blob over `d
 - `payload`: for an `sshsig` request (the data starts with `SSHSIG`), the b64 payload that the
   git wrapper sent and whose SHA-512 matches the hash inside `data`. Otherwise `null`. The relay
   does this for any key name.
-- `result`: `null`, or a short text when the state is `denied`, `expired`, or `failed`.
+- `result`: `null`, or a short text when the state is `denied`, `expired`, or `failed`. Examples:
+  `denied on iPhone`, `no answer in time`, `client went away`, `relay stopped`, `unpaired`,
+  `pairing changed`, `key removed`, `approved on mac-desk`.
 - `remote`: the URL of the repo's remote that the git wrapper sent with the payload, without a
   user, password, query, or fragment. Left out when there is none. The phone shows it as the
   VM's claim.
+- `others`: the other devices that got the same request at the same time (see "Signing with
+  whichever device answers first"). Left out when there is none.
 
 ## The checks (the app)
 
 The app shows only what it checked itself. Text that only the relay vouches for (caller, cwd,
-`chain`) is labeled **VM says**. The checks run in the service extension (banner text), the
-content extension (card), and the app (its request list), with the same code (`SESignCore`).
+`chain`) is labeled **VM says**. The same code (`SESignCore`) runs the checks in the service
+extension (banner text), the content extension (card), the app (its request list), and the desk.
 
 Common checks, for every request:
 
 1. The relay response signature verifies with the pinned key of the relay that `rk` names.
-2. `public_key` equals the phone's own login key blob if `key` is `login`, or its git key blob if
-   `key` is `git`. Anything else: **Refused: unknown key**.
-3. `expires` is in the future and `state` is `pending`. Otherwise the card shows the state and
+2. The request ID is 16 bytes as base64url (22 characters). It goes into the certificate key ID.
+3. The key name has a check, and `public_key` equals the device's own key with that name. Anything
+   else: **Refused: Unknown key**.
+4. `state` is `pending`, and `expires` is in the future. Otherwise the card shows the state and
    offers no Approve.
 
-**SSH login** (`key` is `login`):
+Text that someone else chose is cut to a length and gets a "…". A hidden character shows as
+U+FFFD. A row that warns always shows, also when **Show details** is off.
+
+**SSH login** (`login`, `login-<label>`, `mac-login`, and the YubiKey keys):
 
 1. `data` parses as a user-auth request: `string session_id`, `byte 50`, `string user`,
    `string service`, `string method`, `bool true`, `string algorithm`,
    `string public key blob`. The method is `publickey`, or
    `publickey-hostbound-v00@openssh.com` (OpenSSH 8.9 and later), which adds
    `string server host key`. That host key must equal the last bind's `host_key`. Anything
-   else: **Refused: not a login request**.
+   else: **Refused: Not a login request**.
 2. The public key blob in `data` equals `public_key`, and the algorithm is
    `ecdsa-sha2-nistp256`.
-3. `binds` is not empty. The last bind's `session_id` equals the `session_id` in `data`.
-4. The last bind's signature verifies over its `session_id` with its `host_key`. The app
+3. The user name has at most 128 characters and no hidden ones.
+4. `binds` is not empty. The last bind's `session_id` equals the `session_id` in `data`.
+5. The last bind's signature verifies over its `session_id` with its `host_key`. The app
    supports `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
-   `ecdsa-sha2-nistp521`, `rsa-sha2-256`, and `rsa-sha2-512`.
-5. Any bind with `forwarding: true`: the card warns **through a forwarded agent** in red.
-6. The host is named from the app's pinned host keys (SHA-256 fingerprint to a name). An
-   unknown host key shows its fingerprint in red, and the card offers **Trust this host** with
-   a name the owner types. Approve still works for an unknown host.
+   `ecdsa-sha2-nistp521`, `rsa-sha2-256`, and `rsa-sha2-512`. An RSA key must have 2048 to 16384
+   bits.
+6. The host is named from the app's pinned host keys (SHA-256 fingerprint to a name).
 
-The card shows: `user@host`, the host key fingerprint, the caller (VM says), and the relay.
+**Host certificates:** a server can send a certificate for its host key. The app takes the plain
+key from it, verifies the bind with that key, and pins the fingerprint of that key. For a hostbound
+login, the host key in `data` must equal the whole certificate. The app does not check who signed
+the certificate, its names, or its dates. The details say so in a **Host certificate** row.
 
-**Git signature** (`key` is `git`):
+The card shows `user@host`, the **User**, the **Host**, the **Caller** (VM says), and the relay.
+These rows warn:
+
+| Row | When |
+|-----|------|
+| **Host**, **Host key** (red) | The host key is not pinned. The fingerprint shows only then. |
+| **Host name** (red) | The name in the ssh command is already pinned with another key |
+| **Path** (red) | A bind has `forwarding: true`: the login goes through a forwarded agent |
+| **After the user** | The user name has a `:`. Most servers ignore the rest, so the title shows `root:…@host`. |
+| **Host check** | The login uses plain `publickey`, so the signed login does not name the host key. This is normal for OpenSSH before 8.9, GitLab.com, and Bitbucket. |
+| **Service** | The service is not `ssh-connection` |
+
+For an unknown host, the card offers **Trust as "…"** and another name. The suggested name comes
+from the ssh command line that the relay's machine reports, so it is the VM's claim. Compare the
+fingerprint before you trust it. There is no suggestion when the name is already pinned with
+another key. The owner can still type that name, because one server can have several host keys.
+Approve also works for an unknown host.
+
+**Git signature** (`git`, `git-<label>`, `mac-git`, and the YubiKey keys):
 
 1. `data` parses as an `sshsig` signed-data blob: the 6 bytes `SSHSIG`, `string namespace`,
    `string reserved`, `string hash_algorithm`, `string hash`. Anything else:
-   **Refused: not a signature request**.
+   **Refused: Not a signature request**.
 2. `namespace` is `git`, and `hash_algorithm` is `sha512`.
 3. `payload` is present, and its SHA-512 equals `hash`. A mismatch:
-   **Refused: payload does not match**, with no Approve.
-4. The payload parses as a git commit (or tag) object: header lines, a blank line, then the
-   message.
+   **Refused: Payload does not match**, with no Approve.
+4. The payload parses as a git object: header lines, a blank line, then the message. The order of
+   the headers is strict:
+   - Commit: `tree`, any number of `parent`, `author`, `committer`, then extra headers.
+   - Tag: `object`, `type`, `tag`, then an optional `tagger`, and nothing else.
+5. The payload has no characters that do not show or that change the text around them: control and
+   format characters, Unicode line separators, Hangul fillers, and the variation selectors U+FE00
+   to U+FE0D. Emoji that are joined with a zero-width joiner are refused too. Tabs and newlines
+   are fine. A U+FE0E or U+FE0F with no emoji before it is not refused, but it gets a warning row.
 
-The card shows: the first line of the message, the author, the tree and parents (short), the
-body (scrollable, at most 20 lines), and the repo (VM says). The Repo row shows `remote` as host
-and path, for example `github.com/acme/widgets`. Without a usable `remote`, it shows the
-caller's `cwd`. With a remote, the `cwd` is in a Folder row that only "Show details" shows.
+The card shows:
+
+- **Commit:** the subject, up to 6 lines of the message (2 when details are off), **Author**,
+  **Merge** (the number of parents) for a merge, and **Repo**.
+- **Tag:** the subject, **Tag**, the full **Object** ID, **Tagger**, and **Repo**.
+- **Warning rows:** each extra header, a committer that differs from the author, and a tag on
+  something that is not a commit. Also a subject over 200 characters, a blank first line, stray
+  emoji marks, and a remote that cannot be shown.
+
+The card does not show the tree hash, the parent hashes, the dates, or the diff.
+
+The Repo row shows `remote` as host and path, for example `github.com/acme/widgets` (VM says).
+Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd` is in a **Folder**
+row that only the details show.
 
 **Signing**: the app signs `data` with `ecdsaSignatureMessageX962SHA256` (the Secure Enclave
 hashes it with SHA-256), converts the DER signature to `mpint r`, `mpint s`, and posts the
@@ -262,44 +401,86 @@ signature blob.
 ## The agent protocol (the relay)
 
 The relay serves the ssh-agent protocol on `/run/se-sign/agent.sock`, mode `0660`, group
-`se-sign`. It keeps state per connection.
+`se-sign`. On macOS it is `~/.local/state/se-sign/run/agent.sock`, mode `0600`. The relay keeps
+state per connection.
 
 | Message | Answer |
 |---------|--------|
 | `REQUEST_IDENTITIES` | Every paired key, sorted by name, with the comment from its line. None if not paired. |
-| `SIGN_REQUEST` for a paired key | Waits for the phone (60 seconds), then the signature or `FAILURE` |
+| `SIGN_REQUEST` for a paired key | Waits for the device (`timeout_seconds`), then the signature or `FAILURE` |
 | `SIGN_REQUEST` for another key | `FAILURE` |
-| extension `session-bind@openssh.com` | The relay verifies the bind signature, stores the bind on the connection, `SUCCESS`. A bad signature: `FAILURE`. |
-| extension `payload@se-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. The relay drops a remote over 512 bytes, or with control or format characters, and keeps the payload. `SUCCESS`. |
+| extension `session-bind@openssh.com` | The relay verifies the bind signature, stores the bind on the connection, `SUCCESS`. A bad bind: `FAILURE`. |
+| extension `payload@se-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
+| extension `cert@se-sign.evanmroche.com` | One certificate from one key. See "Method `ssh-ca`". |
+| extensions `pick@`, `sign-any@`, and `cert-any@se-sign.evanmroche.com` | See "Picking the signer by presence" and "Signing with whichever device answers first" |
 | anything else (add, remove, lock, other extensions) | `FAILURE` |
 
-- At most one pending request per agent connection, and per uid at most 3.
-- At most 20 requests in 10 minutes in total, and half of that per uid, so one local user
-  cannot use up the slots the owner needs. Refused requests do not count. The first refusal of
-  the total limit in a window sends one ntfy message.
-- At most 32 agent connections at once, and 8 per uid. A connection idle for 10 minutes is
-  closed, but never while its request waits for the phone.
-- The relay never signs anything. It only passes the phone's signature on.
-- The journal gets one line per request: id, key, caller user, pid, `exe`, the result, and the
-  time to answer. Never `data` or `payload`.
+- After any refused `session-bind`, the connection gets no signature and no certificate, and later
+  binds on it get `FAILURE`. The phone would otherwise see an incomplete list of binds.
+- The relay drops a remote that is over 512 bytes, that has control or format characters, or that
+  has the form `<helper>::<address>`. It keeps the payload.
+- A client that closes its connection, or its write side, ends its request: state `failed`, result
+  `client went away`. The request still counts against the rate limit.
+- A request ends by the wall clock at `expires`, also after the machine slept. Payloads and
+  presence reports age in the same way.
+- When the relay stops, pending requests fail with `relay stopped`, the clients get their answers,
+  and the devices get their clear pushes. A stop takes about 4 seconds at most.
+- The relay never signs anything for a client. It only passes the device's signature on.
+- The journal gets one line per request: id, key, device, caller user, uid, pid, `exe`, the result,
+  and the time to answer. Never `data` or `payload`. A failed result has its reason, for example
+  `result=failed(client went away)`.
+
+The caller's `exe` and `cwd` need ptrace access to the caller's process. The systemd unit gives the
+relay no capabilities, so these fields are empty for a caller that runs as another user. `cmdline`
+and `chain` still have values.
+
+### Limits
+
+| What | Limit |
+|------|-------|
+| Requests in total | `rate.max` in `rate.window_seconds` (20 in 10 minutes by default, 120 in the macOS config) |
+| Requests per uid | Half of `rate.max`, at least 1. Refused requests do not count. |
+| Pending requests | 1 per agent connection, 3 per uid |
+| Agent connections | 8 per uid, 32 in total |
+| An idle agent connection | Closed after 10 minutes. The wait for a device does not count. |
+| A client that does not read its reply | Closed after 10 seconds |
+| Binds per connection | 16, and 64 KiB for all of them. One host key or one signature: 16 KiB. The session ID: 128 bytes. |
+| Data to sign | 64 KiB |
+| Key to certify | 16 KiB |
+| Payloads | 16 per uid. The oldest goes first. |
+| Candidate names in one list | 8 |
+| HTTP connections | 256 per source address, 4096 in total, 32 for sources that `allow_from` refuses |
+| Journal lines for refusals, connections, and picks | 10 per uid in 10 seconds, then one line with the number left out |
+| Journal lines for refused HTTP calls | One a minute for each reason |
+
+The first refusal by the total limit in a window sends one ntfy message. So does the first refusal
+of each uid by its own limit.
 
 ## The git wrapper
 
-`/usr/local/bin/se-sign-git` is `gpg.ssh.program`. For `-Y sign`, it reads the payload file
-(the last argument), sends it to `$SSH_AUTH_SOCK` with the `payload@se-sign.evanmroche.com`
-extension, then runs `/usr/bin/ssh-keygen` with the same arguments. If the extension fails, it
-exits 1 and signs nothing. Every other mode goes straight to `ssh-keygen`.
+`/usr/local/bin/se-sign-git` is `gpg.ssh.program`. For `-Y sign`, it does these steps:
 
-With the payload, the wrapper sends the repo's remote: `origin`, or the only remote. It reads
-the URL with `git config`, which runs no hooks. It removes the user, password, query, and
-fragment first, so an HTTPS token never leaves the VM. A relay that refuses the remote gets the
-payload alone.
+1. It reads the one file to sign and sends it to `$SSH_AUTH_SOCK` with the
+   `payload@se-sign.evanmroche.com` extension. If that fails, it exits 1 and signs nothing.
+2. With `se-sign.prefer` (or `$SE_SIGN_PREFER`) set, it sends `sign-any` and writes the signature
+   file itself. See "Signing with whichever device answers first".
+3. With no preference, it runs `/usr/bin/ssh-keygen` with the same arguments.
+
+`-Y sign` takes `-n <namespace>`, one file, and the options `-f`, `-O`, `-U`, `-q`, and `-v`. The
+file must not be the key file. With stdin, several files, no `-n`, or another option, the wrapper
+exits 1 and sends nothing. Every other mode of `ssh-keygen` goes straight to `ssh-keygen`.
+
+With the payload, the wrapper sends the repo's remote: `origin`, or the only remote. It reads the
+URL with `git config`, which runs no hooks. It removes the user, password, query, and fragment
+first, so an HTTPS token never leaves the VM. It sends no remote for a remote-helper URL
+(`<helper>::<address>`) or for a URL with no host, except `file://`. It cannot find the credentials
+in them. A relay that refuses the remote gets the payload alone.
 
 ## Push
 
 The relay sends to `api.push.apple.com` (production) or `api.sandbox.push.apple.com`
-(development), as `apns_env` says, over HTTP/2 with a token from the `.p8` key (ES256 JWT,
-renewed every 50 minutes).
+(development), as `apns_env` says, over HTTP/2 with a token from the `.p8` key (ES256 JWT). It
+renews the token every 50 minutes of wall-clock time, so time asleep counts.
 
 ```
 apns-topic: <bundle id>
@@ -326,37 +507,58 @@ apns-collapse-id: <request id>
 
 Without an APNs key, the relay still works: the request waits in the app's list.
 
+- Each push gets up to 3 tries of 5 seconds each. The relay tries again after a network error or a
+  5xx answer. It tries once more after a `429`, and obeys `Retry-After` when it fits.
+- When APNs refuses the token as expired or invalid, the relay makes a new one and tries again.
+- A `410`, or a `400` with `BadDeviceToken` or `DeviceTokenNotForTopic`, means that the device
+  token is dead. The relay drops it and reports push as off. The app sends a new token when iOS
+  gives it one, and at each pairing.
+- The alert push stops when the request ends. The clear push goes out after the alert push is over.
+- An ntfy message goes out when push to a device fails 3 times in a row, or when Apple refuses its
+  token. `se-sign health` and `se-sign devices` show the last error.
+
 ## The relay's files
 
-| Path | Mode | What |
-|------|------|------|
-| `/usr/local/bin/se-sign`, `/usr/local/bin/se-sign-git` | `0755` root | The binaries |
-| `/etc/se-sign/config.json` | `0644` root | Config, no secrets |
-| `/etc/se-sign/apns.p8` | `0600` root:root | The APNs key. systemd hands the relay a copy (`LoadCredential`, drop-in `se-sign.service.d/apns.conf`), so `apns.key_file` is `/run/credentials/se-sign.service/apns.p8`. |
-| `/var/lib/se-sign/relay.key` | `0600` se-sign | The relay's Ed25519 seed |
-| `/var/lib/se-sign/pairing.json` | `0600` se-sign | The paired phone: keys and push token |
-| `/run/se-sign/agent.sock` | `0660` se-sign:se-sign | The agent socket |
-| `/run/se-sign/control.sock` | `0600` se-sign | `se-sign pair` and `unpair` talk to the daemon here |
+`relay/README.md` lists the paths and modes on Linux and macOS, and every field of `config.json`.
 
-`config.json`:
+`pairing.json` holds `{"devices": [...]}`, one entry per device:
 
-```json
-{
-  "name": "build-vm",
-  "url": "https://signer.example.com",
-  "listen": "0.0.0.0:7443",
-  "allow_from": ["10.0.0.2"],
-  "apns": {"key_file": "/run/credentials/se-sign.service/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.sesign"},
-  "ntfy_url": "",
-  "timeout_seconds": 60,
-  "rate": {"max": 20, "window_seconds": 600}
-}
-```
+| Field | What |
+|-------|------|
+| `device`, `apns_token`, `apns_env`, `transport_key`, `keys` | As in the pairing body |
+| `paired` | When the device paired, Unix time |
+| `relay` | The relay's name at that time |
+| `auth` | `2` after the first version 2 call |
+| `calls` | The nonces of the last applied `/v1/keys` and `/v1/token` calls |
+| `push_off` | Why and when the relay dropped the push token |
 
-`allow_from` lists the source addresses the HTTP listener accepts. Empty means any.
+The last four fields are optional. A file from an older relay loads with no new pairing, also the
+format with one device. An older relay ignores the fields that it does not know. The first start
+after an update can write the file again, to store the relay's name.
 
-`se-sign pair` and `se-sign unpair` run as root or as `se-sign`, and talk to the running daemon
-on its control socket.
+The relay writes the file in one rename. When it cannot save the removal of a device, it blocks the
+device at once and tries to save again each minute.
+
+`state.lock` in the state folder and `run.lock` in the runtime folder keep a second
+`se-sign serve` away. Do not delete them while the relay runs.
+
+### The control socket
+
+`se-sign pair`, `unpair`, `devices`, `status`, and `health` talk to the running daemon on
+`control.sock`, as root or as the relay's own user. The client sends one line, and the daemon
+answers with one JSON line:
+
+| Line | Answer |
+|------|--------|
+| `pair` | `{"ok":true,"link":"sesign://pair?..."}` |
+| `unpair`, `unpair <device>` | `{"ok":true}` |
+| `devices` | `{"ok":true,"devices":[{"device","transport_fp","keys","push","paired","push_ok","push_at","push_error"}]}` |
+| `status` | `{"ok":true,"pending":0}` |
+| `health` | `{"ok":true,"problems":["<text>", ...]}` |
+| any error | `{"ok":false,"error":"<text>"}` |
+
+The three `push_` fields after `paired` are there only after a push. The updater reads the output
+`pending N` of `se-sign status`, so that output must not change.
 
 ## Adding a method
 
@@ -373,15 +575,16 @@ perhaps a file signature or a login with its own key. Each one is a key name plu
   `Checks.all`, and add tests with good and tampered data. Then pair each relay again, so the
   relay learns the new key.
 - **A new SSH server is not a new method.** Add the login key line to the server's
-  `authorized_keys`. On the first login the card shows the host key in red, and the owner names
-  the host with **Trust this host**.
+  `authorized_keys`. On the first login the card shows the host key in red. The owner compares the
+  fingerprint and names the host with **Trust as "…"**.
 
 ## Method `ssh-ca`: SSH access for a chosen time
 
 A `login` approval authorizes one SSH login. An
 `ssh-ca` approval authorizes SSH logins for a time the owner picks on the card (15 minutes,
 1 hour, 4 hours, or 8 hours). The phone signs an OpenSSH user certificate once, with Face ID,
-and **the server enforces the end time**. The VM cannot extend it.
+and **the server enforces the end time**. The VM cannot extend it. A session with root rights on
+the server can give itself lasting access, as after any root login.
 
 Why a certificate: iOS keeps a Face ID approval for at most 5 minutes, and only inside one
 process, so the phone cannot pre-approve later signatures. sshd checks a certificate's
@@ -389,27 +592,34 @@ validity at each login (`PROTOCOL.certkeys`, `sshkey_cert_check_authority`).
 
 ### The key
 
-A fourth Secure Enclave key, `<bundle id>.ssh-ca` (name `ssh-ca`, comment
-`iphone-se-sign-ca`), with `.biometryCurrentSet`. It signs certificates only. The relay lists
-it like every paired key.
+The `ssh-ca` key (see "Keys") signs certificates only. The relay lists it like every paired key.
 
 ### The request
 
-The client sends the agent extension `cert@se-sign.evanmroche.com`. Contents:
-`string key name` (`ssh-ca`), `string public key blob` (the key to certify). The relay checks
-that the key name is paired and the blob parses, then makes a Request with `key` = the key name
-and `data` = the public key blob (b64), and waits like a sign request. On approval the agent
-answers `SUCCESS` followed by `string certificate blob`. On anything else it answers
-`FAILURE`.
+The client sends the agent extension `cert@se-sign.evanmroche.com`. Contents: `string key name`
+(`ssh-ca`), `string public key blob` (the key to certify). The relay checks that the key name is
+paired and that the blob parses. It then makes a Request with `key` = the key name and `data` = the
+public key blob (b64). It waits as for a sign request. On approval the agent answers `SUCCESS`
+followed by `string certificate blob`. On anything else it answers `FAILURE`.
 
-The relay verifies the certificate before it returns it: it parses as a user certificate, its
-key equals `data`, its signature key equals the paired key with that name, its signature
-verifies, and it is valid now. It also refuses any certificate that the phone would not build
-(security review `2026-12-16`): the one principal must be `se-sign-<relay name>`, the key ID
-must be `se-sign <relay name> req=<this request> until=<valid_before>`, optionally followed by
-` once` for a one-time certificate that must end within 3 minutes, it must end within
-8 hours 5 minutes, it must carry exactly the `permit-pty` extension, and no critical options. Otherwise `answer` gets `400` and the request stays pending.
-The `answer` body carries the certificate blob in `signature`.
+The `answer` body carries the certificate blob in `signature`. The relay accepts it only when all
+of these are true:
+
+- It is a user certificate for the key in `data`. The paired key with that name signed it, and the
+  signature verifies.
+- It names one principal: `se-sign-<relay name>`.
+- Its key ID is `se-sign <relay name> req=<this request> until=<valid before>`. A one-time
+  certificate has ` once` after that.
+- It is valid now. It started at most 10 minutes ago.
+- It ends at most 8 hours 5 minutes from now. A one-time certificate ends at most 3 minutes from
+  now.
+- Its only extension is `permit-pty`, and it has no critical options.
+
+Otherwise `answer` gets `400`, and the request stays pending. The text is `bad certificate`, or one
+of these:
+
+- `bad certificate: the clock of this device is ahead of the relay's clock`
+- `bad certificate: the relay was renamed from <old> to <new>. Pair this device again`
 
 ### What the phone builds
 
@@ -421,10 +631,10 @@ The relay sends only the public key. The phone fills every other field itself
 | type | `<key type>-cert-v01@openssh.com` for `ssh-ed25519` or `ecdsa-sha2-nistp256` keys. Others are refused. |
 | nonce | 32 random bytes |
 | serial | 8 random bytes |
-| type | 1 (user) |
-| key ID | `se-sign <relay name> req=<request id> until=<valid_before>` |
+| certificate type | 1 (user) |
+| key ID | `se-sign <relay name> req=<request id> until=<valid_before>`, and ` once` for a one-time certificate |
 | principals | one: `se-sign-<relay name>`, from the phone's pinned pairing |
-| valid after | now minus 60 seconds |
+| valid after | now minus 150 seconds, for a clock that runs a little ahead |
 | valid before | now plus the chosen time |
 | critical options | none (the host's `cert-authority` line carries `from=`) |
 | extensions | `permit-pty` |
@@ -433,28 +643,52 @@ The relay sends only the public key. The phone fills every other field itself
 The phone signs the bytes up to and including the signature key with the `ssh-ca` key
 (ECDSA P-256, SHA-256), and appends `string signature blob`.
 
-The card shows the durations as buttons, the key fingerprint to certify, the principal, and
-the caller (VM says). The shortest time is selected by default.
+The card shows the durations as buttons, what the certificate **Allows**, and the caller (VM says).
+The details also show the **Certified key** (its fingerprint) and the **Principal**. The first
+time is selected by default. When the relay reports another name than the one in the pairing, the
+app refuses before it asks for Face ID.
+
+The fingerprint is for an audit later. A relay machine that an attacker controls can also print any
+fingerprint there, so a comparison on that machine proves nothing.
 
 ### The host
 
 - One `authorized_keys` line for the target user on the server:
   `cert-authority,principals="se-sign-build-vm",from="<relay machine IP>",no-agent-forwarding,no-port-forwarding,no-X11-forwarding <ssh-ca key> iphone-se-sign-ca`.
-- sshd checks the time only at login, so an open connection outlives `valid_before`. The
-  server's session cap (`contrib/host/se-sign-session-cap`) ends each connection at its certificate's `until=` time. It
-  reads that time from sshd's `Accepted publickey` log line for the connection's client port,
-  and trusts it only when the line's CA fingerprint is the pinned `ssh-ca` key. Connections
-  without such a line keep the 4h05m cap. No connection outlives 8h05m.
+- sshd checks the time only at login, so an open connection outlives `valid_before`. The server's
+  session cap (`contrib/host/se-sign-session-cap`) ends each connection at its certificate's
+  `until=` time. It reads that time from sshd's `Accepted publickey` log line for the connection's
+  client port. It trusts the time only when the line's CA fingerprint is a pinned CA key (`ssh-ca`,
+  `yk-ca`). Connections without such a line keep the 4h05m cap (`MAX_AGE`). No connection outlives
+  8h05m.
+- The cap ends the SSH connection. A command that runs without a terminal can go on after that.
+
+### One time
+
+The desk's card for `yk-ca` offers **One time** first. That certificate ends 2 minutes after it is
+made, and its key ID ends in ` once`.
+
+- sshd has no single-use rule. So the certificate itself allows new logins for 2 minutes, and more
+  than one. The card says this.
+- The server's session cap makes it one connection. Only the first connection with that `req=` ID
+  stays. The cap ends each later one at its next run, which is within a minute.
+- The first connection ends `ONCE_MAX` after it started, 15 minutes by default.
+- The unlock helper closes its master 60 seconds after the last session ends, and at `ONCE_MAX` at
+  the latest. `ONCE_MAX` is in `session-cap.conf` and in `unlock.conf`. Keep both values the same.
+- On a server without the session cap, only the unlock helper on the relay machine ends the
+  connection. sshd checks a certificate only at login.
 
 ### The client
 
-`se-sign cert -key <name> -in <key.pub> -out <cert.pub>` asks the relay over
-`$SSH_AUTH_SOCK` and writes the certificate. With a comma list (`-key yk-ca,ssh-ca`) it
-sends `cert-any@se-sign.evanmroche.com`: every device that holds a candidate gets the request,
-and the first approval wins. An older relay without `cert-any` gets a pick and a request to the
-picked key. The unlock helper (`contrib/vm/se-sign-unlock`) makes an ephemeral Ed25519 key in
-the user's runtime directory, gets a certificate for it, opens the master with it, and deletes
-the private key once the master is up. The master's timer ends at `valid_before`.
+`se-sign cert -key <name> -in <key.pub> -out <cert.pub>` asks the relay over `$SSH_AUTH_SOCK` and
+writes the certificate. It waits 75 seconds, and `sign-any` in the git wrapper waits 90. That is why
+`timeout_seconds` must be from 10 to 70. With a comma list (`-key yk-ca,ssh-ca`) it sends
+`cert-any@se-sign.evanmroche.com`: every device that holds a candidate gets the request, and the
+first approval wins. An older relay without `cert-any` gets a pick and a request to the picked key.
+The unlock helper (`contrib/vm/se-sign-unlock`) makes an ephemeral Ed25519 key in the user's runtime
+directory and gets a certificate for it. It opens the master with it, then deletes the private key.
+The master's timer ends at `valid_before`. The helper opens one master for each host at a time. A
+second call waits for the first.
 
 Git signing does not use certificates. `git` verifies with the commit's own timestamp, which
 the signer controls, so a certificate window would not limit when a signature was made.
@@ -467,15 +701,16 @@ device that holds the requested key.
 
 ### Pairing
 
-- `POST /v1/pair` adds a device. The body is unchanged. A device that pairs again replaces its
-  old entry: the relay removes every device with the same `device` name, the same transport key,
-  or any key blob in common, then adds the new one.
-- Key names must be unique across devices, and so must key blobs. A pairing that reuses a name
-  or a blob held by another device (one that is not being replaced) is refused with `409`.
-- At most 4 devices. A fifth is refused with `409`.
-- `se-sign devices` lists the paired devices (name, transport key fingerprint, key names, push
-  or not). `se-sign unpair` with no argument removes every device. `se-sign unpair <device>`
-  removes that one.
+- `POST /v1/pair` adds a device. A device replaces an old entry only when it has the same transport
+  key or a key blob in common.
+- The same device name alone does not replace. The answer is `409`, because two devices can have
+  the same default name. iOS calls every iPhone `iPhone`. So a new phone, or a phone that made its
+  transport key and all its signing keys again, needs `se-sign unpair <device>` first.
+- Key names and key blobs must be unique across devices. A pairing that reuses one of another
+  device gets `409`. So does a fifth device.
+- `se-sign devices` lists the paired devices (name, transport key fingerprint, key names, push,
+  and pairing time). `se-sign unpair` with no argument removes every device.
+  `se-sign unpair <device>` removes that one.
 
 ### Requests
 
@@ -489,33 +724,43 @@ device that holds the requested key.
 
 ### The desk signer (`se-sign-desk`, macOS)
 
-- A Swift command-line program in `app/` (target `se-sign-desk`, built on `SESignCore`). It runs
-  as a LaunchAgent in the owner's session.
+- A Swift program in `app/` (target `se-sign-desk`, built on `SESignCore`). It runs as a
+  LaunchAgent in the owner's session.
 - Its transport key is a CryptoKit `SecureEnclave.P256` key on the Mac, stored as its
-  `dataRepresentation` in `~/Library/Application Support/SE Sign Desk/`. It needs no Face ID:
-  like the phone's transport key, it only signs API calls.
+  `dataRepresentation` in `~/.config/se-sign/desk/`. It needs no Touch ID: like the phone's
+  transport key, it only signs API calls.
 - It signs with two kinds of keys, and pairs whichever are present:
-  - **YubiKey**, through the owner's ssh-agent (`SSH_AUTH_SOCK`, the PKCS#11 agent): `yk-git`
-    is PIV 9c, `yk-login` is PIV 9a, and `yk-ca` (an SSH certificate authority, like the
-    phone's `ssh-ca`) is PIV 9d. Each signature needs a touch. A request for a YubiKey
-    key that is not in the agent is refused at once, with the reason.
+  - **YubiKey**, through the macOS ssh-agent: `yk-git` is PIV 9c, `yk-login` is PIV 9a, and
+    `yk-ca` (an SSH certificate authority, like the phone's `ssh-ca`) is PIV 9d. Each signature
+    needs a touch.
   - **The Mac's own Secure Enclave**: `mac-git` and `mac-login`, P-256 keys made by the desk
-    with `.privateKeyUsage` and `.biometryCurrentSet` (Touch ID, current enrolment), or
-    `.userPresence` on a Mac without Touch ID, and `WhenUnlockedThisDeviceOnly`. Each is kept as
-    its encrypted `dataRepresentation`, which only this Mac's Secure Enclave can load. They
-    cannot be made or used while the screen is locked.
-- It polls each paired relay every 2 seconds (the Mac has no push). For each new request it runs
-  the same checks as the phone (`Checks`, with `yk-git` checked like `git`, `yk-login` like
-  `login`, and `yk-ca` like `ssh-ca`), then shows a dialog with the checked rows and **Approve** / **Deny**. A refused request
-  shows the reason, and the dialog offers only **Deny**.
-- Approve asks the ssh-agent to sign `data` with the key, then posts the signature. For `yk-ca`
-  the desk builds the certificate exactly as the phone does (table above), for the time picked
-  on the card, and the ssh-agent signs its bytes with the 9d key. The card offers **One time**
-  first: a certificate that ends 2 minutes after it is made, with ` once` at the end of its
-  key ID. It only lets the login start. The unlock helper closes that master 60 seconds after
-  its last session ends, and at `ONCE_MAX` (4h05m) at most. The session cap gives its
-  connection `MAX_AGE`, like a connection without a certificate. The relay
-  verifies it as for the phone.
+    with `.privateKeyUsage` and `.biometryCurrentSet` (Touch ID, current enrolment), and
+    `WhenUnlockedThisDeviceOnly`. When Touch ID cannot be used, the desk makes no key. With
+    `--allow-password` it makes a key with `.userPresence`, which the login password can use for the
+    whole life of the key. Each key is kept as its encrypted `dataRepresentation`, which only this
+    Mac's Secure Enclave can load. It cannot be made or used while the screen is locked.
+- **`yk-git` and `yk-login` can each sign both kinds.** The check depends on the data, not on the
+  name: data that starts with `SSHSIG` gets the git check, and all other data gets the login check.
+  The reason is that one PIV key often does both, for example the 9c key as a GitHub login. So a
+  YubiKey key can be asked to log in wherever it is authorized. The card shows which kind it is.
+  `mac-git` and `mac-login` sign their own kind only.
+- It starts a poll of each paired relay every 2 seconds (the Mac has no push). A relay that is slow
+  does not hold up the others.
+- For each new request it runs the same checks as the phone, then shows a card with the checked rows
+  and **Approve** / **Deny**. One card shows at a time, the one that expires first. An open card
+  does not stop the polls, the presence reports, or the denials.
+- A card stays up for `expires` minus `created` from the first sight on the Mac, and 5 minutes at
+  most. The Mac's clock does not matter for this.
+- **Deny**, Esc, and the close button post a denial. A card with no answer posts nothing, and the
+  relay expires the request.
+- The desk denies a refused request at once, and shows the reason after that. It shows at most one
+  such notice a minute for each relay. The log and **Recent requests** have them all.
+- **Approve** signs once. When the signature fails, the card comes back with a **Not signed** row
+  and needs a new **Approve**.
+- The desk sends an answer that does not reach the relay again, first after 0.5 seconds, later every
+  4 seconds. It stops when the request's time is over.
+- For `yk-ca` the desk builds the certificate as the phone does (table above), for the time picked
+  on the card. The ssh-agent signs its bytes with the 9d key. See "One time".
 
 ## Picking the signer by presence (`2026-12-16`)
 
@@ -528,11 +773,16 @@ never picked by default.
 - The desk reports presence to each paired relay with `POST /v1/presence`, body
   `{"active": true|false, "keys": ["yk-git", ...]}`, signed like every phone call. It sends it
   when the value changes, and at least every 10 seconds.
-- `active` is true when the Mac's screen is unlocked and the keyboard or mouse was used in the
-  last 120 seconds. `keys` lists the device's keys that can sign right now: the YubiKey keys
-  only while the YubiKey is in the agent, and the Mac's keys only while the screen is unlocked.
-- The relay keeps the last report per device. A report older than 20 seconds counts as inactive.
-  The phone never reports, and counts as the fallback.
+- `active` is true when the owner's login session is on the screen and unlocked, with keyboard or
+  mouse input in the last 120 seconds. `keys` lists the device's keys that can sign right now:
+  - The YubiKey keys while the YubiKey is in the ssh-agent or plugged in. After 2 failed PIN tries,
+    a YubiKey that is not in the agent does not count.
+  - The Mac's keys while the session is on the screen and unlocked.
+- The relay ignores a name that is not a key of that device, and the rest of the report counts. It
+  answers `400` only for a malformed report, a name that comes twice, or more than 16 names.
+- The relay keeps the last report per device, with its own receive time. A report older than 20
+  seconds counts as inactive. A new pairing, an unpair, and a new key drop the report. A push token
+  update keeps it. The phone never reports, and counts as the fallback.
 
 ### The pick
 
@@ -541,25 +791,26 @@ never picked by default.
   `string key name`, `string public key blob` for the first candidate whose device is active
   and lists that key. If none is, it answers with the **last** candidate (the fallback). Unknown
   names are skipped. No valid candidate: `FAILURE`.
-- The git wrapper asks for a pick when `git config se-sign.prefer` (or `$SE_SIGN_PREFER`) is
-  set, then signs with the picked key in place of `user.signingkey`. With no preference, or if
-  the pick fails, it signs with `user.signingkey` as before.
+- A pick makes no request and needs no device. The journal gets one `pick` line.
+- A pick is the fallback for a relay without `sign-any` or `cert-any`. The git wrapper then writes
+  the picked key to a `0600` temp file and runs `ssh-keygen` with it. If the pick fails, it signs
+  with `user.signingkey`.
 - `se-sign-git-setup` sets `se-sign.prefer` to `yk-git,git` when the relay lists both keys.
-- Every key a pick can return must be a GitHub signing key, and an `allowed_signers` line wherever
+- Every candidate must be a GitHub signing key, and an `allowed_signers` line wherever
   signatures are verified. Register `yk-git` (the YubiKey's PIV 9c key) both ways too.
 
 ## Signing with whichever device answers first (`2026-12-16`)
 
-The pick above guesses where the owner is. A git signature can go to every device at once
-instead, and the first answer decides. Any of the keys may sign, because the sshsig blob does not
+The pick above guesses where the owner is. A git signature goes to every device at once instead,
+and the first answer decides. Any of the keys may sign, because the sshsig blob does not
 name the key, and every candidate is a GitHub signing key.
 
 ### The request
 
-- Agent extension `sign-any@se-sign.evanmroche.com`. Contents: `string` candidate key names in order,
-  comma-separated (`yk-git,git`), `string data`, `uint32 flags`. `data` must be an sshsig blob
-  (it starts with `SSHSIG` and uses sha512). Login data is refused: a login must use the key the
-  server trusts.
+- Agent extension `sign-any@se-sign.evanmroche.com`. Contents: `string` candidate key names in
+  order, comma-separated (`yk-git,git`), `string data`, `uint32 flags`. `data` must be an sshsig
+  blob (it starts with `SSHSIG` and uses sha512). Login data is refused: a login must use the key
+  the server trusts.
 - The relay asks every device that holds a candidate, at most one key per device (the first
   candidate it holds). It skips a device whose fresh presence report does not list that key, so a
   desk whose YubiKey is out is not asked.
@@ -572,56 +823,63 @@ name the key, and every candidate is a GitHub signing key.
   A request that was made and not approved answers `SSH_AGENT_EXTENSION_FAILURE` (28). A request
   that could not be made (bad contents, no candidate, a limit) answers `FAILURE`.
 - One sign-any counts once against the rate limit and the pending limit per uid.
+- `cert-any@se-sign.evanmroche.com` does the same for a certificate. Contents: `string` candidate
+  key names (`yk-ca,ssh-ca`), `string public key blob`. The reply is `SUCCESS`, `string key name`,
+  `string certificate blob`. The failures are the same as for `sign-any`.
 
 ### Push
 
-- If a device the owner is at right now (a fresh active presence report that lists its key) is
-  among those asked, the other devices get their push after 15 seconds, and only if the request is
-  still open. So the phone stays quiet while the owner approves at the Mac, and buzzes if the owner
-  walks away. With no active device, every push goes at once.
+- When the owner is at one of the devices asked (a fresh active presence report that lists its key),
+  the other devices wait. They get their push after 15 seconds, and only if the request is still
+  open. So the phone stays quiet while the owner approves at the Mac, and buzzes if the owner walks
+  away. With no active device, every push goes at once.
 
 ### The git wrapper
 
-- With `se-sign.prefer` set, `se-sign-git` builds the sshsig blob from the file and `-n`
-  namespace, sends `sign-any`, checks the signature against the returned key, and writes the
-  armored `FILE.sig` itself, as `ssh-keygen -Y sign` does. It does not run `ssh-keygen`.
+- With `se-sign.prefer` set, `se-sign-git` builds the sshsig blob from the file and `-n` namespace,
+  and sends `sign-any`. It checks the signature against the returned key and writes the armored
+  `FILE.sig` itself, as `ssh-keygen -Y sign` does. It does not run `ssh-keygen`.
 - `FAILURE` (an older relay) falls back to the pick and `ssh-keygen`. `EXTENSION_FAILURE` (denied
   or expired) exits 1, so the owner is not asked a second time.
 
 ### The desk
 
-- While a card is up, the desk checks the request every 2 seconds. When it ends on another device,
-  the card closes, and the desk answers nothing.
-- A request with `others` whose YubiKey is not in the agent is left alone, not denied, so it does
-  not end the request on the phone.
+- While a card or a Touch ID prompt is up, the desk checks the request every 2 seconds. When it ends
+  on another device, the card and the prompt close, and the desk answers nothing.
+- A card that waited for its turn first asks the relay, for 1 second at most, if the request is
+  still pending.
+- A request with `others` that the YubiKey cannot sign is left alone, not denied, so it does not
+  end the request on the phone. Without `others`, the desk denies it at once, with the reason.
 - The card names the other devices asked.
 
 ### Unknown hosts on the desk
 
 - For a login to a host key with no pin, the desk looks the key up in the Mac's own
-  `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` (plain entries only, not hashed ones) and
-  shows the names as "ssh knows". ssh checked the host key against those files before it asked to
-  log in.
+  `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`. It shows the names as "ssh knows". It reads
+  plain entries only, not hashed ones. When the login starts on this Mac, ssh checked the host key
+  against the same files. A login that starts on another machine used the files of that machine.
+- A host key that is marked `@revoked` in those files gives a red **Revoked** row. There is then no
+  "ssh knows" row and no **Trust as**.
 - The card has a name field and **Trust as "…"**. The suggestion is the host in the ssh command
-  line, else the first known_hosts name. Trust saves the pin in `pins.json` and checks the request
-  again, so the card turns green before the owner approves.
+  line (the VM's claim), else the first known_hosts name. A name that another pinned key has is
+  never suggested. Trust saves the pin in `pins.json` and checks the request again.
 - Return approves and Esc denies. The key still needs a YubiKey touch or Touch ID afterwards.
 
 ## Clearing banners (`2026-12-16`)
 
 - The alert push carries `exp`, when the request expires.
-- When a request ends (answered on any device, denied, or expired), the relay sends each device
-  that got an alert for it a background push (`apns-push-type: background`, priority 5,
+- When a request ends for any reason, the relay sends each device that got an alert for it a
+  background push (`apns-push-type: background`, priority 5,
   `{"aps":{"content-available":1},"clear":"<rid>","rk":"<rk>"}`). A device that got no alert
   gets no clear push.
-- The app removes the delivered banner of that request. iOS may delay or drop background pushes,
-  so the app (when it comes to the front) and the service extension (on each new push) also
-  remove every banner whose `exp` has passed.
+- The app removes the delivered banner of that request. iOS may delay or drop background pushes. So
+  the app (when it comes to the front) and the service extension (on each new push) also remove
+  every banner whose `exp` has passed.
 
 ## Loading the YubiKey from the desk (`2026-12-16`)
 
 - The desk counts the YubiKey keys as available while a Yubico USB device (vendor `0x1050`) is
-  plugged in, even when they are not in the ssh-agent.
+  plugged in. The ssh-agent does not have to hold them. After 2 failed PIN tries it does not.
 - A request for a YubiKey key that is not in the agent, or a YubiKey signature that fails, shows
   the card with a PIN field. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
   `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load))
@@ -630,8 +888,10 @@ name the key, and every candidate is a GitHub signing key.
   stdin, and `ssh-add` starts `se-sign-desk` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), which
   inherits that stdin and prints the line. The PIN is never in arguments, the environment, a
   file, or the log.
-- At most 2 PIN tries per request, because a YubiKey locks its PIN after 3 wrong ones. After a
-  failed try the card says so in red.
+- At most 2 failed PIN tries in a row, over all requests and the window, because a YubiKey locks its
+  PIN after 3 wrong ones. After that the desk takes no PIN until the owner loads the YubiKey by hand
+  (`yk-load`, or `ssh-add -s <library>`). A restart of the desk also clears the count.
+- A PIN must have 6 to 8 characters. The desk does not send any other text to the YubiKey.
 - The library is `/usr/local/lib/libykcs11.dylib` (the macOS ssh-agent refuses one under
   `/opt/homebrew`), or `$SESIGN_PKCS11`.
 
@@ -647,12 +907,14 @@ again.
   only the change.
 - The rules of pairing apply: 1 to 16 keys, names that match `[a-z0-9-]{1,32}`, P-256 keys only,
   and no key twice. A bad body answers `400`.
-- A key name or key blob that another device holds answers `409`. Nothing changes.
+- A key name or key blob that another device holds answers `409`. Nothing changes. The desk then
+  sends the set again without that key, so its other changes still reach the relay.
 - On success the relay saves `pairing.json` and answers `{"ok": true, "keys": [...]}` with the
   sorted names. `REQUEST_IDENTITIES` shows the new set at once.
 - A pending request of the device fails with `key removed` when its key is gone, or when its name
   now has another public key. Requests for kept keys stay pending.
-- The device keeps its presence report. The relay drops the names that are gone from it. When the new set adds a key, the relay drops the whole report, and the device sends a new one.
+- The device keeps its presence report. The relay drops the names that are gone from it. When the
+  new set adds a key, the relay drops the whole report, and the device sends a new one.
 
 ### Key names
 
@@ -669,10 +931,12 @@ The name of a key tells its kind. The checks find the kind from the name.
 - Delete is always two steps. First a dialog says what happens: a Secure Enclave key, or a key
   deleted from the YubiKey, is gone for good, and servers that trust it stop accepting it. Then
   the owner types the key name. **Delete** stays off until the typed name matches.
+- The iPhone also asks for Face ID or the passcode before it deletes a key.
 - The transport key cannot be deleted. The last signing key cannot be deleted while a relay is
   paired: unpair instead.
 - After each change the device sends its keys to every paired relay. A relay that fails is marked
-  stale, and the device tries it again on the next refresh.
+  stale. The iPhone tries it again on the next refresh, and the desk every 30 seconds. When another
+  device holds a key name, the desk tries only every 5 minutes, because the owner must solve that.
 - The desk can remove a YubiKey key from SE Sign and leave it on the YubiKey. It deletes the key
   from the YubiKey only when the setting **Allow deleting keys from the YubiKey** is on. The
   setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
@@ -698,18 +962,20 @@ macOS builds of Tailscale also drop calls from the Mac to its own `tailscale ser
 - The desk keeps the address as `localURL` in `relays.json`. It keeps it only when a call
   through it gets an answer that the relay key signed.
 - Pairing sends the one-time code over the ts.net URL. When that URL cannot be reached, the
-  desk first calls the local URL without the code. It sends the code there only when the
-  answer carries the relay key's signature.
+  desk first asks the local URL for a random request ID, without the code. It sends the code there
+  only when the relay key signed the answer (a `401` or a `404`) for that path.
 - A new pairing link without `local=` keeps the address that the desk had for that relay.
 - The iPhone ignores `local=`. An invalid `local=` does not stop the iPhone from pairing.
 - `se-sign-desk local <relay> <url|off>` sets or clears the address for an existing pairing.
-- Each call goes to the ts.net URL first, with an 8 second timeout. On a network error the desk
-  sends the same call again to the local URL, with a new time and nonce.
+- Each call goes to the ts.net URL first. The answer must start within 8 seconds, or 15 when there
+  is no local URL. A call may take 25 seconds in total on one URL.
+- On a network error the desk sends the same call again to the local URL, with a new time and nonce.
+- A call that breaks on a closed connection goes once more to the same URL. A pairing call does not.
 - Only a network error starts the fallback. A signed answer, an error included, is the
   relay's real answer. An answer without a valid signature stays an error.
 - After the ts.net URL fails, the desk tries the local URL first for 30 seconds. Each new
   failure doubles that time, up to 5 minutes. A ts.net answer resets it.
-- An answer can reach the relay through ts.net and lose its reply. The retry then gets a 409.
+- An answer can reach the relay and lose its reply. The retry then gets a `409`.
   When the request is in the state that the answer asked for, the desk counts it as done.
 - A relay that no route reaches is skipped for 5 seconds, doubled up to 15 seconds. So a
   remote relay that is down does not hold up the poll of the local one. Only a network error
@@ -719,12 +985,14 @@ macOS builds of Tailscale also drop calls from the Mac to its own `tailscale ser
 
 ### Security
 
-- The relay signs every response, and the desk signs every request. Neither signature covers
-  the host name. So the local URL is as authenticated as the ts.net URL.
+- The relay signs every response, and the desk signs every request. The request signature names the
+  relay (`rk`), and neither signature covers the host name. So the local URL is as authenticated as
+  the ts.net URL.
 - Tailscale Serve already forwards to the same port over plain HTTP. Any process on the Mac
   can reach that port today.
-- Another program that takes the port when the relay is down cannot forge an answer. It can
-  only deny service. It also gets requests that the desk signed, which it can only send on
-  to the relay unchanged.
+- Another program can take the port when the relay is down. It cannot make a new signed answer. It
+  can deny service, and it can send again an answer that the relay signed earlier for the same path.
+- That program also gets calls that the desk signed. It can only send them on to the same relay,
+  unchanged, once, and within 2 minutes.
 - The iPhone never stores the local URL. `PairingLink.relay` leaves it out, and only the desk
   turns on the fallback.
