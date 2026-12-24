@@ -540,18 +540,49 @@ func TestPushResult(t *testing.T) {
 	}
 }
 
+// The answer to a push can come after the device posted a new token. It must not end push to
+// the new one, or count as its failure.
 func TestPushResultOfAnOldTokenIsDropped(t *testing.T) {
 	h := newHarness(t, nil)
 	h.pair()
-	p := pushTo{device: "16 Pro", env: "development", token: "abcd"}
-	if !h.s.hasToken(p) {
-		t.Fatal("the current token does not count")
+	old := pushTo{device: "16 Pro", env: "development", token: "abcd"}
+	post := func(token, env string) {
+		t.Helper()
+		if st, _ := h.do("POST", "/v1/token", []byte(`{"apns_token":"`+token+`","apns_env":"`+env+`"}`)); st != 200 {
+			t.Fatal("token")
+		}
 	}
-	if st, _ := h.do("POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"development"}`)); st != 200 {
-		t.Fatal("token")
+	for _, now := range []pushTo{{token: "beef", env: "development"}, {token: "abcd", env: "production"}} {
+		post(now.token, now.env)
+		for _, err := range []error{apns.ErrUnregistered, errors.New("status 500"), nil} {
+			h.s.notePush(old, err)
+		}
+		if i := h.s.Devices()[0]; !i.Push || i.PushOK != nil || len(h.s.Problems()) != 0 {
+			t.Fatalf("token %s, %s: %+v", now.token, now.env, i)
+		}
 	}
-	if h.s.hasToken(p) {
-		t.Fatal("the old token still counts")
+	// The result for the token the device has does count.
+	post(old.token, old.env)
+	h.s.notePush(old, apns.ErrUnregistered)
+	if i := h.s.Devices()[0]; i.Push {
+		t.Fatalf("the dead token stayed: %+v", i)
+	}
+}
+
+// The same with both at once: whatever comes first, the new token stays.
+func TestNewTokenSurvivesALateResult(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	from := phoneCall{dev: h.s.devices[0], time: time.Now().Unix()}
+	for i := 0; i < 300; i++ {
+		h.s.setToken(from, "aa", "development")
+		var wg sync.WaitGroup
+		wg.Go(func() { h.s.notePush(pushTo{device: "16 Pro", env: "development", token: "aa"}, apns.ErrUnregistered) })
+		wg.Go(func() { h.s.setToken(from, "bb", "development") })
+		wg.Wait()
+		if got := h.s.devices[0].APNsToken; got != "bb" {
+			t.Fatalf("round %d: token %q", i, got)
+		}
 	}
 }
 

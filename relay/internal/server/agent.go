@@ -952,7 +952,7 @@ func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, n apns.
 		s.Log.Printf("push id=%s device=%q: %v", n.ID, p.device, err)
 	}
 	if known {
-		s.notePushTo(p, err)
+		s.notePush(p, err)
 	}
 
 	// Even after an error: APNs may still deliver the alert.
@@ -962,7 +962,7 @@ func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, n apns.
 	if err := s.Push.Clear(cctx, p.env, p.token, apns.Notification{ID: p.id, RK: s.rk}); err != nil {
 		s.Log.Printf("clear push id=%s device=%q: %v", p.id, p.device, err)
 		if errors.Is(err, apns.ErrUnregistered) {
-			s.notePushTo(p, err)
+			s.notePush(p, err)
 		}
 	}
 }
@@ -978,26 +978,6 @@ func pushResult(ctx context.Context, err error) (result error, known bool) {
 		return fmt.Errorf("%w: %v", errPushExpired, err), true
 	}
 	return nil, false
-}
-
-// notePushTo records a push result, unless the device has another token by now. An old
-// token's result says nothing about the new one.
-func (s *Server) notePushTo(p pushTo, err error) {
-	if s.hasToken(p) {
-		s.notePush(p.device, err)
-	}
-}
-
-// hasToken reports whether the device still has the token that p went to.
-func (s *Server) hasToken(p pushTo) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, d := range s.devices {
-		if d.Device == p.device && d.APNsToken == p.token && d.APNsEnv == p.env {
-			return true
-		}
-	}
-	return false
 }
 
 // signAny handles sign-any@se-sign.evanmroche.com: string candidate key names ("yk-git,git"),

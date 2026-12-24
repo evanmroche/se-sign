@@ -107,6 +107,23 @@ func TestPushResultsAreNoted(t *testing.T) {
 	}
 }
 
+// notePush notes the result of a push to the token that the device has now.
+func (h *harness) notePush(device string, err error) {
+	h.t.Helper()
+	h.s.mu.Lock()
+	var to pushTo
+	for _, d := range h.s.devices {
+		if d.Device == device {
+			to = pushTo{device: d.Device, env: d.APNsEnv, token: d.APNsToken}
+		}
+	}
+	h.s.mu.Unlock()
+	if to.device == "" {
+		h.t.Fatalf("no device %q", device)
+	}
+	h.s.notePush(to, err)
+}
+
 // pushSeen returns the push state that notePush keeps for a device, or known=false when it
 // has none.
 func (h *harness) pushSeen(device string) (reason string, fails int, known bool) {

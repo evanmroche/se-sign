@@ -1,13 +1,11 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,24 +222,23 @@ func TestPushHealth(t *testing.T) {
 	if i := info(); i.PushOK != nil || i.PushAt != 0 || len(h.s.Problems()) != 0 {
 		t.Fatalf("before any push: %+v", i)
 	}
-	h.s.notePush("iphone", nil)
+	h.notePush("iphone", nil)
 	if i := info(); i.PushOK == nil || !*i.PushOK || i.PushAt == 0 || i.PushError != "" {
 		t.Fatalf("after a push: %+v", i)
 	}
-	// The error of an HTTP client holds the device token.
-	h.s.notePush("iphone", &url.Error{Op: "Post", URL: "https://api.push.apple.com/3/device/abcd", Err: errors.New("no\nroute")})
+	// The text of an error becomes one line.
+	h.notePush("iphone", errors.New("no\nroute"))
 	if i := info(); *i.PushOK || i.PushError != "no route" || !i.Push {
 		t.Fatalf("after a failure: %+v", i)
 	}
 	if ps := h.s.Problems(); len(ps) != 1 || !strings.Contains(ps[0], `"iphone" failed`) {
 		t.Fatalf("problems: %q", ps)
 	}
-	h.s.notePush("iphone", context.Canceled)
-	h.s.notePush("nobody", errors.New("x"))
+	h.s.notePush(pushTo{device: "nobody"}, errors.New("x"))
 	for i := 0; i < 5; i++ {
-		h.s.notePush("iphone", errors.New("status 500"))
+		h.notePush("iphone", errors.New("status 500"))
 	}
-	h.s.notePush("iphone", nil)
+	h.notePush("iphone", nil)
 	if len(h.s.Problems()) != 0 {
 		t.Fatal("a success did not clear the problem")
 	}
@@ -258,7 +255,7 @@ func TestPushUnregisteredDropsTheToken(t *testing.T) {
 	notes := make(chan string, 4)
 	h.s.Notify = func(m string) { notes <- m }
 	dead := fmt.Errorf("apns: status 410: %w", apns.ErrUnregistered)
-	h.s.notePush("iphone", dead)
+	h.notePush("iphone", dead)
 	select {
 	case <-notes:
 	case <-time.After(2 * time.Second):
@@ -300,7 +297,7 @@ func TestControlHealth(t *testing.T) {
 	if r := controlCall(t, ctl, "health"); !r.OK || r.Problems == nil || len(*r.Problems) != 0 {
 		t.Fatalf("healthy: %+v", r)
 	}
-	h.s.notePush("iphone", errors.New("status 403"))
+	h.notePush("iphone", errors.New("status 403"))
 	if r := controlCall(t, ctl, "health"); !r.OK || r.Problems == nil || len(*r.Problems) != 1 {
 		t.Fatalf("with a problem: %+v", r)
 	}
