@@ -9,12 +9,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -29,10 +32,40 @@ type Device struct {
 	TransportKey string            `json:"transport_key"`
 	Keys         map[string]string `json:"keys"`
 	Paired       int64             `json:"paired"`
+	// Relay is the relay's name when the device paired. The device builds its
+	// certificates with that name. Empty in a file from an older relay.
+	Relay string `json:"relay,omitempty"`
+	// Auth is 2 once a call with the v2 signed text verified. The relay then
+	// refuses v1 from this device.
+	Auth int `json:"auth,omitempty"`
+	// Calls holds the nonces of the last calls that changed this entry, so that
+	// a restart does not let one of them work again.
+	Calls []appliedCall `json:"calls,omitempty"`
 
 	transport *ecdsa.PublicKey
 	tkRaw     []byte      // the 65-byte X9.63 point
 	keys      []pairedKey // sorted by name
+}
+
+// appliedCall is one call that changed the device's entry.
+type appliedCall struct {
+	Nonce string `json:"nonce"` // b64url
+	Time  int64  `json:"time"`  // the SE-Sign-Time of the call
+}
+
+// maxCalls caps Calls. The oldest goes first.
+const maxCalls = 64
+
+// addCall records a call. It makes a new slice, because copies of a Device share the old one.
+func (p *Device) addCall(nonce [16]byte, t int64, now time.Time) {
+	keep := []appliedCall{}
+	for _, c := range p.Calls {
+		if now.Unix()-c.Time <= int64(nonceKeep/time.Second) {
+			keep = append(keep, c)
+		}
+	}
+	keep = append(keep, appliedCall{Nonce: base64.RawURLEncoding.EncodeToString(nonce[:]), Time: t})
+	p.Calls = keep[max(len(keep)-maxCalls, 0):]
 }
 
 // pairingFile is the format of pairing.json.
@@ -158,9 +191,10 @@ func (p *Device) findName(name string) *pairedKey {
 }
 
 // replaces reports whether a new pairing n replaces the paired device d: the
-// same device name, the same transport key, or a key blob in common.
+// same transport key, or a key blob in common. The same name alone is not
+// enough: two devices can have the same default name.
 func (n *Device) replaces(d *Device) bool {
-	if n.Device == d.Device || bytes.Equal(n.tkRaw, d.tkRaw) {
+	if bytes.Equal(n.tkRaw, d.tkRaw) {
 		return true
 	}
 	for _, k := range n.keys {
@@ -263,14 +297,17 @@ func loadDevices(path string) ([]*Device, error) {
 	return ds, nil
 }
 
+// errNotSynced means that the change is in place, but may not survive a power loss.
+var errNotSynced = errors.New("cannot sync the directory")
+
 // saveDevices writes pairing.json atomically with mode 0600. With no devices
-// it removes the file.
+// it removes the file. On errNotSynced the change is in place.
 func saveDevices(path string, ds []*Device) error {
 	if len(ds) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		return nil
+		return syncDir(filepath.Dir(path))
 	}
 	b, err := json.MarshalIndent(pairingFile{Devices: ds}, "", "  ")
 	if err != nil {
@@ -280,26 +317,51 @@ func saveDevices(path string, ds []*Device) error {
 }
 
 func writeFileAtomic(path string, b []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-"+filepath.Base(path))
+	tmp, err := writeTemp(path, b)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return err
 	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
+	return syncDir(filepath.Dir(path))
+}
+
+// writeTemp writes b to a new 0600 file next to path, syncs it, and returns its
+// name. It leaves no file on an error.
+func writeTemp(path string, b []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-"+filepath.Base(path))
+	if err != nil {
+		return "", err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	err = f.Chmod(0o600)
+	if err == nil {
+		_, err = f.Write(b)
 	}
-	if err := f.Close(); err != nil {
-		return err
+	if err == nil {
+		err = f.Sync()
 	}
-	return os.Rename(tmp, path)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// syncDir makes a rename, link, or remove in dir survive a power loss. Some file
+// systems cannot sync a directory. That is not an error.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errNotSynced, err)
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) && !errors.Is(err, syscall.ENOTTY) {
+		return fmt.Errorf("%w: %v", errNotSynced, err)
+	}
+	return nil
 }

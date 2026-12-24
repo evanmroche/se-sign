@@ -226,8 +226,9 @@ func TestRepairReplaces(t *testing.T) {
 	chB := asyncSign(h.client(), b.pub("yk-git"), []byte("b"))
 	rB := h.waitPendingAs(b)
 
-	// The phone pairs again with new keys and a new transport key.
+	// The phone pairs again with a new transport key and a new login key. It keeps its git key.
 	a2 := newSigner(t, "16 Pro", "login", "git", "ssh-ca")
+	a2.keys["git"] = a.keys["git"]
 	h.mustPair(a2)
 	if waitResult(t, chA).err == nil {
 		t.Fatal("the old phone's request survived the new pairing")
@@ -316,12 +317,15 @@ func TestPairConflicts(t *testing.T) {
 	}
 
 	// A fourth device fits. A fifth is refused.
-	h.mustPair(newSigner(t, "fourth", "k4"))
+	fourth := newSigner(t, "fourth", "k4")
+	h.mustPair(fourth)
 	if st, body := h.pairSigner(newSigner(t, "fifth", "k5")); st != 409 {
 		t.Fatalf("fifth device: %d %s", st, body)
 	}
 	// Re-pairing one of the four still works.
-	h.mustPair(newSigner(t, "fourth", "k4b"))
+	again := newSigner(t, "fourth", "k4b")
+	again.transport = fourth.transport
+	h.mustPair(again)
 	if n := len(h.s.Devices()); n != 4 {
 		t.Fatalf("devices: %d", n)
 	}
@@ -366,6 +370,9 @@ func TestMigrateOldPairing(t *testing.T) {
 		"paired": 1797465600,
 	}, "", "  ")
 	path := filepath.Join(dir, "pairing.json")
+	if _, err := LoadOrCreateKey(filepath.Join(dir, "relay.key")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, old, 0o600); err != nil {
 		t.Fatal(err)
 	}

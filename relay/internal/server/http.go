@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -26,13 +28,17 @@ const maxBody = 64 << 10
 
 type errorBody struct {
 	Error string `json:"error"`
+	// Time is the relay's clock. Only the refusal for a wrong clock sets it.
+	Time int64 `json:"time,omitempty"`
 }
 
-// Handler returns the phone's HTTP API. Every response is JSON and signed.
+// Handler returns the phone's HTTP API. Every response is JSON. Every response
+// for a known path is signed.
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
 
 // writeJSON signs and sends a response. The signature covers
-// "se-sign-relay-v1\n" + path + "\n" + body.
+// "se-sign-relay-v1\n" + path + "\n" + body. Never call it with s.mu held: the
+// write lasts as long as the client takes to read.
 func (s *Server) writeJSON(w http.ResponseWriter, path string, status int, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {
@@ -54,6 +60,18 @@ func (s *Server) writeJSON(w http.ResponseWriter, path string, status int, v any
 
 func (s *Server) fail(w http.ResponseWriter, path string, status int, text string) {
 	s.writeJSON(w, path, status, errorBody{Error: text})
+}
+
+// knownPath reports whether the API has this path. The relay signs the path with
+// each response, so it must never sign one that a caller made up: a line break in
+// it would move the border between path and body.
+func knownPath(path string) bool {
+	switch path {
+	case "/v1/pair", "/v1/token", "/v1/keys", "/v1/presence", "/v1/device", "/v1/requests":
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/v1/requests/")
+	return ok && validID(strings.TrimSuffix(rest, "/answer"))
 }
 
 // allowed enforces allow_from. An empty list allows any source.
@@ -79,7 +97,16 @@ func (s *Server) allowed(remote string) bool {
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if !knownPath(path) {
+		// This answer has no signature.
+		s.logRefusal(r, "unknown path")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"error":"not found"}`)
+		return
+	}
 	if !s.allowed(r.RemoteAddr) {
+		s.logRefusal(r, "source address not in allow_from")
 		s.fail(w, path, http.StatusForbidden, "source address not allowed")
 		return
 	}
@@ -97,37 +124,51 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
-	// dev is the device whose transport key signed the call.
-	var dev *Device
+	// from names the device whose transport key signed the call.
+	var from phoneCall
 	auth := func() bool {
-		if dev = s.authPhone(r, body); dev == nil {
-			s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+		var why string
+		if from, why = s.authPhone(r, body); why == "" {
+			return true
+		}
+		s.logRefusal(r, why)
+		if why == refusedClock {
+			// The device proved who it is, so tell it the cause.
+			s.writeJSON(w, path, http.StatusUnauthorized, errorBody{
+				Error: "unauthorized: the clocks of this device and the relay differ by more than 2 minutes",
+				Time:  s.Now().Unix(),
+			})
 			return false
 		}
-		return true
+		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+		return false
 	}
 
 	switch {
 	case path == "/v1/pair":
 		if method(http.MethodPost) {
-			s.handlePair(w, path, body)
+			s.handlePair(w, r, path, body)
 		}
 	case path == "/v1/token":
 		if method(http.MethodPost) && auth() {
-			s.handleToken(w, path, dev, body)
+			s.handleToken(w, path, from, body)
 		}
 	case path == "/v1/keys":
 		if method(http.MethodPost) && auth() {
-			s.handleKeys(w, path, dev, body)
+			s.handleKeys(w, path, from, body)
 		}
 	case path == "/v1/presence":
 		if method(http.MethodPost) && auth() {
-			s.handlePresence(w, path, dev, body)
+			s.handlePresence(w, path, from.dev, body)
+		}
+	case path == "/v1/device":
+		if method(http.MethodDelete) && auth() {
+			s.handleRemove(w, path, from, body)
 		}
 	case path == "/v1/requests":
 		if method(http.MethodGet) && auth() {
 			s.mu.Lock()
-			list := s.pendingLocked(dev)
+			list := s.pendingLocked(from.dev)
 			s.mu.Unlock()
 			s.writeJSON(w, path, http.StatusOK, map[string][]Request{"requests": list})
 		}
@@ -135,19 +176,15 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(path, "/v1/requests/")
 		if id, ok := strings.CutSuffix(rest, "/answer"); ok && validID(id) {
 			if method(http.MethodPost) && auth() {
-				s.handleAnswer(w, path, dev, id, body)
+				s.handleAnswer(w, path, from.dev, id, body)
 			}
-			return
-		}
-		if !validID(rest) {
-			s.fail(w, path, http.StatusNotFound, "not found")
 			return
 		}
 		if method(http.MethodGet) && auth() {
 			s.mu.Lock()
 			req, ok := s.reqs[rest]
 			// Another device's request does not exist for this one.
-			ok = ok && req.ownedBy(dev)
+			ok = ok && req.ownedBy(from.dev)
 			var out Request
 			if ok {
 				out = req.Request
@@ -159,74 +196,125 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.writeJSON(w, path, http.StatusOK, out)
 		}
-	default:
-		s.fail(w, path, http.StatusNotFound, "not found")
 	}
 }
 
-// validID accepts only the b64url form of 16 bytes.
+// validID accepts only the b64url form of 16 bytes. The decoder skips line
+// breaks, so the length counts too.
 func validID(id string) bool {
 	b, err := base64.RawURLEncoding.Strict().DecodeString(id)
-	return err == nil && len(b) == 16
+	return err == nil && len(b) == 16 && len(id) == 22
+}
+
+// phoneCall is a phone call that passed authPhone.
+type phoneCall struct {
+	dev   *Device
+	nonce [16]byte
+	time  int64
+}
+
+// Why authPhone refuses a call. The texts go to the journal.
+const (
+	refusedHeaders = "missing or bad auth headers"
+	refusedSig     = "no paired device made the signature"
+	refusedOldAuth = "v1 signature from a device that uses v2"
+	refusedClock   = "clock differs by more than 120 seconds"
+	refusedNonce   = "nonce used before"
+)
+
+// phoneMessage is the text a device signs for a call. v2 names the relay, so
+// that one relay cannot send a call on to another.
+func (s *Server) phoneMessage(v2 bool, method, path, ts, nonce string, body []byte) []byte {
+	head := "se-sign-phone-v1\n"
+	if v2 {
+		head = "se-sign-phone-v2\n" + s.rk + "\n"
+	}
+	sum := sha256.Sum256(body)
+	return []byte(head + method + "\n" + path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]))
 }
 
 // authPhone checks the phone's three headers and returns the device whose
-// transport key made the signature, or nil. It enforces the signature, the
-// 120-second clock window, and single use of each nonce.
-func (s *Server) authPhone(r *http.Request, body []byte) *Device {
+// transport key made the signature. On a refusal it returns the reason. It
+// enforces the signature, the 120-second clock window, and single use of each nonce.
+func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
+	var call phoneCall
 	ts := r.Header.Get("SE-Sign-Time")
 	nonce := r.Header.Get("SE-Sign-Nonce")
-	authB64 := r.Header.Get("SE-Sign-Auth")
-	if ts == "" || nonce == "" || authB64 == "" || !allDigits(ts) {
-		return nil
+	if !allDigits(ts) {
+		return call, refusedHeaders
 	}
 	t, err := strconv.ParseInt(ts, 10, 64)
 	if err != nil {
-		return nil
-	}
-	now := s.Now()
-	if d := now.Unix() - t; d > clockSkew || d < -clockSkew {
-		return nil
+		return call, refusedHeaders
 	}
 	nb, err := base64.RawURLEncoding.Strict().DecodeString(nonce)
 	if err != nil || len(nb) != 16 {
-		return nil
+		return call, refusedHeaders
 	}
-	der, err := base64.StdEncoding.DecodeString(authB64)
-	if err != nil {
-		return nil
+	der, err := base64.StdEncoding.DecodeString(r.Header.Get("SE-Sign-Auth"))
+	if err != nil || len(der) == 0 {
+		return call, refusedHeaders
 	}
+	call.nonce, call.time = [16]byte(nb), t
 	s.mu.Lock()
 	ds := s.devices
 	s.mu.Unlock()
-	bodySum := sha256.Sum256(body)
-	msg := "se-sign-phone-v1\n" + r.Method + "\n" + r.URL.Path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(bodySum[:])
-	sum := sha256.Sum256([]byte(msg))
-	// The headers name no device. Try each one (at most 4).
-	var dev *Device
-	for _, d := range ds {
-		if ecdsa.VerifyASN1(d.transport, sum[:], der) {
-			dev = d
-			break
+	// The headers name no device and no version. Try v2 for each device (at most
+	// 4), then v1.
+	v2 := true
+	find := func() *Device {
+		sum := sha256.Sum256(s.phoneMessage(v2, r.Method, r.URL.Path, ts, nonce, body))
+		for _, d := range ds {
+			if ecdsa.VerifyASN1(d.transport, sum[:], der) {
+				return d
+			}
 		}
+		return nil
+	}
+	dev := find()
+	if dev == nil {
+		v2 = false
+		dev = find()
 	}
 	if dev == nil {
-		return nil
+		return call, refusedSig
 	}
-	var key [16]byte
-	copy(key[:], nb)
+	now := s.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The device must not have changed or gone while we checked.
-	if !s.hasDeviceLocked(dev) {
-		return nil
+	why := ""
+	call.dev, why = s.admitLocked(dev, call, v2, now)
+	return call, why
+}
+
+// admitLocked accepts a call whose signature verified with dev's transport key.
+// It returns the current entry of the device, or why it refuses the call.
+func (s *Server) admitLocked(dev *Device, call phoneCall, v2 bool, now time.Time) (*Device, string) {
+	// The device may have changed or gone while we checked.
+	cur := s.currentDeviceLocked(dev.tkRaw)
+	if cur == nil {
+		return nil, refusedSig
+	}
+	if !v2 && cur.Auth >= 2 {
+		return nil, refusedOldAuth
+	}
+	if d := now.Unix() - call.time; d > clockSkew || d < -clockSkew {
+		return nil, refusedClock
 	}
 	// A nonce works once in its keep time.
-	if _, seen := s.nonces[key]; seen {
-		return nil
+	if _, seen := s.nonces[call.nonce]; seen {
+		return nil, refusedNonce
 	}
-	s.nonces[key] = now.Add(nonceKeep)
-	return dev
+	s.nonces[call.nonce] = now.Add(nonceKeep)
+	if v2 && cur.Auth < 2 {
+		nd := *cur
+		nd.Auth = 2
+		next := s.swappedLocked(cur, &nd)
+		s.applyLocked(next)
+		s.publishLocked(next, cur, &nd)
+		cur = &nd
+	}
+	return cur, ""
 }
 
 func allDigits(s string) bool {
@@ -259,10 +347,10 @@ type pairBody struct {
 }
 
 // handlePair adds a device. The one-time code is the only authentication.
-// The new device replaces every device with the same name, the same
-// transport key, or a key blob in common. A key name or blob held by a device
-// it does not replace, or a fifth device, is refused with 409.
-func (s *Server) handlePair(w http.ResponseWriter, path string, body []byte) {
+// The new device replaces every device with the same transport key or a key
+// blob in common. A device name, key name, or blob held by a device it does not
+// replace, or a fifth device, is refused with 409.
+func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string, body []byte) {
 	var b pairBody
 	if err := strictJSON(body, &b); err != nil {
 		s.fail(w, path, http.StatusBadRequest, "bad JSON")
@@ -270,6 +358,7 @@ func (s *Server) handlePair(w http.ResponseWriter, path string, body []byte) {
 	}
 	code, err := base64.RawURLEncoding.Strict().DecodeString(b.Code)
 	if err != nil || len(code) != 16 {
+		s.logRefusal(r, "bad pairing code")
 		s.fail(w, path, http.StatusUnauthorized, "bad pairing code")
 		return
 	}
@@ -281,6 +370,7 @@ func (s *Server) handlePair(w http.ResponseWriter, path string, body []byte) {
 		TransportKey: b.TransportKey,
 		Keys:         b.Keys,
 		Paired:       now.Unix(),
+		Relay:        s.cfg.Name,
 	}
 	if err := nd.check(); err != nil {
 		s.fail(w, path, http.StatusBadRequest, err.Error())
@@ -288,32 +378,42 @@ func (s *Server) handlePair(w http.ResponseWriter, path string, body []byte) {
 	}
 	s.mu.Lock()
 	// The code must match, be under 10 minutes old, and not used yet.
-	if s.code == nil || !now.Before(s.codeExp) || subtle.ConstantTimeCompare(s.code, code) != 1 {
+	if s.code == nil || !now.Round(0).Before(s.codeExp) || subtle.ConstantTimeCompare(s.code, code) != 1 {
 		s.mu.Unlock()
+		s.logRefusal(r, "bad pairing code")
 		s.fail(w, path, http.StatusUnauthorized, "bad pairing code")
 		return
 	}
 	var keep, gone []*Device
+	why := ""
 	for _, d := range s.devices {
 		if nd.replaces(d) {
 			gone = append(gone, d)
+			if bytes.Equal(d.tkRaw, nd.tkRaw) {
+				nd.Calls = d.Calls // the same transport key signed them
+			}
 			continue
 		}
-		// A refusal leaves the code usable, so the user can unpair and retry.
-		if why := nd.collides(d); why != "" {
-			s.mu.Unlock()
-			s.fail(w, path, http.StatusConflict, why)
-			return
+		if why == "" && nd.Device == d.Device {
+			why = "device name " + nd.Device + " is taken by another device. Unpair it first, or pair under another name."
+		}
+		if why == "" {
+			why = nd.collides(d)
 		}
 		keep = append(keep, d)
 	}
-	if len(keep) >= maxDevices {
+	if why == "" && len(keep) >= maxDevices {
+		why = "the relay holds 4 devices already"
+	}
+	// A refusal leaves the code usable, so the user can unpair and retry.
+	if why != "" {
 		s.mu.Unlock()
-		s.fail(w, path, http.StatusConflict, "the relay holds 4 devices already")
+		s.Log.Printf("pair refused: device=%q: %s", nd.Device, why)
+		s.fail(w, path, http.StatusConflict, why)
 		return
 	}
 	next := append(keep, nd)
-	if err := saveDevices(s.pairingPath(), next); err != nil {
+	if err := s.saveLocked(next); err != nil {
 		s.mu.Unlock()
 		s.Log.Printf("pair: save: %v", err)
 		s.fail(w, path, http.StatusInternalServerError, "cannot save the pairing")
@@ -323,6 +423,7 @@ func (s *Server) handlePair(w http.ResponseWriter, path string, body []byte) {
 	s.devices = next
 	for _, d := range gone {
 		s.failDeviceLocked(d, "pairing changed")
+		delete(s.pushes, d.Device)
 	}
 	s.prunePresenceLocked()
 	s.mu.Unlock()
@@ -331,7 +432,7 @@ func (s *Server) handlePair(w http.ResponseWriter, path string, body []byte) {
 }
 
 // handleToken updates the push token of the device that signed the call.
-func (s *Server) handleToken(w http.ResponseWriter, path string, dev *Device, body []byte) {
+func (s *Server) handleToken(w http.ResponseWriter, path string, from phoneCall, body []byte) {
 	var b struct {
 		APNsToken string `json:"apns_token"`
 		APNsEnv   string `json:"apns_env"`
@@ -344,42 +445,64 @@ func (s *Server) handleToken(w http.ResponseWriter, path string, dev *Device, bo
 		s.fail(w, path, http.StatusBadRequest, err.Error())
 		return
 	}
+	status, v := s.setToken(from, b.APNsToken, b.APNsEnv)
+	s.writeJSON(w, path, status, v)
+}
+
+// setToken saves the token and returns the answer.
+func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := make([]*Device, len(s.devices))
-	found := false
-	for i, d := range s.devices {
-		next[i] = d
-		if d == dev {
-			nd := *d
-			nd.APNsToken, nd.APNsEnv = b.APNsToken, b.APNsEnv
-			next[i] = &nd
-			// The same device keeps its presence report.
-			if p, ok := s.presence[d]; ok {
-				s.presence[&nd] = p
-				delete(s.presence, d)
-			}
-			found = true
-		}
+	cur := s.currentDeviceLocked(from.dev.tkRaw)
+	if cur == nil {
+		return http.StatusUnauthorized, errorBody{Error: "unauthorized"}
 	}
-	if !found {
-		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if err := saveDevices(s.pairingPath(), next); err != nil {
+	nd := *cur
+	nd.APNsToken, nd.APNsEnv = token, env
+	nd.addCall(from.nonce, from.time, s.Now())
+	next := s.swappedLocked(cur, &nd)
+	if err := s.saveLocked(next); err != nil {
 		s.Log.Printf("token: save: %v", err)
-		s.fail(w, path, http.StatusInternalServerError, "cannot save the token")
+		return http.StatusInternalServerError, errorBody{Error: "cannot save the token"}
+	}
+	s.publishLocked(next, cur, &nd)
+	if token != cur.APNsToken || env != cur.APNsEnv {
+		// The last result was about the old token.
+		delete(s.pushes, nd.Device)
+	}
+	return http.StatusOK, map[string]bool{"ok": true}
+}
+
+// handleRemove unpairs the device that signed the call. Unlike se-sign unpair, it
+// keeps a new pairing code: the owner may pair the device again at once.
+func (s *Server) handleRemove(w http.ResponseWriter, path string, from phoneCall, body []byte) {
+	if len(body) != 0 {
+		s.fail(w, path, http.StatusBadRequest, "the body must be empty")
 		return
 	}
-	s.devices = next
-	s.writeJSON(w, path, http.StatusOK, map[string]bool{"ok": true})
+	s.mu.Lock()
+	cur := s.currentDeviceLocked(from.dev.tkRaw)
+	var err error
+	if cur != nil {
+		err = s.removeLocked([]*Device{cur})
+		s.Log.Printf("device=%q unpaired itself", cur.Device)
+	}
+	s.mu.Unlock()
+	switch {
+	case cur == nil:
+		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+	case err != nil:
+		s.fail(w, path, http.StatusInternalServerError, "the relay blocks this device now, but could not save that")
+	default:
+		s.writeJSON(w, path, http.StatusOK, map[string]bool{"ok": true})
+	}
 }
 
 // handleKeys replaces the whole key set of the device that signed the call.
 // The new set follows the pairing rules, and no key name or blob may be held
 // by another device. Pending requests of the device whose key is gone or
 // changed fail with "key removed".
-func (s *Server) handleKeys(w http.ResponseWriter, path string, dev *Device, body []byte) {
+func (s *Server) handleKeys(w http.ResponseWriter, path string, from phoneCall, body []byte) {
 	var b struct {
 		Keys map[string]string `json:"keys"`
 	}
@@ -388,51 +511,57 @@ func (s *Server) handleKeys(w http.ResponseWriter, path string, dev *Device, bod
 		return
 	}
 	// A published Device never changes, so work on a copy.
-	nd := *dev
-	nd.Keys = b.Keys
-	if err := nd.check(); err != nil {
+	parsed := *from.dev
+	parsed.Keys = b.Keys
+	if err := parsed.check(); err != nil {
 		s.fail(w, path, http.StatusBadRequest, err.Error())
 		return
 	}
+	status, v := s.setKeys(from, &parsed)
+	s.writeJSON(w, path, status, v)
+}
+
+// setKeys saves the keys of parsed as the keys of the calling device, and
+// returns the answer.
+func (s *Server) setKeys(from phoneCall, parsed *Device) (int, any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := make([]*Device, len(s.devices))
-	found := false
-	for i, d := range s.devices {
-		next[i] = d
-		if d == dev {
-			next[i] = &nd
-			found = true
+	cur := s.currentDeviceLocked(from.dev.tkRaw)
+	// The device went while we checked.
+	if cur == nil {
+		return http.StatusUnauthorized, errorBody{Error: "unauthorized"}
+	}
+	// Start from the current entry, so that a new push token stays.
+	nd := *cur
+	nd.Keys, nd.keys = parsed.Keys, parsed.keys
+	nd.addCall(from.nonce, from.time, s.Now())
+	for _, d := range s.devices {
+		if d == cur {
 			continue
 		}
 		if why := nd.collides(d); why != "" {
-			s.fail(w, path, http.StatusConflict, why)
-			return
+			s.Log.Printf("keys refused: device=%q: %s", nd.Device, why)
+			return http.StatusConflict, errorBody{Error: why}
 		}
 	}
-	// The device changed or went while we checked.
-	if !found {
-		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if err := saveDevices(s.pairingPath(), next); err != nil {
+	next := s.swappedLocked(cur, &nd)
+	if err := s.saveLocked(next); err != nil {
 		s.Log.Printf("keys: save: %v", err)
-		s.fail(w, path, http.StatusInternalServerError, "cannot save the keys")
-		return
+		return http.StatusInternalServerError, errorBody{Error: "cannot save the keys"}
 	}
-	s.devices = next
+	s.publishLocked(next, cur, &nd)
 	// The same device keeps its presence report, less the keys that are gone. A report from
 	// before a key was added does not list that key, so it would hold the new key back from
 	// sign-any. Then the report is dropped: the device sends a new one within 10 seconds.
 	added := false
 	for _, k := range nd.keys {
-		if dev.findName(k.name) == nil {
+		if cur.findName(k.name) == nil {
 			added = true
 		}
 	}
 	if added {
-		delete(s.presence, dev)
-	} else if p, ok := s.presence[dev]; ok {
+		delete(s.presence, &nd)
+	} else if p, ok := s.presence[&nd]; ok {
 		var keys []string
 		for _, k := range p.keys {
 			if nd.findName(k) != nil {
@@ -441,7 +570,6 @@ func (s *Server) handleKeys(w http.ResponseWriter, path string, dev *Device, bod
 		}
 		p.keys = keys
 		s.presence[&nd] = p
-		delete(s.presence, dev)
 	}
 	s.failRemovedKeysLocked(&nd, "key removed")
 	names := make([]string, len(nd.keys))
@@ -449,20 +577,23 @@ func (s *Server) handleKeys(w http.ResponseWriter, path string, dev *Device, bod
 		names[i] = k.name
 	}
 	s.Log.Printf("keys device=%q keys=%s", nd.Device, strings.Join(names, ","))
-	s.writeJSON(w, path, http.StatusOK, map[string]any{"ok": true, "keys": names})
+	return http.StatusOK, map[string]any{"ok": true, "keys": names}
 }
 
 // Limits on the certificate the phone builds. The phone picks at most 8 hours
-// and sets valid after to now minus 60 seconds. The extra 5 minutes cover
-// clock skew between the phone and the relay.
+// and sets valid after a little before now. The extra minutes cover clock skew
+// between the phone and the relay, and a slow touch of a YubiKey.
 const (
 	certMaxLife  = 8*60*60 + 5*60 // 8h05m, in seconds
-	certPastSkew = 5 * 60         // valid after may be up to 5 minutes ago
-	certNextSkew = 60             // valid after may be up to 1 minute ahead
+	certPastSkew = 10 * 60        // valid after may be up to 10 minutes ago
 	// A one-time certificate (key ID ends in " once") lets one login start
 	// within 2 minutes. The extra minute covers clock skew.
 	certOnceLife = 3 * 60
 )
+
+// errCertEarly is a certificate that is not valid yet. The SSH server would
+// refuse it too.
+var errCertEarly = errors.New("certificate is not valid yet")
 
 // checkCert accepts a certificate blob only when it is the certificate the
 // design says the phone builds for this request, signed by the paired key
@@ -531,8 +662,11 @@ func (s *Server) checkCertTimes(r *request, cert *ssh.Certificate) error {
 	if before-now > certMaxLife {
 		return errors.New("certificate lasts too long")
 	}
-	// It must start close to now, not long ago and not later.
-	if after < now-certPastSkew || after > now+certNextSkew {
+	if after > now {
+		return errCertEarly
+	}
+	// It must not have started long ago.
+	if after < now-certPastSkew {
 		return errors.New("certificate start is not now")
 	}
 	// The whole window must be at most 8h05m plus the start skew.
@@ -573,43 +707,65 @@ func (s *Server) handleAnswer(w http.ResponseWriter, path string, dev *Device, i
 		s.fail(w, path, http.StatusBadRequest, "bad JSON")
 		return
 	}
+	var blob []byte
+	if *b.Approve {
+		var err error
+		if blob, err = base64.StdEncoding.DecodeString(b.Signature); err != nil {
+			blob = nil // refused below, after the checks of the request
+		}
+	}
+	status, v := s.answer(dev, id, *b.Approve, blob)
+	s.writeJSON(w, path, status, v)
+}
+
+// answer ends the request and returns the HTTP answer. The Request in it is a
+// copy, so the caller can send it without the lock.
+func (s *Server) answer(dev *Device, id string, approve bool, blob []byte) (int, any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The request may have ended while the machine slept, before its timer did.
+	s.expireLocked(s.Now())
 	r, ok := s.reqs[id]
 	// Another device's request does not exist for this one.
 	if !ok || !r.ownedBy(dev) {
-		s.fail(w, path, http.StatusNotFound, "not found")
-		return
+		return http.StatusNotFound, errorBody{Error: "not found"}
 	}
 	if r.State != StatePending {
-		s.writeJSON(w, path, http.StatusConflict, r.Request)
-		return
+		return http.StatusConflict, r.Request
 	}
-	if !*b.Approve {
+	if !approve {
 		s.finishLocked(r, StateDenied, "denied on "+dev.Device, nil)
-		s.writeJSON(w, path, http.StatusOK, r.Request)
-		return
+		return http.StatusOK, r.Request
 	}
-	blob, err := base64.StdEncoding.DecodeString(b.Signature)
-	if err != nil {
-		s.fail(w, path, http.StatusBadRequest, "bad signature")
-		return
+	refuse := func(text string, err error) (int, any) {
+		s.Log.Printf("answer refused: id=%s device=%q: %q", r.ID, dev.Device, clip(err.Error(), 200))
+		return http.StatusBadRequest, errorBody{Error: text}
 	}
 	if r.cert {
 		if err := s.checkCert(r, blob); err != nil {
-			s.fail(w, path, http.StatusBadRequest, "bad certificate")
-			return
+			text := "bad certificate"
+			switch {
+			case dev.Relay != s.cfg.Name:
+				text = fmt.Sprintf("bad certificate: the relay was renamed from %s to %s. Pair this device again", dev.Relay, s.cfg.Name)
+			case errors.Is(err, errCertEarly):
+				text = "bad certificate: the clock of this device is ahead of the relay's clock"
+			}
+			return refuse(text, err)
 		}
 		s.finishLocked(r, StateApproved, "", blob)
-		s.writeJSON(w, path, http.StatusOK, r.Request)
-		return
+		return http.StatusOK, r.Request
 	}
 	sig, err := parseSignature(blob)
+	if err != nil {
+		return refuse("bad signature", err)
+	}
 	// The signature must be of the key's own type and verify over data.
-	if err != nil || sig.Format != r.pub.Type() || r.pub.Verify(r.data, sig) != nil {
-		s.fail(w, path, http.StatusBadRequest, "bad signature")
-		return
+	if sig.Format != r.pub.Type() {
+		return refuse("bad signature", errors.New("signature of another key type"))
+	}
+	if err := r.pub.Verify(r.data, sig); err != nil {
+		return refuse("bad signature", err)
 	}
 	s.finishLocked(r, StateApproved, "", blob)
-	s.writeJSON(w, path, http.StatusOK, r.Request)
+	return http.StatusOK, r.Request
 }
