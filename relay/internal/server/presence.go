@@ -65,7 +65,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, path string, dev *Device,
 	s.mu.Unlock()
 	// Write the answer without the lock, so a slow reader cannot hold up the relay.
 	if !paired {
-		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+		s.writeJSON(w, path, http.StatusUnauthorized, unauthorized)
 		return
 	}
 	s.writeJSON(w, path, http.StatusOK, map[string]bool{"ok": true})

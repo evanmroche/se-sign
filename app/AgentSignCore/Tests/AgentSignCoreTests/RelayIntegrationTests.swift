@@ -146,6 +146,11 @@ final class RelayIntegrationTests: XCTestCase {
         XCTAssertEqual(status.protocolNumber, RelayClient.protocolNumber)
         XCTAssertEqual(status.devices.map(\.device), ["test"])
         XCTAssertEqual(status.devices.first?.version, RelayClient.appVersion)
+        // A refused call names the protocol, so an older app can ask for its update.
+        let (refused, _) = try await URLSession.shared.data(from: relay.url.appendingPathComponent("v1/status"))
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: refused) as? [String: Any])
+        XCTAssertEqual(body["error"] as? String, "unauthorized")
+        XCTAssertEqual(body["protocol"] as? Int, RelayClient.protocolNumber)
 
         // git runs the wrapper like this. The wrapper sends the payload, then runs ssh-keygen.
         let commit = """

@@ -34,7 +34,11 @@ type errorBody struct {
 	Error string `json:"error"`
 	// Time is the relay's clock. Only the refusal for a wrong clock sets it.
 	Time int64 `json:"time,omitempty"`
+	// Protocol is set in "unauthorized" only: an older app then asks for its update.
+	Protocol int `json:"protocol,omitempty"`
 }
+
+var unauthorized = errorBody{Error: "unauthorized", Protocol: protocol}
 
 // Handler returns the phone's HTTP API. Every response is JSON. Every response
 // for a known path is signed.
@@ -144,7 +148,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return false
 		}
-		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+		s.writeJSON(w, path, http.StatusUnauthorized, unauthorized)
 		return false
 	}
 
@@ -460,7 +464,7 @@ func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
 	defer s.mu.Unlock()
 	cur := s.currentDeviceLocked(from.dev.tkRaw)
 	if cur == nil {
-		return http.StatusUnauthorized, errorBody{Error: "unauthorized"}
+		return http.StatusUnauthorized, unauthorized
 	}
 	nd := *cur
 	nd.APNsToken, nd.APNsEnv = token, env
@@ -499,7 +503,7 @@ func (s *Server) handleRemove(w http.ResponseWriter, path string, from phoneCall
 	s.mu.Unlock()
 	switch {
 	case cur == nil:
-		s.fail(w, path, http.StatusUnauthorized, "unauthorized")
+		s.writeJSON(w, path, http.StatusUnauthorized, unauthorized)
 	case err != nil:
 		s.fail(w, path, http.StatusInternalServerError, "the relay blocks this device now, but could not save that")
 	default:
@@ -538,7 +542,7 @@ func (s *Server) setKeys(from phoneCall, parsed *Device) (int, any) {
 	cur := s.currentDeviceLocked(from.dev.tkRaw)
 	// The device went while we checked.
 	if cur == nil {
-		return http.StatusUnauthorized, errorBody{Error: "unauthorized"}
+		return http.StatusUnauthorized, unauthorized
 	}
 	// Start from the current entry, so that a new push token stays.
 	nd := *cur

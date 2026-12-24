@@ -191,7 +191,7 @@ func TestClockRefusal(t *testing.T) {
 	}
 	// Only a paired device learns the cause.
 	st, b = h.raw("GET", "/v1/requests", nil, h.headers("GET", "/v1/requests", nil, authOpts{key: p256(t), time: time.Now().Unix() - 130}))
-	if st != 401 || string(b) != `{"error":"unauthorized"}` {
+	if st != 401 || string(b) != `{"error":"unauthorized","protocol":1}` {
 		t.Fatalf("stranger: %d %s", st, b)
 	}
 }

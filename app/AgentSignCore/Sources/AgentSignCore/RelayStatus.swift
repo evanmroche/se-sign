@@ -123,14 +123,17 @@ public struct RelayStatus: Decodable, Sendable {
     public var protocolNumber: Int
     public var update: Update
     public var devices: [Device]
+    /// The open requests of every device on the relay. Nil: the relay did not say.
+    public var pending: Int?
 
     /// True when the relay speaks a newer protocol than this app: update this app.
     public var needsNewerApp: Bool { protocolNumber > RelayClient.protocolNumber }
 
-    enum CodingKeys: String, CodingKey { case version, commit, os, started, protocolNumber = "protocol", update, devices }
+    enum CodingKeys: String, CodingKey { case version, commit, os, started, protocolNumber = "protocol", update, devices, pending }
 
     public init(version: String, commit: String, os: String = "", started: Int? = nil,
-                protocolNumber: Int = RelayClient.protocolNumber, update: Update = Update(), devices: [Device] = []) {
+                protocolNumber: Int = RelayClient.protocolNumber, update: Update = Update(), devices: [Device] = [],
+                pending: Int? = nil) {
         self.version = version
         self.commit = commit
         self.os = os
@@ -138,6 +141,7 @@ public struct RelayStatus: Decodable, Sendable {
         self.protocolNumber = protocolNumber
         self.update = update
         self.devices = devices
+        self.pending = pending
     }
 
     public init(from d: Decoder) throws {
@@ -146,7 +150,8 @@ public struct RelayStatus: Decodable, Sendable {
         self.init(version: try c.decode(String.self, forKey: .version), commit: c.text(.commit) ?? "", os: c.text(.os) ?? "",
                   started: c.time(.started), protocolNumber: (try? c.decode(Int.self, forKey: .protocolNumber)) ?? 1,
                   update: (try? c.decode(Update.self, forKey: .update)) ?? Update(),
-                  devices: (try? c.decode([Device].self, forKey: .devices)) ?? [])
+                  devices: (try? c.decode([Device].self, forKey: .devices)) ?? [],
+                  pending: try? c.decode(Int.self, forKey: .pending))
     }
 }
 

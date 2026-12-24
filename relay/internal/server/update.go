@@ -40,13 +40,15 @@ type UpdateInfo struct {
 
 // Status is the answer of GET /v1/status and POST /v1/update.
 type Status struct {
-	Version  string          `json:"version"`
-	Commit   string          `json:"commit"`
-	OS       string          `json:"os"`
-	Started  int64           `json:"started"`
-	Protocol int             `json:"protocol"`
-	Update   UpdateInfo      `json:"update"`
-	Devices  []DeviceVersion `json:"devices"`
+	Version  string     `json:"version"`
+	Commit   string     `json:"commit"`
+	OS       string     `json:"os"`
+	Started  int64      `json:"started"`
+	Protocol int        `json:"protocol"`
+	Update   UpdateInfo `json:"update"`
+	// Pending counts the open requests of every device, so the desk can wait before it updates one.
+	Pending int             `json:"pending"`
+	Devices []DeviceVersion `json:"devices"`
 }
 
 // DeviceVersion is what a paired device said it runs, and when it last called. A Seen before
@@ -60,7 +62,7 @@ type DeviceVersion struct {
 func (s *Server) status() Status {
 	st := Status{
 		Version: s.Version, Commit: s.Commit, OS: runtime.GOOS, Started: s.started.Unix(),
-		Protocol: protocol, Update: s.updateInfo(), Devices: []DeviceVersion{},
+		Protocol: protocol, Update: s.updateInfo(), Pending: s.PendingCount(), Devices: []DeviceVersion{},
 	}
 	for _, d := range s.Devices() {
 		st.Devices = append(st.Devices, DeviceVersion{d.Device, d.Version, d.Seen})

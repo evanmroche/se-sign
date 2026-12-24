@@ -45,7 +45,7 @@ func TestStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantText, _ := json.Marshal(map[string]any{
-		"version": "1.4.0", "commit": testCommit, "os": runtime.GOOS, "started": h.s.started.Unix(), "protocol": 1,
+		"version": "1.4.0", "commit": testCommit, "os": runtime.GOOS, "started": h.s.started.Unix(), "protocol": 1, "pending": 0,
 		"update": map[string]any{"mode": "on", "state": "building", "target": testCommit, "error": "", "checked": 1797465600},
 		"devices": []any{
 			map[string]any{"device": "iphone", "version": "1.0.0+dev", "seen": now.Unix()},
@@ -210,5 +210,26 @@ func TestControlVersions(t *testing.T) {
 	}
 	if d := (*controlCall(t, ctl, "devices").Devices)[0]; d.Version != "1.0.0+dev" || d.Seen == 0 {
 		t.Fatalf("devices: %+v", d)
+	}
+}
+
+// The desk waits for open requests of any device, also of one that is not itself.
+func TestStatusCountsPendingRequests(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	if n := h.s.status().Pending; n != 0 {
+		t.Fatalf("pending %d before a request", n)
+	}
+	c := h.client()
+	done := make(chan struct{})
+	go func() { c.Sign(h.loginPub, []byte("data")); close(done) }()
+	r := h.waitPending(1)[0]
+	if n := h.s.status().Pending; n != 1 {
+		t.Fatalf("pending %d with one open request", n)
+	}
+	h.answer(r.ID, false, "")
+	<-done
+	if n := h.s.status().Pending; n != 0 {
+		t.Fatalf("pending %d after the answer", n)
 	}
 }
