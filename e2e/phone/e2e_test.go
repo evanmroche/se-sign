@@ -161,6 +161,7 @@ func TestE2E(t *testing.T) {
 		{"DeniedLogin", testDeniedLogin},
 		{"UnlockAndHostCap", testUnlockAndHostCap},
 		{"OneTimeUnlock", testOneTimeUnlock},
+		{"OneTimeCertUsedAgain", testOneTimeCertUsedAgain},
 		{"GitSignature", testGitSignature},
 		{"PerLoginKeyCap", testPerLoginKeyCap},
 		{"OtherUsersAreRefused", testOtherUsersAreRefused},
@@ -348,12 +349,65 @@ func testOneTimeUnlock(t *testing.T, p *Phone) {
 	busy := start(t, "", throughMaster("sleep", "100")...)
 	time.Sleep(time.Second)
 	contains(t, runCap(t), "keep: "+vmIP+":")
+	// MAX_AGE keeps its hours, so only ONCE_MAX can end the session here.
+	setting := "ONCE_MAX=5"
+	if !capKnowsOnce() {
+		setting = "MAX_AGE=5" // an older cap gives a one-time certificate MAX_AGE
+	}
 	conf := "/etc/se-sign/session-cap-once.conf"
 	must(t, "", "exec", server, "sh", "-c",
-		"{ cat /etc/se-sign/session-cap.conf; echo MAX_AGE=5; echo ONCE_MAX=5; } > "+conf)
+		"{ cat /etc/se-sign/session-cap.conf; echo "+setting+"; } > "+conf)
 	time.Sleep(6 * time.Second)
-	contains(t, runCap(t, "-c", conf), "ending: "+vmIP+":")
+	contains(t, runCap(t, "-c", conf), "certificate window ended")
 	mustEnd(t, busy)
+}
+
+// capKnowsOnce reports whether the server's cap has its own rules for one-time certificates.
+func capKnowsOnce() bool { return os.Getenv("SESIGN_E2E_ONCE_MAX") == "1" }
+
+// testOneTimeCertUsedAgain opens two connections with one one-time certificate. The server's cap
+// keeps the first and ends the second.
+func testOneTimeCertUsedAgain(t *testing.T, p *Phone) {
+	if !capKnowsOnce() {
+		t.Skip("SKIP: this session cap is older than ONCE_MAX")
+	}
+	const key = "/run/user/1000/once"
+	must(t, "", asAgent("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)...)
+	done := start(t, "", asAgent("se-sign", "cert", "-key", "ssh-ca", "-in", key+".pub", "-out", key+"-cert.pub", "-sock", agentSock)...)
+	r := next(t, p, done)
+	cert, _, err := p.SignCert(r, 2*time.Minute, true)
+	check(t, err)
+	check(t, p.Approve(r.ID, cert))
+	if res := <-done; res.code != 0 {
+		t.Fatalf("se-sign cert: exit %d\n%s", res.code, res.out)
+	}
+	// Each connection prints its client port, "<ip> <port> <ip> <port>", into its own file.
+	connect := func(name string) (busy <-chan result, port string) {
+		busy = start(t, "", asAgent("ssh", "-F", "/etc/ssh/ssh_config", "-o", "BatchMode=yes",
+			"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
+			"-o", "IdentityFile="+key, "-o", "CertificateFile="+key+"-cert.pub", "server",
+			`echo "$SSH_CONNECTION" > /tmp/`+name+`; sleep 100`)...)
+		time.Sleep(2 * time.Second)
+		f := strings.Fields(must(t, "", "exec", server, "cat", "/tmp/"+name))
+		if len(f) != 4 {
+			t.Fatalf("SSH_CONNECTION is %q", f)
+		}
+		return busy, f[1]
+	}
+	first, port1 := connect("once-1")
+	second, port2 := connect("once-2")
+	out := runCap(t)
+	contains(t, out, "keep: "+vmIP+":"+port1+" ")
+	contains(t, out, "ending: "+vmIP+":"+port2+" ")
+	contains(t, out, "one-time certificate used again")
+	mustEnd(t, second)
+	select {
+	case res := <-first:
+		t.Fatalf("the cap ended the first connection too: exit %d\n%s", res.code, res.out)
+	default:
+	}
+	must(t, "", "exec", server, "pkill", "-f", "^sleep 100$")
+	<-first
 }
 
 // testGitSignature commits with se-sign-git, alone and with se-sign.prefer (every device at
