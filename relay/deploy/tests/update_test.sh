@@ -8,9 +8,10 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 deploy=$(cd "$here/.." && pwd)
+[ "$(uname)" = Linux ] || { echo "SKIP: the updater is for Linux"; exit 0; }
 for t in git ssh-keygen tar; do command -v $t >/dev/null || { echo "SKIP: no $t"; exit 0; }; done
 [ -x /usr/bin/ssh-keygen ] || { echo "SKIP: no /usr/bin/ssh-keygen"; exit 0; }
-date -d @0 >/dev/null 2>&1 || { echo "SKIP: the updater needs GNU date (Linux)"; exit 0; }
+date -d @0 >/dev/null 2>&1 || { echo "SKIP: the updater needs GNU date"; exit 0; }
 unset SSH_AUTH_SOCK
 umask 022
 
