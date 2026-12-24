@@ -1,11 +1,16 @@
 # SE Sign relay updates. Install at /etc/systemd/system/se-sign-update.service.
 # se-sign-update.timer starts it. `se-sign-update enable <commit>` turns the timer on.
-# Two halves:
-#   ExecStart runs as a dynamic user with no privileges. It fetches the branch, checks that a
-#   key in the pinned /etc/se-sign/update/allowed_signers signed the newest commit, and builds it
-#   into /var/lib/se-sign-update/stage.
-#   ExecStartPost runs as root ("+"), only after a good build. It waits until no request is
-#   pending, swaps the files, restarts the relay, and rolls back if the relay does not stay up.
+# The steps ("+" runs as root):
+#   recover   rolls back an install that a power loss interrupted.
+#   fetch     starts a sandbox with its own dynamic user (se-sign-update-check.service). It fetches
+#             the branch and checks the newest commit: a release, signed by a key in the pinned
+#             /etc/se-sign/update/allowed_signers. Root keeps a copy of the checked source.
+#   build     runs as the dynamic user of this service. It builds the relay from that copy into
+#             /var/lib/se-sign-update/stage.
+#   install   runs only after a good build. It waits until no request is pending, swaps the files,
+#             restarts the relay, and rolls back if the relay does not stay up.
+#   finish    always runs, also after a failure or a stop. It rolls back an interrupted install and
+#             records the result for "se-sign-update status".
 [Unit]
 Description=SE Sign relay update from signed commits
 After=network-online.target
@@ -18,19 +23,21 @@ DynamicUser=yes
 StateDirectory=se-sign-update
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/se-sign-update
-Environment=HOME=/var/lib/se-sign-update
-Environment=GOPATH=/var/lib/se-sign-update/go
-Environment=GOCACHE=/var/lib/se-sign-update/go-cache
 Environment=PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre=+/usr/local/sbin/se-sign-update recover
+ExecStartPre=+/usr/local/sbin/se-sign-update fetch
 ExecStart=/usr/local/sbin/se-sign-update build
 ExecStartPost=+/usr/local/sbin/se-sign-update install
+ExecStopPost=+/usr/local/sbin/se-sign-update finish
 # The install half may wait up to 30 minutes for the relay to have no pending request.
 TimeoutStartSec=1h
+# "finish" can restart the relay and wait until it answers.
+TimeoutStopSec=3min
 Nice=10
 IOSchedulingClass=idle
 
 # DynamicUser= already sets ProtectSystem=strict, PrivateTmp=, NoNewPrivileges=, and
-# RestrictSUIDSGID=. None of these apply to the "+" line.
+# RestrictSUIDSGID=. None of these apply to the "+" lines.
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
