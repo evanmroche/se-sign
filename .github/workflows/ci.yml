@@ -214,8 +214,10 @@ jobs:
       - name: Shell tests
         run: .github/scripts/shell-tests.sh
       - name: Test the core package against this relay
+        timeout-minutes: 20 # A test that waits for a person must not use the time of the whole job.
         working-directory: app/AgentSignCore
         env:
+          NSUnbufferedIO: "YES" # Without it, a test that hangs leaves no test output in the log.
           AGENT_SIGN_RELAY_BIN: ${{ runner.temp }}/bin/agent-sign
           AGENT_SIGN_GIT_BIN: ${{ runner.temp }}/bin/agent-sign-git
         run: |
