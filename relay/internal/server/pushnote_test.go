@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
 )
 
 // scriptPusher gives set results. With hang, Send waits for the end of its context or for free.
@@ -34,7 +34,7 @@ func (p *scriptPusher) Clear(ctx context.Context, env, token string, n apns.Noti
 	return p.clearErr
 }
 
-// The relay keeps the result of each push of a request, for se-sign health and the alerts.
+// The relay keeps the result of each push of a request, for agent-sign health and the alerts.
 func TestPushResultsAreNoted(t *testing.T) {
 	const dev = "16 Pro"
 	dead := fmt.Errorf("apns: status 410: %w", apns.ErrUnregistered)

@@ -1,17 +1,17 @@
-# The server (the SSH target), as far as SE Sign sees it: Debian 13 with OpenSSH 10, root login
+# The server (the SSH target), as far as Agent Sign sees it: Debian 13 with OpenSSH 10, root login
 # by key, and the session cap from contrib/host.
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server iproute2 procps curl ca-certificates \
- && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd /root/.ssh /etc/se-sign && chmod 700 /root/.ssh
+ && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd /root/.ssh /etc/agent-sign && chmod 700 /root/.ssh
 # start-server keeps sshd's log in a file (no journald in a container). A journalctl shim reads it
 # for the cap.
 # The cap pins PATH, so the shim goes where journalctl normally is.
 RUN printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nLogLevel INFO\n' > /etc/ssh/sshd_config.d/10-test.conf
-# The normal user of contrib/host/60-se-sign.conf. The root setup does not use it.
+# The normal user of contrib/host/60-agent-sign.conf. The root setup does not use it.
 RUN useradd -m -s /bin/bash deploy
-COPY 60-se-sign.conf /etc/ssh/sshd_config.d/60-se-sign.conf
+COPY 60-agent-sign.conf /etc/ssh/sshd_config.d/60-agent-sign.conf
 COPY journalctl-shim /usr/bin/journalctl
 COPY start-server /usr/local/sbin/start-server
-COPY se-sign-session-cap /usr/local/sbin/se-sign-session-cap
-COPY session-cap.conf /etc/se-sign/session-cap.conf
+COPY agent-sign-session-cap /usr/local/sbin/agent-sign-session-cap
+COPY session-cap.conf /etc/agent-sign/session-cap.conf
 CMD ["/usr/local/sbin/start-server"]

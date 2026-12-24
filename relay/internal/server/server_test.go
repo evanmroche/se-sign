@@ -30,7 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 type syncBuf struct {
@@ -130,8 +130,8 @@ func x963(k *ecdsa.PublicKey) string {
 
 func (h *harness) pairBody(code string) []byte {
 	return h.pairBodyKeys(code, map[string]string{
-		"login": authorizedLine(h.loginPub, "iphone-se-sign-login"),
-		"git":   authorizedLine(h.gitPub, "iphone-se-sign-git"),
+		"login": authorizedLine(h.loginPub, "iphone-agent-sign-login"),
+		"git":   authorizedLine(h.gitPub, "iphone-agent-sign-git"),
 	})
 }
 
@@ -154,7 +154,7 @@ func (h *harness) newLink() (ed25519.PublicKey, string) {
 		h.t.Fatal(err)
 	}
 	u, err := url.Parse(link)
-	if err != nil || u.Scheme != "sesign" || u.Host != "pair" {
+	if err != nil || u.Scheme != "agentsign" || u.Host != "pair" {
 		h.t.Fatalf("bad link %q", link)
 	}
 	q := u.Query()
@@ -203,16 +203,16 @@ func (h *harness) headers(method, path string, body []byte, o authOpts) http.Hea
 	}
 	ts := strconv.FormatInt(o.time, 10)
 	bs := sha256.Sum256(body)
-	msg := "se-sign-phone-v1\n" + method + "\n" + path + "\n" + ts + "\n" + o.nonce + "\n" + hex.EncodeToString(bs[:])
+	msg := "agent-sign-phone-v1\n" + method + "\n" + path + "\n" + ts + "\n" + o.nonce + "\n" + hex.EncodeToString(bs[:])
 	sum := sha256.Sum256([]byte(msg))
 	der, err := ecdsa.SignASN1(rand.Reader, o.key, sum[:])
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	hd := http.Header{}
-	hd.Set("SE-Sign-Time", ts)
-	hd.Set("SE-Sign-Nonce", o.nonce)
-	hd.Set("SE-Sign-Auth", base64.StdEncoding.EncodeToString(der))
+	hd.Set("Agent-Sign-Time", ts)
+	hd.Set("Agent-Sign-Nonce", o.nonce)
+	hd.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 	return hd
 }
 
@@ -232,7 +232,7 @@ func (h *harness) raw(method, path string, body []byte, hd http.Header) (int, []
 	if resp.Header.Get("Content-Type") != "application/json" {
 		h.t.Fatalf("%s %s: content type %q", method, path, resp.Header.Get("Content-Type"))
 	}
-	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("SE-Sign-Signature"))
+	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("Agent-Sign-Signature"))
 	if err != nil {
 		h.t.Fatalf("%s %s: no signature header", method, path)
 	}
@@ -240,7 +240,7 @@ func (h *harness) raw(method, path string, body []byte, hd http.Header) (int, []
 	if pub == nil {
 		pub = h.s.PublicKey()
 	}
-	if !ed25519.Verify(pub, []byte("se-sign-relay-v1\n"+path+"\n"+string(b)), sig) {
+	if !ed25519.Verify(pub, []byte("agent-sign-relay-v1\n"+path+"\n"+string(b)), sig) {
 		h.t.Fatalf("%s %s: relay signature does not verify", method, path)
 	}
 	return resp.StatusCode, b
@@ -358,8 +358,8 @@ func TestAgentProtocol(t *testing.T) {
 		t.Fatalf("list: %v %v", keys, err)
 	}
 	// Sorted by name: git, then login.
-	if !bytes.Equal(keys[0].Blob, h.gitPub.Marshal()) || keys[0].Comment != "iphone-se-sign-git" ||
-		!bytes.Equal(keys[1].Blob, h.loginPub.Marshal()) || keys[1].Comment != "iphone-se-sign-login" {
+	if !bytes.Equal(keys[0].Blob, h.gitPub.Marshal()) || keys[0].Comment != "iphone-agent-sign-git" ||
+		!bytes.Equal(keys[1].Blob, h.loginPub.Marshal()) || keys[1].Comment != "iphone-agent-sign-login" {
 		t.Fatalf("keys: %+v", keys)
 	}
 	if err := c.Add(agent.AddedKey{PrivateKey: p256(t)}); err == nil {
@@ -678,7 +678,7 @@ func TestUnpairAndControl(t *testing.T) {
 		}
 		return r
 	}
-	if r := call("pair"); !r.OK || !strings.HasPrefix(r.Link, "sesign://pair?v=1&name=test-relay&url=https%3A%2F%2Fsigner.test&key=") {
+	if r := call("pair"); !r.OK || !strings.HasPrefix(r.Link, "agentsign://pair?v=1&name=test-relay&url=https%3A%2F%2Fsigner.test&key=") {
 		t.Fatalf("pair: %+v", r)
 	}
 	if r := call("bogus"); r.OK {
@@ -918,16 +918,16 @@ func TestAnyKeyName(t *testing.T) {
 	work := p256(t)
 	workPub, _ := ssh.NewPublicKey(&work.PublicKey)
 	body := h.pairBodyKeys(code, map[string]string{
-		"login": authorizedLine(h.loginPub, "iphone-se-sign-login"),
-		"git":   authorizedLine(h.gitPub, "iphone-se-sign-git"),
-		"work":  authorizedLine(workPub, "iphone-se-sign-work"),
+		"login": authorizedLine(h.loginPub, "iphone-agent-sign-login"),
+		"git":   authorizedLine(h.gitPub, "iphone-agent-sign-git"),
+		"work":  authorizedLine(workPub, "iphone-agent-sign-work"),
 	})
 	if st, b := h.raw("POST", "/v1/pair", body, nil); st != 200 {
 		t.Fatalf("pair: %d %s", st, b)
 	}
 	c := h.client()
 	keys, err := c.List()
-	if err != nil || len(keys) != 3 || keys[2].Comment != "iphone-se-sign-work" || !bytes.Equal(keys[2].Blob, workPub.Marshal()) {
+	if err != nil || len(keys) != 3 || keys[2].Comment != "iphone-agent-sign-work" || !bytes.Equal(keys[2].Blob, workPub.Marshal()) {
 		t.Fatalf("list: %v %v", keys, err)
 	}
 	data := []byte("work data")

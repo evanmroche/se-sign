@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // certAnySetup pairs a phone with ssh-ca and a desk with yk-ca.

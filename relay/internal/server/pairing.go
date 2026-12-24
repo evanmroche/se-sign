@@ -52,7 +52,7 @@ type Device struct {
 // appliedCall is one call that changed the device's entry.
 type appliedCall struct {
 	Nonce string `json:"nonce"` // b64url
-	Time  int64  `json:"time"`  // the SE-Sign-Time of the call
+	Time  int64  `json:"time"`  // the Agent-Sign-Time of the call
 }
 
 // pushOff is the push failure that made the relay drop a token.

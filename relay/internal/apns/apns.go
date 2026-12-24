@@ -1,4 +1,4 @@
-// Package apns sends SE Sign alerts through Apple Push Notification service
+// Package apns sends Agent Sign alerts through Apple Push Notification service
 // with token (JWT) authentication.
 package apns
 
@@ -266,12 +266,12 @@ func ClearBody(n Notification) ([]byte, error) {
 func Body(n Notification) ([]byte, error) {
 	return json.Marshal(payload{
 		APS: aps{
-			Alert:             alert{Title: "SE Sign", Body: "New request from " + n.RelayName},
+			Alert:             alert{Title: "Agent Sign", Body: "New request from " + n.RelayName},
 			Sound:             "default",
 			MutableContent:    1,
 			InterruptionLevel: "time-sensitive",
 			Category:          "SIGN_REQUEST",
-			ThreadID:          "se-sign",
+			ThreadID:          "agent-sign",
 		},
 		RID: n.ID,
 		RK:  n.RK,

@@ -43,7 +43,7 @@ func (c cancelAfter) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // A dead device token is reported as such, also when the caller gives up at the same moment.
 func TestCancelDoesNotHideADeadToken(t *testing.T) {
-	c := New(testKey(t), "KID", "TEAM", "com.example.sesign")
+	c := New(testKey(t), "KID", "TEAM", "com.example.agentsign")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c.HTTP = &http.Client{Transport: cancelAfter{gone{}, cancel}}
@@ -99,7 +99,7 @@ func TestParallelRefusalsShareOneNewToken(t *testing.T) {
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	defer srv.Close()
-	c := New(testKey(t), "KID", "TEAM", "com.example.sesign")
+	c := New(testKey(t), "KID", "TEAM", "com.example.agentsign")
 	c.DevURL = srv.URL
 	c.HTTP = srv.Client()
 

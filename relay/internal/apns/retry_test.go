@@ -48,7 +48,7 @@ func fakeAPNs(t *testing.T, answers ...answer) (c *Client, tokens func() []strin
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	c = New(testKey(t), "KID", "TEAM", "com.example.sesign")
+	c = New(testKey(t), "KID", "TEAM", "com.example.agentsign")
 	c.DevURL = srv.URL
 	c.HTTP = srv.Client()
 	return c, func() []string {
@@ -144,7 +144,7 @@ func deadConnClient(t *testing.T, setup ...func(*http.Transport)) (c *Client, co
 	t.Helper()
 	fake, _ := fakeAPNs(t)
 	proxy, kill, conns := silentProxy(t, strings.TrimPrefix(fake.DevURL, "https://"))
-	c = New(testKey(t), "KID", "TEAM", "com.example.sesign")
+	c = New(testKey(t), "KID", "TEAM", "com.example.agentsign")
 	c.DevURL = proxy
 	tr := c.HTTP.Transport.(*http.Transport)
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}

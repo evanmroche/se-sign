@@ -40,7 +40,7 @@ func (r Relay) RK() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// ParseLink reads the link that `se-sign pair` prints, and returns the relay and the one-time code.
+// ParseLink reads the link that `agent-sign pair` prints, and returns the relay and the one-time code.
 func ParseLink(link string) (Relay, string, error) {
 	u, err := url.Parse(link)
 	if err != nil {
@@ -48,7 +48,7 @@ func ParseLink(link string) (Relay, string, error) {
 	}
 	q := u.Query()
 	key, err := base64.RawURLEncoding.DecodeString(q.Get("key"))
-	if err != nil || len(key) != ed25519.PublicKeySize || u.Scheme != "sesign" || u.Host != "pair" || q.Get("v") != "1" {
+	if err != nil || len(key) != ed25519.PublicKeySize || u.Scheme != "agentsign" || u.Host != "pair" || q.Get("v") != "1" {
 		return Relay{}, "", fmt.Errorf("bad pairing link %q", link)
 	}
 	return Relay{Name: q.Get("name"), URL: q.Get("url"), Key: key}, q.Get("code"), nil
@@ -94,7 +94,7 @@ func (p *Phone) Public(name string) ssh.PublicKey {
 
 // Line returns the authorized_keys line of the named key.
 func (p *Phone) Line(name string) string {
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(p.Public(name)))) + " iphone-se-sign-" + name
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(p.Public(name)))) + " iphone-agent-sign-" + name
 }
 
 // Lines returns the key set that pairing and POST /v1/keys send.
@@ -109,9 +109,9 @@ func (p *Phone) Lines() map[string]string {
 // AuthText returns the bytes that the transport key signs for one call.
 func AuthText(version int, rk, method, path, ts, nonce string, body []byte) []byte {
 	sum := sha256.Sum256(body)
-	fields := []string{"se-sign-phone-v1"}
+	fields := []string{"agent-sign-phone-v1"}
 	if version == 2 {
-		fields = []string{"se-sign-phone-v2", rk}
+		fields = []string{"agent-sign-phone-v2", rk}
 	}
 	fields = append(fields, method, path, ts, nonce, hex.EncodeToString(sum[:]))
 	return []byte(strings.Join(fields, "\n"))
@@ -129,9 +129,9 @@ func (p *Phone) Header(version int, method, path string, body []byte) (http.Head
 		return nil, err
 	}
 	h := http.Header{}
-	h.Set("SE-Sign-Time", ts)
-	h.Set("SE-Sign-Nonce", nonce)
-	h.Set("SE-Sign-Auth", base64.StdEncoding.EncodeToString(der))
+	h.Set("Agent-Sign-Time", ts)
+	h.Set("Agent-Sign-Nonce", nonce)
+	h.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 	return h, nil
 }
 
@@ -155,8 +155,8 @@ func (p *Phone) Send(method, path string, body []byte, h http.Header) (int, []by
 	if err != nil {
 		return 0, nil, err
 	}
-	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("SE-Sign-Signature"))
-	if err != nil || !ed25519.Verify(p.Relay.Key, []byte("se-sign-relay-v1\n"+path+"\n"+string(b)), sig) {
+	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("Agent-Sign-Signature"))
+	if err != nil || !ed25519.Verify(p.Relay.Key, []byte("agent-sign-relay-v1\n"+path+"\n"+string(b)), sig) {
 		return 0, nil, fmt.Errorf("%s %s: the relay key did not sign the response (HTTP %d)", method, path, resp.StatusCode)
 	}
 	return resp.StatusCode, b, nil
@@ -426,7 +426,7 @@ func (p *Phone) SignCert(r Request, life time.Duration, once bool) (blob []byte,
 	}
 	now := time.Now()
 	until = now.Add(life).Unix()
-	id := fmt.Sprintf("se-sign %s req=%s until=%d", p.Relay.Name, r.ID, until)
+	id := fmt.Sprintf("agent-sign %s req=%s until=%d", p.Relay.Name, r.ID, until)
 	if once {
 		id += " once"
 	}
@@ -437,7 +437,7 @@ func (p *Phone) SignCert(r Request, life time.Duration, once bool) (blob []byte,
 		Serial:          binary.BigEndian.Uint64(serial),
 		CertType:        ssh.UserCert,
 		KeyId:           id,
-		ValidPrincipals: []string{"se-sign-" + p.Relay.Name},
+		ValidPrincipals: []string{"agent-sign-" + p.Relay.Name},
 		ValidAfter:      uint64(now.Unix() - 60),
 		ValidBefore:     uint64(until),
 		Permissions:     ssh.Permissions{Extensions: map[string]string{"permit-pty": ""}},

@@ -1,6 +1,6 @@
-# Operate SE Sign
+# Operate Agent Sign
 
-This guide is for the person who runs SE Sign. It says how to install it, update it, keep it
+This guide is for the person who runs Agent Sign. It says how to install it, update it, keep it
 healthy, and recover after a loss. The examples use these names. Replace them with yours.
 
 | Name | Example |
@@ -32,7 +32,7 @@ Contents:
 Do the parts in this order. Each part links to its full steps.
 
 1. **Tools.** On the Mac, install Xcode, XcodeGen, and Go 1.26.12 or later. Clone the repo.
-2. **Settings.** Copy `app/build.env.example` to `~/.config/se-sign/build.env` and put in your
+2. **Settings.** Copy `app/build.env.example` to `~/.config/agent-sign/build.env` and put in your
    values.
 3. **iPhone app.** Run `./install.sh --phone`. Open the app, allow notifications, and create the
    keys.
@@ -43,7 +43,7 @@ Do the parts in this order. Each part links to its full steps.
 
    ```sh
    relay/deploy/build.sh
-   scp -r relay/dist/se-sign-*-linux-amd64 build-vm:
+   scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:
    # on the server, in that folder:
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
@@ -56,11 +56,11 @@ Do the parts in this order. Each part links to its full steps.
 
    `{"error":"unauthorized"}` is the right answer. "Troubleshooting" explains the others.
 7. **Push.** Do the steps in [relay/README.md](../relay/README.md#push).
-8. **Pair the phone.** Run `sudo se-sign pair` on the server and open the link in SE Sign. Compare
+8. **Pair the phone.** Run `sudo agent-sign pair` on the server and open the link in Agent Sign. Compare
    the relay's name, URL, and `rk` before you tap **Pair**. The journal has the `rk` in the line
    that the relay writes at its start.
 9. **Mac, optional.** Run `./install.sh --mac`, then pair it with a new link:
-   `~/.local/bin/se-sign-desk pair '<link>'`.
+   `~/.local/bin/agent-sign-desk pair '<link>'`.
 10. **Install the public keys.** Tap a key in the app to copy its line. "Where each key is trusted"
     lists the places.
 11. **SSH for a chosen time, optional.** Install the unlock helper and the session cap
@@ -68,19 +68,19 @@ Do the parts in this order. Each part links to its full steps.
 12. **Test.** As the agent user, in a new login:
 
     ```sh
-    export SSH_AUTH_SOCK=/run/se-sign/agent.sock
+    export SSH_AUTH_SOCK=/run/agent-sign/agent.sock
     ssh-add -l                                  # lists the paired keys
-    se-sign-git-setup
+    agent-sign-git-setup
     git commit --allow-empty -S -m "Test"       # in a scratch repo
     ```
 
-13. **Second way in.** Make sure that you can reach every server without SE Sign. See
+13. **Second way in.** Make sure that you can reach every server without Agent Sign. See
     "A second way in".
 14. **Backup and monitoring.** Set up both. See the sections below.
 
 ## Upgrade from the version before
 
-This is the upgrade from a version with no `se-sign health` command (public commit `eb6cf25` or
+This is the upgrade from a version with no `agent-sign health` command (public commit `eb6cf25` or
 older). You do not have to pair again. All stored files load as they are.
 
 The order is: **relays first, then the desk, then the phone.** A new relay accepts the old apps. The
@@ -93,13 +93,13 @@ session cap and the unlock helper are separate scripts, and you install them aft
    another value, the new relay does not start:
 
    ```sh
-   grep timeout_seconds /etc/se-sign/config.json
+   grep timeout_seconds /etc/agent-sign/config.json
    ```
 
 3. Look at `name` and `url`. The name must be 1 to 32 of `a-z`, `0-9`, and `-`. The URL must be
    `https` with no path. Other values load, but you cannot pair a device with them. Do not change
    the name now, because then each device must pair again.
-4. If you run `se-sign serve` with a unit of your own, run it as the user that owns the state
+4. If you run `agent-sign serve` with a unit of your own, run it as the user that owns the state
    folder. As root on a folder of another user, it now stops.
 5. Make sure that you have a second way in to your servers.
 
@@ -129,12 +129,12 @@ first, because the earlier updater gives a failed build no second try:
    go env GOTOOLCHAIN      # "local" cannot download a newer Go
    ```
 
-2. Update: `sudo se-sign-update now`.
+2. Update: `sudo agent-sign-update now`.
 3. If the build failed, fix Go. Then clear the mark and try again:
 
    ```sh
-   sudo rm -f /var/lib/private/se-sign-update/build-failed
-   sudo se-sign-update now
+   sudo rm -f /var/lib/private/agent-sign-update/build-failed
+   sudo agent-sign-update now
    ```
 
 **A relay on a Mac.** In the clone, on a clean `main`:
@@ -149,10 +149,10 @@ It needs Go 1.26.12 or later (`brew upgrade go`).
 **Check each relay** (with no `sudo` on a Mac):
 
 ```sh
-se-sign version            # the new commit
-sudo se-sign health        # ok
-sudo se-sign devices       # the same devices and keys as before
-sudo se-sign-update status # Linux with automatic updates: "Last check: ..., ok"
+agent-sign version            # the new commit
+sudo agent-sign health        # ok
+sudo agent-sign devices       # the same devices and keys as before
+sudo agent-sign-update status # Linux with automatic updates: "Last check: ..., ok"
 ```
 
 Then make one login or one signed commit, and approve it with the old app.
@@ -165,29 +165,29 @@ minutes at most, not 4 hours. Set the same `ONCE_MAX` in both files.
 1. On each SSH server, from the `contrib` folder of the release:
 
    ```sh
-   sudo install -m 0755 host/se-sign-session-cap /usr/local/sbin/
-   sudo install -m 0644 host/se-sign-session-cap.service host/se-sign-session-cap.timer /etc/systemd/system/
-   echo ONCE_MAX=900 | sudo tee -a /etc/se-sign/session-cap.conf
+   sudo install -m 0755 host/agent-sign-session-cap /usr/local/sbin/
+   sudo install -m 0644 host/agent-sign-session-cap.service host/agent-sign-session-cap.timer /etc/systemd/system/
+   echo ONCE_MAX=900 | sudo tee -a /etc/agent-sign/session-cap.conf
    sudo systemctl daemon-reload
-   sudo se-sign-session-cap --dry-run
+   sudo agent-sign-session-cap --dry-run
    ```
 
    The last command must exit with 0 and print no warning.
-2. On the relay machine, install `vm/se-sign-unlock` and `vm/50-se-sign.conf` again. Keep your own
+2. On the relay machine, install `vm/agent-sign-unlock` and `vm/50-agent-sign.conf` again. Keep your own
    `HostName`, `User`, and `Port` in the stanza.
-3. When `/etc/se-sign/unlock.conf` has `ONCE_MAX=14700`, change it to `900`. Else the helper prints
+3. When `/etc/agent-sign/unlock.conf` has `ONCE_MAX=14700`, change it to `900`. Else the helper prints
    an end time that the server does not give.
-4. Test: `se-sign-unlock`, then `ssh server true`, then `se-sign-lock`.
+4. Test: `agent-sign-unlock`, then `ssh server true`, then `agent-sign-lock`.
 
 ### 3. The desk
 
 1. In the clone on the Mac: `git pull --ff-only`, then `./install.sh --mac`. Or use **Check for
    updates** in the desk's settings.
 2. Check that the menu says **Watching** with all your relays.
-3. Run `~/.local/bin/se-sign-desk list`. It must show the same relays and keys as before.
+3. Run `~/.local/bin/agent-sign-desk list`. It must show the same relays and keys as before.
 4. Make a signed commit and approve it on the desk.
 
-From this version on, the desk installs only a commit with the subject `SE Sign release: ...`.
+From this version on, the desk installs only a commit with the subject `Agent Sign release: ...`.
 
 ### 4. The phone
 
@@ -205,14 +205,14 @@ new request signatures. Read the next section before you go back to an earlier v
 | Part | How |
 |------|-----|
 | Linux relay, after `install.sh` | `sudo ./install.sh --rollback` in the bundle folder |
-| Linux relay, after an automatic update | `sudo se-sign-update rollback`. It skips that release and waits for a newer one. |
+| Linux relay, after an automatic update | `sudo agent-sign-update rollback`. It skips that release and waits for a newer one. |
 | Mac relay | Check out the earlier commit and run `./install.sh --relay` |
 | Desk | Check out the earlier commit and run `./install.sh --mac`. After an update that the desk installed itself, it goes back alone when the new app crashes 3 times at its start. |
 | Phone | Check out the earlier commit and run `./install.sh --phone` |
 
 - With automatic updates on, the next check can install the newest release again after a manual
-  rollback. Run `sudo se-sign-update disable` first.
-- `se-sign-update rollback` can go back only when the last update was an automatic one. After
+  rollback. Run `sudo agent-sign-update disable` first.
+- `agent-sign-update rollback` can go back only when the last update was an automatic one. After
   `install.sh`, use `install.sh --rollback`.
 - **A relay from before request signatures version 2:** it works with a new device in the first hour
   after the update. Later, the device gets `unauthorized`. Update the relay again, or pair the
@@ -226,9 +226,9 @@ new request signatures. Read the next section before you go back to an earlier v
 
 | What | Linux | macOS |
 |------|-------|-------|
-| The relay's identity and devices | `/var/lib/se-sign/relay.key` and `pairing.json`, always together | the same files in `~/.local/state/se-sign/` |
-| The config | `/etc/se-sign/` | `~/.config/se-sign/config.json` |
-| The APNs key | `/etc/se-sign/apns.p8` | `~/.config/se-sign/apns.p8` |
+| The relay's identity and devices | `/var/lib/agent-sign/relay.key` and `pairing.json`, always together | the same files in `~/.local/state/agent-sign/` |
+| The config | `/etc/agent-sign/` | `~/.config/agent-sign/config.json` |
+| The APNs key | `/etc/agent-sign/apns.p8` | `~/.config/agent-sign/apns.p8` |
 
 **The backup is a secret.** Whoever has `relay.key` can act as your relay. Whoever has `apns.p8` can
 send notifications to your app. Neither can sign a login or a commit.
@@ -239,16 +239,16 @@ why you need a second device or a second way in.
 Make the backup while the relay runs, on Linux:
 
 ```sh
-sudo sh -c 'umask 077; tar -C / -czf /root/se-sign-backup.tgz --exclude=etc/se-sign/update etc/se-sign var/lib/se-sign'
+sudo sh -c 'umask 077; tar -C / -czf /root/agent-sign-backup.tgz --exclude=etc/agent-sign/update etc/agent-sign var/lib/agent-sign'
 ```
 
 On a Mac:
 
 ```sh
-(umask 077; tar -C ~ -czf ~/se-sign-backup.tgz .config/se-sign/config.json .local/state/se-sign/relay.key .local/state/se-sign/pairing.json)
+(umask 077; tar -C ~ -czf ~/agent-sign-backup.tgz .config/agent-sign/config.json .local/state/agent-sign/relay.key .local/state/agent-sign/pairing.json)
 ```
 
-Add `.config/se-sign/apns.p8` on a Mac with push. Move the file to an encrypted place and delete the
+Add `.config/agent-sign/apns.p8` on a Mac with push. Move the file to an encrypted place and delete the
 copy on the machine. Make a new backup after you pair or unpair a device, and after a key change.
 
 ### Restore on a Linux server
@@ -258,16 +258,16 @@ copy on the machine. Make a new backup after you pair or unpair a device, and af
    systemd gives the files to the right user:
 
    ```sh
-   sudo tar -C / -xzpf se-sign-backup.tgz
+   sudo tar -C / -xzpf agent-sign-backup.tgz
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
 
 3. Point the relay's https name at the new server.
-4. Check it: `sudo se-sign health`, then `sudo se-sign devices`.
+4. Check it: `sudo agent-sign health`, then `sudo agent-sign devices`.
 5. **Compare the list with the devices that you have now.** A device that you unpaired after the
    backup is back. Unpair it again.
 6. On each device, send the keys again, because a key change after the backup is lost. On the
-   iPhone: hold the relay, then **Send keys again**. On the desk: `se-sign-desk key sync`.
+   iPhone: hold the relay, then **Send keys again**. On the desk: `agent-sign-desk key sync`.
 7. Turn automatic updates on again, if you use them.
 
 ### Restore on a Mac
@@ -280,21 +280,21 @@ The relay does not start, and the journal says that `relay.key` is missing. A ne
 identity, so each device must pair again:
 
 ```sh
-sudo systemctl stop se-sign
-sudo rm /var/lib/se-sign/pairing.json
-sudo systemctl start se-sign
+sudo systemctl stop agent-sign
+sudo rm /var/lib/agent-sign/pairing.json
+sudo systemctl start agent-sign
 ```
 
 On each device, forget the old relay first. On the iPhone, swipe the relay to the left and tap
-**Forget**. On the desk, run `se-sign-desk forget <relay>`. Then run `sudo se-sign pair` and open
+**Forget**. On the desk, run `agent-sign-desk forget <relay>`. Then run `sudo agent-sign pair` and open
 the link. The signing keys stay the same, so you change nothing on servers or GitHub.
 
 ## A second way in
 
-SE Sign can fail: a broken phone, a dead relay, no internet. Do not let it be the only way to your
+Agent Sign can fail: a broken phone, a dead relay, no internet. Do not let it be the only way to your
 servers.
 
-- Keep one more login for each server that does not use SE Sign. Examples are a second hardware key,
+- Keep one more login for each server that does not use Agent Sign. Examples are a second hardware key,
   or the console of your hosting provider.
 - Do not store that key on a machine where agents run.
 - Pair a second device (the iPhone and a Mac), and install the public keys of both.
@@ -310,13 +310,13 @@ the places in this table, so these are the places to change when a key is lost o
 | Key | Places |
 |-----|--------|
 | `login`, `login-<label>`, `mac-login`, `yk-login` | `authorized_keys` on each server. GitHub, "Authentication keys". `LOGIN_FP_FILE` of the session cap. |
-| `git`, `git-<label>`, `mac-git`, `yk-git` | GitHub, "Signing keys". The `allowed_signers` file of each repo that has one. `user.signingkey` in git configs (`se-sign-git-setup` writes it). |
-| `ssh-ca`, `ssh-ca-<label>`, `yk-ca` | The `cert-authority` line in `authorized_keys`. The fingerprint in `/etc/se-sign/ca.fp`. |
+| `git`, `git-<label>`, `mac-git`, `yk-git` | GitHub, "Signing keys". The `allowed_signers` file of each repo that has one. `user.signingkey` in git configs (`agent-sign-git-setup` writes it). |
+| `ssh-ca`, `ssh-ca-<label>`, `yk-ca` | The `cert-authority` line in `authorized_keys`. The fingerprint in `/etc/agent-sign/ca.fp`. |
 | Any `yk-` key | Look in all of these places. One YubiKey key can sign both logins and commits. |
 
 For this repo, the updaters hold a pinned copy of `allowed_signers`. It is in
-`/etc/se-sign/update/allowed_signers` on a Linux relay, and in
-`~/.config/se-sign/desk/allowed_signers` on the Mac.
+`/etc/agent-sign/update/allowed_signers` on a Linux relay, and in
+`~/.config/agent-sign/desk/allowed_signers` on the Mac.
 
 ## Lost phone, Mac, or YubiKey
 
@@ -325,15 +325,15 @@ Do the steps in this order. The first steps stop the most.
 1. **Unpair the device on each relay.** Its requests fail at once, and the relay refuses its calls:
 
    ```sh
-   sudo se-sign devices
-   sudo se-sign unpair "iPhone"
+   sudo agent-sign devices
+   sudo agent-sign unpair "iPhone"
    ```
 
    When the command says that it could not save, free disk space and run it again.
 2. **Take away its trust.** Remove its keys from every place in the table above.
 3. **End open sessions.** A certificate that was signed before stays valid until its end time, 8
    hours at most. Removing the `cert-authority` line stops new logins at once. It does not end an
-   open connection. On the relay machine, run `se-sign-lock` as the agent user. On the server, list
+   open connection. On the relay machine, run `agent-sign-lock` as the agent user. On the server, list
    what is left and end it:
 
    ```sh
@@ -355,18 +355,18 @@ backup:
 3. Pair each relay, and install the new public keys.
 
 **Mac.** Unpair `mac-desk` and remove the `mac-` keys. When a relay ran on that Mac, its `relay.key`
-is lost too. Forget that relay on every device. Copies of `~/.config/se-sign/desk` do not work on
+is lost too. Forget that relay on every device. Copies of `~/.config/agent-sign/desk` do not work on
 another Mac, because its keys load only in the Secure Enclave of the old one. Pair the new Mac as a
 new device.
 
 **YubiKey.** Remove the `yk-` keys from every place. Then remove them from the desk:
 
 ```sh
-se-sign-desk key remove yk-git --confirm yk-git
+agent-sign-desk key remove yk-git --confirm yk-git
 ```
 
 Do the same for `yk-login` and `yk-ca`. The desk does not remove its last key while a relay is
-paired. In that case, make a Mac key first (`se-sign-desk key new git`).
+paired. In that case, make a Mac key first (`agent-sign-desk key new git`).
 
 **The relay machine, when somebody else had root on it.** That person had `relay.key` and could read
 each request. They could not sign without your approval. Remove what your approvals gave: check
@@ -382,18 +382,18 @@ Replace a key when it is lost, after a change of your Face ID enrolment, or when
 This is the safe way, and it needs no gap. A label makes a second key of the same kind.
 
 1. Make the new key. On the iPhone: **New key…**, then the kind and a label, for example `2027`. The
-   key is `git-2027`. On the desk: `se-sign-desk key new git 2027`.
+   key is `git-2027`. On the desk: `agent-sign-desk key new git 2027`.
 2. Add its public key to every place in "Where each key is trusted".
-3. Use it. For git, set `user.signingkey`, because `se-sign-git-setup` takes only the key `git`:
+3. Use it. For git, set `user.signingkey`, because `agent-sign-git-setup` takes only the key `git`:
 
    ```sh
-   git config --global user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add -L | grep ' iphone-se-sign-git-2027$')"
+   git config --global user.signingkey "key::$(SSH_AUTH_SOCK=/run/agent-sign/agent.sock ssh-add -L | grep ' iphone-agent-sign-git-2027$')"
    ```
 
-   When `git config se-sign.prefer` prints a list, it wins over `user.signingkey`. Then set it too:
-   `git config --global se-sign.prefer yk-git,git-2027`.
+   When `git config agent-sign.prefer` prints a list, it wins over `user.signingkey`. Then set it too:
+   `git config --global agent-sign.prefer yk-git,git-2027`.
 
-   For certificates, set `CA_KEY=ssh-ca-2027` in `/etc/se-sign/unlock.conf`.
+   For certificates, set `CA_KEY=ssh-ca-2027` in `/etc/agent-sign/unlock.conf`.
 4. Test it.
 5. Remove the old key from every place, then delete it on the device.
 
@@ -405,10 +405,10 @@ GitHub do not.
 
 1. Tap **Replace all keys**.
 2. Install the new public keys in every place. Until then, the phone cannot log in anywhere.
-3. On each machine with git, run `se-sign-git-setup` again. On a Mac, also make `agent.env` again,
+3. On each machine with git, run `agent-sign-git-setup` again. On a Mac, also make `agent.env` again,
    if you use it.
 
-### A key that signs SE Sign releases
+### A key that signs Agent Sign releases
 
 The updaters trust a new key only after a release that an old key signed.
 
@@ -419,14 +419,14 @@ release.
 **Revoke a key:** delete its line, and make a release that a key that stays signs. Do not use
 `valid-before`, because the signer chooses the commit date.
 
-**Revoke at once on one relay:** delete the line from `/etc/se-sign/update/allowed_signers`, or run
-`sudo se-sign-update disable`. On the Mac, turn off **Install updates automatically**.
+**Revoke at once on one relay:** delete the line from `/etc/agent-sign/update/allowed_signers`, or run
+`sudo agent-sign-update disable`. On the Mac, turn off **Install updates automatically**.
 
 **All old keys are gone:** pin again by hand, for a commit that you trust and that the new key
 signed:
 
 ```sh
-sudo se-sign-update enable <commit>      # each Linux relay
+sudo agent-sign-update enable <commit>      # each Linux relay
 ./install.sh --mac --repin               # the Mac, with that commit checked out
 ```
 
@@ -439,23 +439,23 @@ and restart the relay. When push works, revoke the old key.
 
 Avoid a rename. The name is in the certificate principal and in the key ID. After a rename, change
 `principals=` in each `cert-authority` line and `RELAY_NAME` in `session-cap.conf`. Then pair each
-device again. `se-sign health` lists the devices that still have the old name.
+device again. `agent-sign health` lists the devices that still have the old name.
 
 ## Remove access
 
 | To stop | Do this |
 |---------|---------|
-| One window now | `se-sign-lock` on the relay machine, as the agent user |
+| One window now | `agent-sign-lock` on the relay machine, as the agent user |
 | All certificate logins to a server | Delete the `cert-authority` line there, then end the open sessions |
-| One device | `sudo se-sign unpair <device>`, then remove its keys |
-| Every device on a relay | `sudo se-sign unpair` |
-| One user of the relay's machine | `sudo gpasswd -d <user> se-sign`, then end that user's sessions. An open session keeps the group. |
-| Everything from one relay | `sudo systemctl disable --now se-sign` |
-| Updates | `sudo se-sign-update disable`, and the setting in the desk |
+| One device | `sudo agent-sign unpair <device>`, then remove its keys |
+| Every device on a relay | `sudo agent-sign unpair` |
+| One user of the relay's machine | `sudo gpasswd -d <user> agent-sign`, then end that user's sessions. An open session keeps the group. |
+| Everything from one relay | `sudo systemctl disable --now agent-sign` |
+| Updates | `sudo agent-sign-update disable`, and the setting in the desk |
 
 An unpair on the relay does not remove the relay from the device. On the iPhone, use **Forget**. The
-iPhone's **Forget** does not tell the relay, so run `se-sign unpair` too.
-`se-sign-desk forget <relay>` does both, and says what to do when the relay does not answer.
+iPhone's **Forget** does not tell the relay, so run `agent-sign unpair` too.
+`agent-sign-desk forget <relay>` does both, and says what to do when the relay does not answer.
 
 **After a window with root rights,** a session can have given itself lasting access. No time limit
 takes that away. Check `authorized_keys`, cron, and systemd units on the server. Use a target user
@@ -465,7 +465,7 @@ with no root rights where you can.
 
 ### Health
 
-`se-sign health` prints `ok` and exits 0, or prints one line for each problem and exits 1. It finds
+`agent-sign health` prints `ok` and exits 0, or prints one line for each problem and exits 1. It finds
 these problems:
 
 - The relay does not run.
@@ -482,24 +482,24 @@ refused.
 This example checks the relay each hour and sends an ntfy message. Put your own topic in the script:
 
 ```sh
-sudo tee /usr/local/sbin/se-sign-health-alert >/dev/null <<'SCRIPT'
+sudo tee /usr/local/sbin/agent-sign-health-alert >/dev/null <<'SCRIPT'
 #!/bin/sh
-/usr/local/bin/se-sign health && exit 0
-curl -sf -m 10 -d "SE Sign on $(hostname): run se-sign health" https://ntfy.example.com/my-topic >/dev/null
+/usr/local/bin/agent-sign health && exit 0
+curl -sf -m 10 -d "Agent Sign on $(hostname): run agent-sign health" https://ntfy.example.com/my-topic >/dev/null
 exit 1
 SCRIPT
-sudo chmod 0755 /usr/local/sbin/se-sign-health-alert
-sudo tee /etc/systemd/system/se-sign-health.service >/dev/null <<'UNIT'
+sudo chmod 0755 /usr/local/sbin/agent-sign-health-alert
+sudo tee /etc/systemd/system/agent-sign-health.service >/dev/null <<'UNIT'
 [Unit]
-Description=Check the SE Sign relay
+Description=Check the Agent Sign relay
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/se-sign-health-alert
+ExecStart=/usr/local/sbin/agent-sign-health-alert
 UNIT
-sudo tee /etc/systemd/system/se-sign-health.timer >/dev/null <<'UNIT'
+sudo tee /etc/systemd/system/agent-sign-health.timer >/dev/null <<'UNIT'
 [Unit]
-Description=Check the SE Sign relay each hour
+Description=Check the Agent Sign relay each hour
 
 [Timer]
 OnBootSec=5min
@@ -509,7 +509,7 @@ OnUnitActiveSec=1h
 WantedBy=timers.target
 UNIT
 sudo systemctl daemon-reload
-sudo systemctl enable --now se-sign-health.timer
+sudo systemctl enable --now agent-sign-health.timer
 ```
 
 Set `ntfy_url` in the relay's config too. The relay then sends a message at once for too many
@@ -517,8 +517,8 @@ requests and for push that fails. Set `NTFY_URL` in `session-cap.conf` for the s
 
 ### Look at these each month
 
-1. `sudo se-sign-update status` on each relay: a warning, a skipped commit, or an old last check.
-2. `sudo se-sign devices`: only devices that you know.
+1. `sudo agent-sign-update status` on each relay: a warning, a skipped commit, or an old last check.
+2. `sudo agent-sign devices`: only devices that you know.
 3. The iPhone app: it stops when its signing ends. An app from Xcode lasts as long as its
    provisioning profile, one year with a paid account. A TestFlight build lasts 90 days. Run
    `./install.sh --phone` before that.
@@ -530,11 +530,11 @@ requests and for push that fails. Set `NTFY_URL` in `session-cap.conf` for the s
 
 | Part | Where |
 |------|-------|
-| Relay, Linux | `sudo journalctl -u se-sign` |
-| Relay updates, Linux | `sudo journalctl -u se-sign-update` |
-| Relay, Mac | `~/Library/Logs/se-sign.log` |
-| Desk | `~/Library/Logs/se-sign-desk.log`. Update lines start with `update:`. |
-| Session cap | `sudo journalctl -u se-sign-session-cap` |
+| Relay, Linux | `sudo journalctl -u agent-sign` |
+| Relay updates, Linux | `sudo journalctl -u agent-sign-update` |
+| Relay, Mac | `~/Library/Logs/agent-sign.log` |
+| Desk | `~/Library/Logs/agent-sign-desk.log`. Update lines start with `update:`. |
+| Session cap | `sudo journalctl -u agent-sign-session-cap` |
 | iPhone | The history in the app |
 
 The relay writes one line for each request, and never the data:
@@ -560,21 +560,21 @@ installs.
 
 ## Troubleshooting
 
-Start with `sudo se-sign health` and `sudo journalctl -u se-sign -n 50`.
+Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 
 ### The relay
 
 | Symptom | Cause and fix |
 |---------|---------------|
 | `cannot reach the daemon: ... permission denied` | Run the command with `sudo` |
-| `cannot reach the daemon: ... no such file or directory` | The relay does not run. The journal says why. After a fix: `sudo systemctl reset-failed se-sign && sudo systemctl restart se-sign`. |
+| `cannot reach the daemon: ... no such file or directory` | The relay does not run. The journal says why. After a fix: `sudo systemctl reset-failed agent-sign && sudo systemctl restart agent-sign`. |
 | `timeout_seconds is N. It must be from 10 to 70` | Change it in the config, then restart |
 | `unknown field` | A typo in `config.json` |
 | `relay.key is missing, but ... has paired devices` | See "Backup and restore" |
-| `another se-sign is running: it holds ...` | A second relay uses the same folder. Stop one of them. |
-| `belongs to the user with uid N. Run serve as that user` | You ran `serve` as root. Use the unit, or `sudo -u se-sign se-sign serve` with the unit stopped. |
-| `status=243/CREDENTIALS` in the journal | `/etc/se-sign/apns.p8` is missing, but the drop-in asks for it. Put the key back, or delete `/etc/systemd/system/se-sign.service.d/apns.conf` and run `systemctl daemon-reload`. |
-| `se-sign pair` says `the app would refuse the link` | Fix the name or the URL in the config |
+| `another agent-sign is running: it holds ...` | A second relay uses the same folder. Stop one of them. |
+| `belongs to the user with uid N. Run serve as that user` | You ran `serve` as root. Use the unit, or `sudo -u agent-sign agent-sign serve` with the unit stopped. |
+| `status=243/CREDENTIALS` in the journal | `/etc/agent-sign/apns.p8` is missing, but the drop-in asks for it. Put the key back, or delete `/etc/systemd/system/agent-sign.service.d/apns.conf` and run `systemctl daemon-reload`. |
+| `agent-sign pair` says `the app would refuse the link` | Fix the name or the URL in the config |
 
 ### The path to the relay
 
@@ -592,8 +592,8 @@ Start with `sudo se-sign health` and `sudo journalctl -u se-sign -n 50`.
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| `bad pairing code` | The link is over 10 minutes old, already used, or replaced by a newer one. Run `se-sign pair` again. |
-| `device name ... is taken by another device` | An older device has that name. Run `sudo se-sign unpair <name>`, then use the same link. On a Mac, you can also give another name: `--device mac-2`. |
+| `bad pairing code` | The link is over 10 minutes old, already used, or replaced by a newer one. Run `agent-sign pair` again. |
+| `device name ... is taken by another device` | An older device has that name. Run `sudo agent-sign unpair <name>`, then use the same link. On a Mac, you can also give another name: `--device mac-2`. |
 | `key name ... is held by another device` | Two devices have a key with one name. Delete it on one of them, or use a label. |
 | `the relay holds 4 devices already` | Unpair one |
 | `A different relay named ... is already paired` | Forget the old relay on the device first |
@@ -629,11 +629,11 @@ Start with `sudo se-sign health` and `sudo journalctl -u se-sign -n 50`.
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| `No access to the relay socket` | The user is not in the group `se-sign`, or did not log in again. Restart the service that runs the agent. |
+| `No access to the relay socket` | The user is not in the group `agent-sign`, or did not log in again. Restart the service that runs the agent. |
 | `No relay socket at ...` | The relay does not run on this machine |
-| `lists no iphone-se-sign-git key` | Pair the phone first |
+| `lists no iphone-agent-sign-git key` | Pair the phone first |
 | `not approved (denied, expired, or failed)` | Nobody approved it in time, or somebody denied it. Run the command again. |
-| Commits are signed, but not through SE Sign | `gpg.format` is not `ssh`, or `SSH_AUTH_SOCK` points at another agent. On a Mac: `se-sign-mac status`. |
+| Commits are signed, but not through Agent Sign | `gpg.format` is not `ssh`, or `SSH_AUTH_SOCK` points at another agent. On a Mac: `agent-sign-mac status`. |
 | `Commit text has hidden control characters` | The message has characters that do not show, or joined emoji. Remove them. |
 
 ### Unlock and the session cap
@@ -642,7 +642,7 @@ Start with `sudo se-sign health` and `sudo journalctl -u se-sign -n 50`.
 |---------|---------------|
 | `cannot make the control socket in /run/user/...` | Run `sudo loginctl enable-linger agent` once |
 | `no flock` | Install the package `util-linux` |
-| `ssh server` fails at once | There is no open window. Run `se-sign-unlock`. |
+| `ssh server` fails at once | There is no open window. Run `agent-sign-unlock`. |
 | `Permission denied (publickey)` after an approval | The `cert-authority` line is wrong: the key, `principals=`, or `from=`. Or the server's clock is wrong. |
 | A session ends early | A **One time** session ends at `ONCE_MAX`. Pick a time window for longer work, or raise the value in both files. |
 | `no Accepted line found` in the cap's output | Check `SSHD_UNIT`, sshd's `LogLevel` (`INFO` or higher), and the journal. Only `MAX_AGE` applies until then. |
@@ -656,10 +656,10 @@ Start with `sudo se-sign health` and `sudo journalctl -u se-sign -n 50`.
 | `no key in the pinned allowed_signers signed it` | The newest commit has no signature that counts. Often somebody used a merge button on GitHub. Make a new release commit on top. |
 | `revoked the key that signed it` | Sign the release with a key that is still in `allowed_signers` |
 | `the installed commit ... is not in main` | The branch was rewritten. Repair it, or run `enable` with a commit of the branch. |
-| `Build failed`, `could not get the Go toolchain` | Install Go 1.26.12 in `/usr/local/go`, or let the server reach the Go proxy. Then run `se-sign-update now`. |
+| `Build failed`, `could not get the Go toolchain` | Install Go 1.26.12 in `/usr/local/go`, or let the server reach the Go proxy. Then run `agent-sign-update now`. |
 | `Skipped (failed)` | The new relay did not stay up. Read the journal, and wait for a newer release. |
 | Desk: `Skipped ...: it crashed at launch` | The desk went back by itself. **Check for updates** offers the commit again. |
-| Desk: `Update failed: git fetch failed` with `Permission denied` | Use an https remote for the clone. The updater does not ask SE Sign for a login. |
+| Desk: `Update failed: git fetch failed` with `Permission denied` | Use an https remote for the clone. The updater does not ask Agent Sign for a login. |
 
 ### The YubiKey on the desk
 
@@ -675,53 +675,53 @@ Start with `sudo se-sign health` and `sudo journalctl -u se-sign -n 50`.
 **First, take away the trust.** Remove the keys from every place in "Where each key is trusted".
 Make sure that your second way in works.
 
-**Linux relay.** As each user that ran the git setup, run `se-sign-git-setup --undo`. Do it first,
+**Linux relay.** As each user that ran the git setup, run `agent-sign-git-setup --undo`. Do it first,
 because the uninstall removes the script. Then, in the bundle folder:
 
 ```sh
 sudo ./install.sh --uninstall            # keeps the config, relay.key, and the pairing
-sudo ./install.sh --uninstall --purge    # deletes them too, and the user se-sign
+sudo ./install.sh --uninstall --purge    # deletes them too, and the user agent-sign
 ```
 
 `--purge` cannot be undone. It keeps `unlock.conf`, `session-cap.conf`, and `ca.fp`, and it lists
-them. The line `userdel: group se-sign not removed because it has other members` is harmless. The
+them. The line `userdel: group agent-sign not removed because it has other members` is harmless. The
 script then removes the group. Also remove the units of the health example, if you made them.
 
 **The unlock helper**, on the relay machine:
 
 ```sh
-sudo rm -f /usr/local/bin/se-sign-unlock /usr/local/bin/se-sign-lock /etc/ssh/ssh_config.d/50-se-sign.conf /etc/ssh/se-sign_known_hosts /etc/se-sign/unlock.conf
+sudo rm -f /usr/local/bin/agent-sign-unlock /usr/local/bin/agent-sign-lock /etc/ssh/ssh_config.d/50-agent-sign.conf /etc/ssh/agent-sign_known_hosts /etc/agent-sign/unlock.conf
 ```
 
 **The session cap**, on the SSH server. Remove the `cert-authority` line first:
 
 ```sh
-sudo systemctl disable --now se-sign-session-cap.timer
-sudo rm -f /usr/local/sbin/se-sign-session-cap /etc/systemd/system/se-sign-session-cap.service /etc/systemd/system/se-sign-session-cap.timer /etc/se-sign/session-cap.conf /etc/se-sign/ca.fp
+sudo systemctl disable --now agent-sign-session-cap.timer
+sudo rm -f /usr/local/sbin/agent-sign-session-cap /etc/systemd/system/agent-sign-session-cap.service /etc/systemd/system/agent-sign-session-cap.timer /etc/agent-sign/session-cap.conf /etc/agent-sign/ca.fp
 sudo systemctl daemon-reload
 ```
 
 **Mac relay.** Keep this order. Else `SSH_AUTH_SOCK` and git still point at a relay that is gone:
 
 ```sh
-se-sign-mac off
-se-sign-git-setup --undo
-launchctl bootout gui/$(id -u)/se-sign.relay && rm ~/Library/LaunchAgents/se-sign.relay.plist
-rm -f ~/.local/bin/se-sign ~/.local/bin/se-sign-git ~/.local/bin/se-sign-git-setup ~/.local/bin/se-sign-mac
+agent-sign-mac off
+agent-sign-git-setup --undo
+launchctl bootout gui/$(id -u)/agent-sign.relay && rm ~/Library/LaunchAgents/agent-sign.relay.plist
+rm -f ~/.local/bin/agent-sign ~/.local/bin/agent-sign-git ~/.local/bin/agent-sign-git-setup ~/.local/bin/agent-sign-mac
 ```
 
-The config stays in `~/.config/se-sign`, and `relay.key` and `pairing.json` in
-`~/.local/state/se-sign`. Delete them when you do not need them. `~/.config/se-sign` also holds the
+The config stays in `~/.config/agent-sign`, and `relay.key` and `pairing.json` in
+`~/.local/state/agent-sign`. Delete them when you do not need them. `~/.config/agent-sign` also holds the
 state of the desk.
 
 **Desk.** Forget each relay, then remove the app:
 
 ```sh
-se-sign-desk forget <relay>
+agent-sign-desk forget <relay>
 app/desk/install.sh --remove
 ```
 
-The desk's keys stay in `~/.config/se-sign/desk`. Delete that folder to destroy the Mac's keys.
+The desk's keys stay in `~/.config/agent-sign/desk`. Delete that folder to destroy the Mac's keys.
 
 **iPhone.** Forget each relay and delete the app. iOS can keep the keys of a deleted app in the
 keychain, so delete the keys in the app first. The app does not delete its last signing key while a

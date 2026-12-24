@@ -27,15 +27,15 @@ func (h *harness) headersV2(d *signer, rk, method, path string, body []byte, at 
 	nonce := base64.RawURLEncoding.EncodeToString(n)
 	ts := strconv.FormatInt(at.Unix(), 10)
 	bs := sha256.Sum256(body)
-	sum := sha256.Sum256([]byte("se-sign-phone-v2\n" + rk + "\n" + method + "\n" + path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(bs[:])))
+	sum := sha256.Sum256([]byte("agent-sign-phone-v2\n" + rk + "\n" + method + "\n" + path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(bs[:])))
 	der, err := ecdsa.SignASN1(rand.Reader, d.transport, sum[:])
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	hd := http.Header{}
-	hd.Set("SE-Sign-Time", ts)
-	hd.Set("SE-Sign-Nonce", nonce)
-	hd.Set("SE-Sign-Auth", base64.StdEncoding.EncodeToString(der))
+	hd.Set("Agent-Sign-Time", ts)
+	hd.Set("Agent-Sign-Nonce", nonce)
+	hd.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 	return hd
 }
 
@@ -251,8 +251,8 @@ func TestUnknownPathIsNotSigned(t *testing.T) {
 			}
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if resp.StatusCode != 404 || resp.Header.Get("SE-Sign-Signature") != "" || string(b) != `{"error":"not found"}` {
-				t.Errorf("%s: %d %s, signature %q", path, resp.StatusCode, b, resp.Header.Get("SE-Sign-Signature"))
+			if resp.StatusCode != 404 || resp.Header.Get("Agent-Sign-Signature") != "" || string(b) != `{"error":"not found"}` {
+				t.Errorf("%s: %d %s, signature %q", path, resp.StatusCode, b, resp.Header.Get("Agent-Sign-Signature"))
 			}
 		}
 	}

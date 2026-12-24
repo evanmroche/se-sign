@@ -1,0 +1,169 @@
+#!/bin/sh
+# Sets git, for the user who runs it, to sign with the phone's git key through Agent Sign when asked
+# (git commit -S). Signing stays off by default: git signs only when asked.
+#   agent-sign-git-setup            set it up in the global git config
+#   agent-sign-git-setup --undo     put back the settings that it changed
+#   agent-sign-git-setup --env      print shell lines that set the same for one process tree only
+#                                (for agents on a Mac whose global config signs with a YubiKey)
+# To write --env to a file, write a new file and move it: ... --env > F.new && mv F.new F
+# A plain "> F" leaves F empty when this script fails.
+# The first setup saves the old git settings in ~/.local/state/agent-sign/git-setup.saved for --undo.
+# When the relay lists both the YubiKey's yk-git and the phone's git key, it also sets
+# agent-sign.prefer to yk-git,git, so agent-sign-git signs with the YubiKey while the desk is active
+# and with the phone otherwise.
+# AGENT_SIGN_SOCK and AGENT_SIGN_GIT override the socket and the agent-sign-git path.
+# Only POSIX sh, git, ssh-add, grep, sed, and head. It works on Linux and macOS.
+set -eu
+usage() { sed -n '2,/^set -eu/{/^#/s/^# \{0,1\}//p;}' "$0"; }
+mode=setup
+if [ $# -gt 1 ]; then usage >&2; exit 2; fi
+case "${1-}" in
+  '') [ $# = 0 ] || { usage >&2; exit 2; } ;;
+  --undo) mode=undo ;;
+  --env) mode='env' ;;
+  -h|--help) usage; exit 0 ;;
+  *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+esac
+case "$(uname -s)" in
+  Darwin) def_sock="$HOME/.local/state/agent-sign/run/agent.sock" ;;
+  *) def_sock=/run/agent-sign/agent.sock ;;
+esac
+SOCK=${AGENT_SIGN_SOCK:-$def_sock}
+if [ -n "${AGENT_SIGN_GIT:-}" ]; then
+  PROG=$AGENT_SIGN_GIT
+elif [ -x /usr/local/bin/agent-sign-git ]; then
+  PROG=/usr/local/bin/agent-sign-git
+elif [ -x "$HOME/.local/bin/agent-sign-git" ]; then
+  PROG=$HOME/.local/bin/agent-sign-git
+else
+  PROG=$(command -v agent-sign-git || true)
+fi
+
+state=$HOME/.local/state/agent-sign
+saved=$state/git-setup.saved
+cur() { git config --global --get "$1" || true; }
+# True for a value that Agent Sign writes: the wrapper as the program, the phone's key as the key.
+our_prog() { case "$1" in '') return 1 ;; "$PROG"|agent-sign-git|*/agent-sign-git) return 0 ;; *) return 1 ;; esac; }
+our_key() { case "$1" in "key::"*" iphone-agent-sign-git") return 0 ;; *) return 1 ;; esac; }
+
+old() { [ ! -e "$saved" ] || sed -n "s/^$1=//p" "$saved"; }
+
+# save_old keeps the settings from before the setup. A second setup saves only what somebody
+# changed since the first one, and keeps the saved value of each setting that is still ours.
+# With our key in place and no saved file, an older version did the setup, and the old settings
+# are gone.
+save_old() {
+  our_p=no our_k=no
+  if our_prog "$(cur gpg.ssh.program)"; then our_p=yes; fi
+  if our_key "$(cur user.signingkey)"; then our_k=yes; fi
+  if [ ! -e "$saved" ]; then
+    [ "$our_k" = no ] || return 0
+    # "agent-sign-mac on" came first: save its program and prefer. An undo while the route is on
+    # needs them, and "agent-sign-mac off" replaces them here with the ones from before the route.
+    if [ -e "$state/route.on" ]; then our_p=no; fi
+  fi
+  mkdir -p "$state"
+  chmod 0700 "$state"
+  for k in gpg.format gpg.ssh.program user.signingkey agent-sign.prefer; do
+    v=$(cur "$k")
+    case "$k" in
+      gpg.format)
+        # ssh is ours only after a setup. With no saved file it can be the user's own.
+        if [ "$v" = ssh ] && [ -e "$saved" ] && [ "$our_p$our_k" != nono ]; then v=$(old "$k"); fi ;;
+      user.signingkey) if [ "$our_k" = yes ]; then v=$(old "$k"); fi ;;
+      gpg.ssh.program) if [ "$our_p" = yes ]; then v=$(old "$k"); fi ;;
+      agent-sign.prefer)
+        # After a setup, yk-git,git is ours even when somebody changed the program.
+        if [ "$our_p" = yes ] || { [ -e "$saved" ] && [ "$v" = yk-git,git ]; }; then v=$(old "$k"); fi ;;
+    esac
+    [ -z "$v" ] || printf '%s=%s\n' "$k" "$v"
+  done > "$saved.tmp"
+  mv -f "$saved.tmp" "$saved"
+}
+# put_back KEY sets KEY to its saved value, or removes it when there is none.
+put_back() {
+  v=$(old "$1")
+  if [ -n "$v" ]; then
+    git config --global "$1" "$v" && return
+  else
+    [ -n "$(cur "$1")" ] || return 0
+    git config --global --unset "$1" && return
+  fi
+  echo "could not put back $1. Look at: git config --global --get-all $1" >&2
+  failed=1
+}
+if [ "$mode" = undo ]; then
+  failed=0
+  prog=no key=no
+  if our_prog "$(cur gpg.ssh.program)"; then prog=yes; fi
+  if our_key "$(cur user.signingkey)"; then key=yes; fi
+  # "agent-sign-mac on" sets the program too. With no setup by this script, that is the route's.
+  if [ "$key" = no ] && [ ! -e "$saved" ] && [ -e "$state/route.on" ]; then prog=no; fi
+  if [ "$prog$key" = nono ]; then
+    rm -f "$saved"
+    echo "Nothing to undo: the global git config does not sign through Agent Sign."
+    exit 0
+  fi
+  # A setting that somebody changed after the setup stays.
+  if [ "$(cur gpg.format)" = ssh ]; then put_back gpg.format; fi
+  if [ "$prog" = yes ]; then put_back gpg.ssh.program; fi
+  if [ "$key" = yes ]; then put_back user.signingkey; fi
+  put_back agent-sign.prefer
+  [ "$failed" = 0 ] || exit 1
+  rm -f "$saved"
+  echo "removed"; exit 0
+fi
+[ -n "$PROG" ] && [ -x "$PROG" ] || { echo "No agent-sign-git found. Set AGENT_SIGN_GIT." >&2; exit 1; }
+
+# Tell apart no access, no relay, and no key: each one has another fix.
+no_access() {
+  echo "No access to the relay socket $SOCK." >&2
+  if [ "$(uname -s)" != Darwin ]; then
+    echo "This user must be in the group agent-sign. A new group counts only after a new login: log in again, or restart the service that runs the agent." >&2
+  fi
+  exit 1
+}
+sockdir=$(dirname "$SOCK")
+if [ -d "$sockdir" ] && [ ! -x "$sockdir" ]; then no_access; fi
+[ -S "$SOCK" ] || { echo "No relay socket at $SOCK. Is the relay running?" >&2; exit 1; }
+if [ ! -r "$SOCK" ] || [ ! -w "$SOCK" ]; then no_access; fi
+rc=0
+keys=$(SSH_AUTH_SOCK=$SOCK ssh-add -L 2>&1) || rc=$?
+# 1 = the relay answered with no keys.
+[ "$rc" -le 1 ] || { echo "The relay at $SOCK does not answer: $keys" >&2; exit 1; }
+key=$(printf '%s\n' "$keys" | grep ' iphone-agent-sign-git$' | head -1 || true)
+[ -n "$key" ] || { echo "The relay at $SOCK lists no iphone-agent-sign-git key. Pair the phone first." >&2; exit 1; }
+# The YubiKey's git key comes from the desk signer, with the comment yubikey-yk-git.
+prefer=
+if printf '%s\n' "$keys" | grep -q ' yubikey-yk-git$'; then
+  prefer=yk-git,git
+fi
+if [ "$mode" = env ]; then
+  # GIT_CONFIG_* outranks every git config file (git 2.31 and later).
+  # The key line holds no single quote, so single quotes are safe here.
+  echo "export SSH_AUTH_SOCK='$SOCK'"
+  if [ -n "$prefer" ]; then
+    echo "export GIT_CONFIG_COUNT=4"
+  else
+    echo "export GIT_CONFIG_COUNT=3"
+  fi
+  echo "export GIT_CONFIG_KEY_0=gpg.format GIT_CONFIG_VALUE_0=ssh"
+  echo "export GIT_CONFIG_KEY_1=gpg.ssh.program GIT_CONFIG_VALUE_1='$PROG'"
+  echo "export GIT_CONFIG_KEY_2=user.signingkey GIT_CONFIG_VALUE_2='key::$key'"
+  if [ -n "$prefer" ]; then
+    echo "export GIT_CONFIG_KEY_3=agent-sign.prefer GIT_CONFIG_VALUE_3='$prefer'"
+  fi
+  exit 0
+fi
+save_old
+git config --global gpg.format ssh
+git config --global gpg.ssh.program "$PROG"
+git config --global user.signingkey "key::$key"
+if [ -n "$prefer" ]; then
+  git config --global agent-sign.prefer "$prefer"
+  echo "git signs with the YubiKey at an active desk, else the phone, when asked: git commit -S"
+else
+  git config --global --unset agent-sign.prefer || true
+  echo "git signs with the phone when asked: git commit -S"
+fi
+echo "SSH_AUTH_SOCK must be $SOCK in the shell or the agent's service."

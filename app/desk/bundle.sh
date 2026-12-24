@@ -1,8 +1,8 @@
 #!/bin/sh
-# Assembles the app bundle of SE Sign Desk from a built binary. It does not sign the bundle.
+# Assembles the app bundle of Agent Sign Desk from a built binary. It does not sign the bundle.
 #   app/desk/bundle.sh <binary> <out-dir> [build]
-# It creates <out-dir>/SE Sign Desk.app with the binary, Info.plist, and the icons. The version
-# is always 0.0.0. SESignCommit is the short git commit: the build argument, or
+# It creates <out-dir>/Agent Sign Desk.app with the binary, Info.plist, and the icons. The version
+# is always 0.0.0. AgentSignCommit is the short git commit: the build argument, or
 # `git rev-parse --short HEAD` when this folder is in this repo's git tree, or 0.
 # CFBundleVersion is a number: `git rev-list --count HEAD` in this repo's git tree, or 0.
 # install.sh calls it and signs the bundle ad hoc.
@@ -26,14 +26,14 @@ if [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$repo" ]; then
 fi
 [ -n "$commit" ] || commit=0
 case "$count" in ''|*[!0-9]*) count=0 ;; esac
-app="$out/SE Sign Desk.app"
+app="$out/Agent Sign Desk.app"
 [ -f "$binary" ] || { echo "no binary at $binary" >&2; exit 1; }
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # LSUIElement in Info.plist keeps the app out of the Dock.
-install -m 0755 "$binary" "$app/Contents/MacOS/se-sign-desk"
+install -m 0755 "$binary" "$app/Contents/MacOS/agent-sign-desk"
 install -m 0644 "$here/Info.plist" "$app/Contents/Info.plist"
-install -m 0644 "$here/SESign.icns" "$here/MenuBarIcon.png" "$here/MenuBarIcon@2x.png" \
+install -m 0644 "$here/AgentSign.icns" "$here/MenuBarIcon.png" "$here/MenuBarIcon@2x.png" \
   "$app/Contents/Resources/"
 
 # Stamps one string key in the copy of Info.plist. The key must be in Info.plist. PlistBuddy is on every Mac. Elsewhere
@@ -53,7 +53,7 @@ with open(p, "wb") as f:
 }
 set_key CFBundleShortVersionString 0.0.0
 set_key CFBundleVersion "$count"
-set_key SESignCommit "$commit"
+set_key AgentSignCommit "$commit"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$app/Contents/Info.plist" >/dev/null
 fi

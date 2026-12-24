@@ -1,16 +1,16 @@
-# SE Sign: system design and protocol
+# Agent Sign: system design and protocol
 
 Status: version 1, with request authentication v2. This file is the contract between the relay
-(`relay/`, Go), the iPhone app, and SE Sign Desk (`app/`, Swift). Change it first, then the code
-on both sides. To install and run SE Sign, read [operations.md](operations.md).
+(`relay/`, Go), the iPhone app, and Agent Sign Desk (`app/`, Swift). Change it first, then the code
+on both sides. To install and run Agent Sign, read [operations.md](operations.md).
 
 ## Overview
 
 ```
 agent on a server (ssh, git, an unlock helper)
-   |  SSH_AUTH_SOCK=/run/se-sign/agent.sock          (ssh-agent protocol)
+   |  SSH_AUTH_SOCK=/run/agent-sign/agent.sock          (ssh-agent protocol)
    v
-se-sign relay on the VM  ----- APNs push: request ID only ----->  iPhone
+agent-sign relay on the VM  ----- APNs push: request ID only ----->  iPhone
    ^                                                                |
    |  HTTPS through a reverse proxy (private network)                 |
    +---- GET /v1/requests/{id}, POST /v1/requests/{id}/answer <-----+
@@ -46,9 +46,9 @@ them. The owner can add more signing keys (see "Adding and deleting keys").
 | `<bundle id>.ssh-ca` | `.privateKeyUsage` + `.biometryCurrentSet` | passcode set, this device | SSH user certificates only |
 | `<bundle id>.transport` | `.privateKeyUsage` | after first unlock, this device | Signs the phone's API calls. No Face ID. |
 
-`SESIGN_KEY_PREFIX` can replace `<bundle id>` in the tags. The SSH public keys are
-`ecdsa-sha2-nistp256`. Their comments are `iphone-se-sign-login`, `iphone-se-sign-git`, and
-`iphone-se-sign-ca`. A key with a label has the comment `iphone-se-sign-<key name>`.
+`AGENT_SIGN_KEY_PREFIX` can replace `<bundle id>` in the tags. The SSH public keys are
+`ecdsa-sha2-nistp256`. Their comments are `iphone-agent-sign-login`, `iphone-agent-sign-git`, and
+`iphone-agent-sign-ca`. A key with a label has the comment `iphone-agent-sign-<key name>`.
 
 A change of the Face ID enrolment makes the three signing keys unusable. iOS deletes them when
 the owner removes the passcode. The app does not detect a new enrolment, and it never replaces a
@@ -71,7 +71,7 @@ only when that worked.
 
 ## Relay identity and pairing
 
-Each relay has an Ed25519 key, made on first start, in `/var/lib/se-sign/relay.key`. Its ID is
+Each relay has an Ed25519 key, made on first start, in `/var/lib/agent-sign/relay.key`. Its ID is
 `rk` = the first 8 bytes of `SHA-256(public key)`, as lowercase hex (16 characters).
 A relay with paired devices and no `relay.key` does not start. A new key would be a new identity,
 and every device pins the old one.
@@ -79,23 +79,23 @@ and every device pins the old one.
 The relay has a name. The app accepts only 1 to 32 of `a-z`, `0-9`, and `-`. The base URL must be
 `https`, with no user, query, or fragment. The relay also refuses to make a link for a URL with a
 path, because the phone signs the path. With another name or URL the relay runs, but it logs a
-warning, `se-sign health` reports it, and `se-sign pair` refuses.
+warning, `agent-sign health` reports it, and `agent-sign pair` refuses.
 
 The name goes into every certificate, so a renamed relay refuses certificates from the devices
 that paired under the old name. Each device must pair again. Logins and git signatures still work.
 
-`se-sign pair` prints a pairing link, and a QR code of it if `qrencode` is installed:
+`agent-sign pair` prints a pairing link, and a QR code of it if `qrencode` is installed:
 
 ```
-sesign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public key>&code=<b64url 16 random bytes>[&local=<local URL>]
+agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public key>&code=<b64url 16 random bytes>[&local=<local URL>]
 ```
 
 `local` is for the desk only (see "Offline fallback").
 
-- The code is valid for 10 minutes and for one use. A new `se-sign pair` replaces it.
-- The iOS Camera app opens the link in SE Sign. The app also accepts a pasted link.
-- An app that is built with its own `SESIGN_URL_SCHEME` accepts links with that scheme and with
-  `sesign`.
+- The code is valid for 10 minutes and for one use. A new `agent-sign pair` replaces it.
+- The iOS Camera app opens the link in Agent Sign. The app also accepts a pasted link.
+- An app that is built with its own `AGENT_SIGN_URL_SCHEME` accepts links with that scheme and with
+  `agentsign`.
 - The app shows the relay name, the URL, and `rk`, and asks the owner to confirm.
 - The app and the desk refuse a relay whose name another paired relay has with another `rk`. The
   owner must forget the old one first.
@@ -110,9 +110,9 @@ sesign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public ke
   "apns_env": "development",
   "transport_key": "<b64 X9.63 uncompressed P-256 point, 65 bytes>",
   "keys": {
-    "login": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-login",
-    "git": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-git",
-    "ssh-ca": "ecdsa-sha2-nistp256 AAAA... iphone-se-sign-ca"
+    "login": "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-login",
+    "git": "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-git",
+    "ssh-ca": "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-ca"
   }
 }
 ```
@@ -125,19 +125,19 @@ sesign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public ke
   and when it gets `409`.
 - The response is `{"relay": "<name>", "rk": "<rk>"}`, signed like every relay response. The app
   compares `rk` with the key in the link.
-- `se-sign unpair` removes every device. The agent then lists no keys.
+- `agent-sign unpair` removes every device. The agent then lists no keys.
 
 ## Relay responses
 
 Every JSON response for a path in the API table carries the header:
 
 ```
-SE-Sign-Signature: <b64 Ed25519 signature>
+Agent-Sign-Signature: <b64 Ed25519 signature>
 ```
 
-over the bytes `se-sign-relay-v1\n` + request path + `\n` + response body. The path is the
+over the bytes `agent-sign-relay-v1\n` + request path + `\n` + response body. The path is the
 URL path the phone asked for, with no query (for example `/v1/requests/AbC`). The app drops a
-response whose signature does not verify with the pinned relay key.
+response whoagent signature does not verify with the pinned relay key.
 
 Errors are JSON too: `{"error": "<text>"}` with a 4xx or 5xx status, and they are signed.
 
@@ -152,15 +152,15 @@ Errors are JSON too: `{"error": "<text>"}` with a 4xx or 5xx status, and they ar
 Every call except `POST /v1/pair` carries three headers:
 
 ```
-SE-Sign-Time:  <Unix seconds>
-SE-Sign-Nonce: <b64url 16 random bytes>
-SE-Sign-Auth:  <b64 DER ECDSA P-256 SHA-256 signature by the transport key>
+Agent-Sign-Time:  <Unix seconds>
+Agent-Sign-Nonce: <b64url 16 random bytes>
+Agent-Sign-Auth:  <b64 DER ECDSA P-256 SHA-256 signature by the transport key>
 ```
 
 The signed bytes (version 2) are:
 
 ```
-se-sign-phone-v2\n<rk>\n<METHOD>\n<path>\n<time>\n<nonce>\n<hex SHA-256 of the body>
+agent-sign-phone-v2\n<rk>\n<METHOD>\n<path>\n<time>\n<nonce>\n<hex SHA-256 of the body>
 ```
 
 `rk` binds the call to one relay. The body is empty for `GET` and `DELETE`, so its hash is the
@@ -179,7 +179,7 @@ call but the clocks differ too much, the answer names the cause and the relay's 
 
 ### Version 1
 
-Version 1 has the same headers. Its text starts with `se-sign-phone-v1\n<METHOD>` and has no
+Version 1 has the same headers. Its text starts with `agent-sign-phone-v1\n<METHOD>` and has no
 `rk`. It exists only so that the parts can be updated one at a time.
 
 - **Relay:** it tries version 2 first, then version 1. The first good version 2 call of a device
@@ -209,7 +209,7 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 | `GET /v1/requests/{id}` | none | `Request`, in any state, kept 10 minutes after it ends |
 | `POST /v1/requests/{id}/answer` | `{"approve": true, "signature": "<b64 signature blob>"}` or `{"approve": false}` | `Request` with its new state |
 
-- `DELETE /v1/device` removes the device that signs the call, like `se-sign unpair <device>`. Its
+- `DELETE /v1/device` removes the device that signs the call, like `agent-sign unpair <device>`. Its
   pending requests fail with `unpaired`. An open pairing code stays valid. The desk calls it from
   `forget`.
 - `POST /v1/keys` must return the names that the device sent. The device treats any other list as
@@ -306,12 +306,12 @@ A pairing code stays usable after a `409`, and nothing changes.
 ## The checks (the app)
 
 The app shows only what it checked itself. Text that only the relay vouches for (caller, cwd,
-`chain`) is labeled **VM says**. The same code (`SESignCore`) runs the checks in the service
+`chain`) is labeled **VM says**. The same code (`AgentSignCore`) runs the checks in the service
 extension (banner text), the content extension (card), the app (its request list), and the desk.
 
 Common checks, for every request:
 
-1. The relay response signature verifies with the pinned key of the relay that `rk` names.
+1. The relay responagent signature verifies with the pinned key of the relay that `rk` names.
 2. The request ID is 16 bytes as base64url (22 characters). It goes into the certificate key ID.
 3. The key name has a check, and `public_key` equals the device's own key with that name. Anything
    else: **Refused: Unknown key**.
@@ -400,8 +400,8 @@ signature blob.
 
 ## The agent protocol (the relay)
 
-The relay serves the ssh-agent protocol on `/run/se-sign/agent.sock`, mode `0660`, group
-`se-sign`. On macOS it is `~/.local/state/se-sign/run/agent.sock`, mode `0600`. The relay keeps
+The relay serves the ssh-agent protocol on `/run/agent-sign/agent.sock`, mode `0660`, group
+`agent-sign`. On macOS it is `~/.local/state/agent-sign/run/agent.sock`, mode `0600`. The relay keeps
 state per connection.
 
 | Message | Answer |
@@ -410,9 +410,9 @@ state per connection.
 | `SIGN_REQUEST` for a paired key | Waits for the device (`timeout_seconds`), then the signature or `FAILURE` |
 | `SIGN_REQUEST` for another key | `FAILURE` |
 | extension `session-bind@openssh.com` | The relay verifies the bind signature, stores the bind on the connection, `SUCCESS`. A bad bind: `FAILURE`. |
-| extension `payload@se-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
-| extension `cert@se-sign.evanmroche.com` | One certificate from one key. See "Method `ssh-ca`". |
-| extensions `pick@`, `sign-any@`, and `cert-any@se-sign.evanmroche.com` | See "Picking the signer by presence" and "Signing with whichever device answers first" |
+| extension `payload@agent-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
+| extension `cert@agent-sign.evanmroche.com` | One certificate from one key. See "Method `ssh-ca`". |
+| extensions `pick@`, `sign-any@`, and `cert-any@agent-sign.evanmroche.com` | See "Picking the signer by presence" and "Signing with whichever device answers first" |
 | anything else (add, remove, lock, other extensions) | `FAILURE` |
 
 - After any refused `session-bind`, the connection gets no signature and no certificate, and later
@@ -458,11 +458,11 @@ of each uid by its own limit.
 
 ## The git wrapper
 
-`/usr/local/bin/se-sign-git` is `gpg.ssh.program`. For `-Y sign`, it does these steps:
+`/usr/local/bin/agent-sign-git` is `gpg.ssh.program`. For `-Y sign`, it does these steps:
 
 1. It reads the one file to sign and sends it to `$SSH_AUTH_SOCK` with the
-   `payload@se-sign.evanmroche.com` extension. If that fails, it exits 1 and signs nothing.
-2. With `se-sign.prefer` (or `$SE_SIGN_PREFER`) set, it sends `sign-any` and writes the signature
+   `payload@agent-sign.evanmroche.com` extension. If that fails, it exits 1 and signs nothing.
+2. With `agent-sign.prefer` (or `$AGENT_SIGN_PREFER`) set, it sends `sign-any` and writes the signature
    file itself. See "Signing with whichever device answers first".
 3. With no preference, it runs `/usr/bin/ssh-keygen` with the same arguments.
 
@@ -493,12 +493,12 @@ apns-collapse-id: <request id>
 ```json
 {
   "aps": {
-    "alert": {"title": "SE Sign", "body": "New request from build-vm"},
+    "alert": {"title": "Agent Sign", "body": "New request from build-vm"},
     "sound": "default",
     "mutable-content": 1,
     "interruption-level": "time-sensitive",
     "category": "SIGN_REQUEST",
-    "thread-id": "se-sign"
+    "thread-id": "agent-sign"
   },
   "rid": "<request id>",
   "rk": "<rk>"
@@ -515,7 +515,7 @@ Without an APNs key, the relay still works: the request waits in the app's list.
   gives it one, and at each pairing.
 - The alert push stops when the request ends. The clear push goes out after the alert push is over.
 - An ntfy message goes out when push to a device fails 3 times in a row, or when Apple refuses its
-  token. `se-sign health` and `se-sign devices` show the last error.
+  token. `agent-sign health` and `agent-sign devices` show the last error.
 
 ## The relay's files
 
@@ -540,17 +540,17 @@ The relay writes the file in one rename. When it cannot save the removal of a de
 device at once and tries to save again each minute.
 
 `state.lock` in the state folder and `run.lock` in the runtime folder keep a second
-`se-sign serve` away. Do not delete them while the relay runs.
+`agent-sign serve` away. Do not delete them while the relay runs.
 
 ### The control socket
 
-`se-sign pair`, `unpair`, `devices`, `status`, and `health` talk to the running daemon on
+`agent-sign pair`, `unpair`, `devices`, `status`, and `health` talk to the running daemon on
 `control.sock`, as root or as the relay's own user. The client sends one line, and the daemon
 answers with one JSON line:
 
 | Line | Answer |
 |------|--------|
-| `pair` | `{"ok":true,"link":"sesign://pair?..."}` |
+| `pair` | `{"ok":true,"link":"agentsign://pair?..."}` |
 | `unpair`, `unpair <device>` | `{"ok":true}` |
 | `devices` | `{"ok":true,"devices":[{"device","transport_fp","keys","push","paired","push_ok","push_at","push_error"}]}` |
 | `status` | `{"ok":true,"pending":0}` |
@@ -558,7 +558,7 @@ answers with one JSON line:
 | any error | `{"ok":false,"error":"<text>"}` |
 
 The three `push_` fields after `paired` are there only after a push. The updater reads the output
-`pending N` of `se-sign status`, so that output must not change.
+`pending N` of `agent-sign status`, so that output must not change.
 
 ## Adding a method
 
@@ -568,7 +568,7 @@ perhaps a file signature or a login with its own key. Each one is a key name plu
 - **The relay knows no methods.** It lists the paired keys, passes the key name, attaches an
   `sshsig` payload when there is one, and returns the signature. A new method needs no relay
   change, unless it needs new input the way git needs its payload.
-- **The app holds one check per method** (`RequestCheck` in `SESignCore`). A check names the
+- **The app holds one check per method** (`RequestCheck` in `AgentSignCore`). A check names the
   key it uses, refuses data it does not understand, and builds the card. The registry
   `Checks.all` lists them. A key with no check refuses everything.
 - **To add a method:** add a key to `PhoneKey`, write its `RequestCheck`, add it to
@@ -596,7 +596,7 @@ The `ssh-ca` key (see "Keys") signs certificates only. The relay lists it like e
 
 ### The request
 
-The client sends the agent extension `cert@se-sign.evanmroche.com`. Contents: `string key name`
+The client sends the agent extension `cert@agent-sign.evanmroche.com`. Contents: `string key name`
 (`ssh-ca`), `string public key blob` (the key to certify). The relay checks that the key name is
 paired and that the blob parses. It then makes a Request with `key` = the key name and `data` = the
 public key blob (b64). It waits as for a sign request. On approval the agent answers `SUCCESS`
@@ -607,8 +607,8 @@ of these are true:
 
 - It is a user certificate for the key in `data`. The paired key with that name signed it, and the
   signature verifies.
-- It names one principal: `se-sign-<relay name>`.
-- Its key ID is `se-sign <relay name> req=<this request> until=<valid before>`. A one-time
+- It names one principal: `agent-sign-<relay name>`.
+- Its key ID is `agent-sign <relay name> req=<this request> until=<valid before>`. A one-time
   certificate has ` once` after that.
 - It is valid now. It started at most 10 minutes ago.
 - It ends at most 8 hours 5 minutes from now. A one-time certificate ends at most 3 minutes from
@@ -632,8 +632,8 @@ The relay sends only the public key. The phone fills every other field itself
 | nonce | 32 random bytes |
 | serial | 8 random bytes |
 | certificate type | 1 (user) |
-| key ID | `se-sign <relay name> req=<request id> until=<valid_before>`, and ` once` for a one-time certificate |
-| principals | one: `se-sign-<relay name>`, from the phone's pinned pairing |
+| key ID | `agent-sign <relay name> req=<request id> until=<valid_before>`, and ` once` for a one-time certificate |
+| principals | one: `agent-sign-<relay name>`, from the phone's pinned pairing |
 | valid after | now minus 150 seconds, for a clock that runs a little ahead |
 | valid before | now plus the chosen time |
 | critical options | none (the host's `cert-authority` line carries `from=`) |
@@ -654,9 +654,9 @@ fingerprint there, so a comparison on that machine proves nothing.
 ### The host
 
 - One `authorized_keys` line for the target user on the server:
-  `cert-authority,principals="se-sign-build-vm",from="<relay machine IP>",no-agent-forwarding,no-port-forwarding,no-X11-forwarding <ssh-ca key> iphone-se-sign-ca`.
+  `cert-authority,principals="agent-sign-build-vm",from="<relay machine IP>",no-agent-forwarding,no-port-forwarding,no-X11-forwarding <ssh-ca key> iphone-agent-sign-ca`.
 - sshd checks the time only at login, so an open connection outlives `valid_before`. The server's
-  session cap (`contrib/host/se-sign-session-cap`) ends each connection at its certificate's
+  session cap (`contrib/host/agent-sign-session-cap`) ends each connection at its certificate's
   `until=` time. It reads that time from sshd's `Accepted publickey` log line for the connection's
   client port. It trusts the time only when the line's CA fingerprint is a pinned CA key (`ssh-ca`,
   `yk-ca`). Connections without such a line keep the 4h05m cap (`MAX_AGE`). No connection outlives
@@ -680,12 +680,12 @@ made, and its key ID ends in ` once`.
 
 ### The client
 
-`se-sign cert -key <name> -in <key.pub> -out <cert.pub>` asks the relay over `$SSH_AUTH_SOCK` and
+`agent-sign cert -key <name> -in <key.pub> -out <cert.pub>` asks the relay over `$SSH_AUTH_SOCK` and
 writes the certificate. It waits 75 seconds, and `sign-any` in the git wrapper waits 90. That is why
 `timeout_seconds` must be from 10 to 70. With a comma list (`-key yk-ca,ssh-ca`) it sends
-`cert-any@se-sign.evanmroche.com`: every device that holds a candidate gets the request, and the
+`cert-any@agent-sign.evanmroche.com`: every device that holds a candidate gets the request, and the
 first approval wins. An older relay without `cert-any` gets a pick and a request to the picked key.
-The unlock helper (`contrib/vm/se-sign-unlock`) makes an ephemeral Ed25519 key in the user's runtime
+The unlock helper (`contrib/vm/agent-sign-unlock`) makes an ephemeral Ed25519 key in the user's runtime
 directory and gets a certificate for it. It opens the master with it, then deletes the private key.
 The master's timer ends at `valid_before`. The helper opens one master for each host at a time. A
 second call waits for the first.
@@ -696,7 +696,7 @@ the signer controls, so a certificate window would not limit when a signature wa
 ## Several signer devices (`2026-12-16`)
 
 A relay can pair more than one signer device: the iPhone, and the owner's Mac with its
-YubiKey (`se-sign-desk`). Each device holds its own named keys. A request goes only to the
+YubiKey (`agent-sign-desk`). Each device holds its own named keys. A request goes only to the
 device that holds the requested key.
 
 ### Pairing
@@ -705,12 +705,12 @@ device that holds the requested key.
   key or a key blob in common.
 - The same device name alone does not replace. The answer is `409`, because two devices can have
   the same default name. iOS calls every iPhone `iPhone`. So a new phone, or a phone that made its
-  transport key and all its signing keys again, needs `se-sign unpair <device>` first.
+  transport key and all its signing keys again, needs `agent-sign unpair <device>` first.
 - Key names and key blobs must be unique across devices. A pairing that reuses one of another
   device gets `409`. So does a fifth device.
-- `se-sign devices` lists the paired devices (name, transport key fingerprint, key names, push,
-  and pairing time). `se-sign unpair` with no argument removes every device.
-  `se-sign unpair <device>` removes that one.
+- `agent-sign devices` lists the paired devices (name, transport key fingerprint, key names, push,
+  and pairing time). `agent-sign unpair` with no argument removes every device.
+  `agent-sign unpair <device>` removes that one.
 
 ### Requests
 
@@ -722,12 +722,12 @@ device that holds the requested key.
   requests. `GET /v1/requests/{id}` and `answer` on another device's request answer `404`.
 - The Request object gains `"device": "<device name>"`.
 
-### The desk signer (`se-sign-desk`, macOS)
+### The desk signer (`agent-sign-desk`, macOS)
 
-- A Swift program in `app/` (target `se-sign-desk`, built on `SESignCore`). It runs as a
+- A Swift program in `app/` (target `agent-sign-desk`, built on `AgentSignCore`). It runs as a
   LaunchAgent in the owner's session.
 - Its transport key is a CryptoKit `SecureEnclave.P256` key on the Mac, stored as its
-  `dataRepresentation` in `~/.config/se-sign/desk/`. It needs no Touch ID: like the phone's
+  `dataRepresentation` in `~/.config/agent-sign/desk/`. It needs no Touch ID: like the phone's
   transport key, it only signs API calls.
 - It signs with two kinds of keys, and pairs whichever are present:
   - **YubiKey**, through the macOS ssh-agent: `yk-git` is PIV 9c, `yk-login` is PIV 9a, and
@@ -786,7 +786,7 @@ never picked by default.
 
 ### The pick
 
-- Agent extension `pick@se-sign.evanmroche.com`. Contents: `string` with candidate key names in
+- Agent extension `pick@agent-sign.evanmroche.com`. Contents: `string` with candidate key names in
   order, comma-separated (for example `yk-git,git`). The relay answers `SUCCESS` followed by
   `string key name`, `string public key blob` for the first candidate whose device is active
   and lists that key. If none is, it answers with the **last** candidate (the fallback). Unknown
@@ -795,7 +795,7 @@ never picked by default.
 - A pick is the fallback for a relay without `sign-any` or `cert-any`. The git wrapper then writes
   the picked key to a `0600` temp file and runs `ssh-keygen` with it. If the pick fails, it signs
   with `user.signingkey`.
-- `se-sign-git-setup` sets `se-sign.prefer` to `yk-git,git` when the relay lists both keys.
+- `agent-sign-git-setup` sets `agent-sign.prefer` to `yk-git,git` when the relay lists both keys.
 - Every candidate must be a GitHub signing key, and an `allowed_signers` line wherever
   signatures are verified. Register `yk-git` (the YubiKey's PIV 9c key) both ways too.
 
@@ -807,7 +807,7 @@ name the key, and every candidate is a GitHub signing key.
 
 ### The request
 
-- Agent extension `sign-any@se-sign.evanmroche.com`. Contents: `string` candidate key names in
+- Agent extension `sign-any@agent-sign.evanmroche.com`. Contents: `string` candidate key names in
   order, comma-separated (`yk-git,git`), `string data`, `uint32 flags`. `data` must be an sshsig
   blob (it starts with `SSHSIG` and uses sha512). Login data is refused: a login must use the key
   the server trusts.
@@ -823,7 +823,7 @@ name the key, and every candidate is a GitHub signing key.
   A request that was made and not approved answers `SSH_AGENT_EXTENSION_FAILURE` (28). A request
   that could not be made (bad contents, no candidate, a limit) answers `FAILURE`.
 - One sign-any counts once against the rate limit and the pending limit per uid.
-- `cert-any@se-sign.evanmroche.com` does the same for a certificate. Contents: `string` candidate
+- `cert-any@agent-sign.evanmroche.com` does the same for a certificate. Contents: `string` candidate
   key names (`yk-ca,ssh-ca`), `string public key blob`. The reply is `SUCCESS`, `string key name`,
   `string certificate blob`. The failures are the same as for `sign-any`.
 
@@ -836,7 +836,7 @@ name the key, and every candidate is a GitHub signing key.
 
 ### The git wrapper
 
-- With `se-sign.prefer` set, `se-sign-git` builds the sshsig blob from the file and `-n` namespace,
+- With `agent-sign.prefer` set, `agent-sign-git` builds the sshsig blob from the file and `-n` namespace,
   and sends `sign-any`. It checks the signature against the returned key and writes the armored
   `FILE.sig` itself, as `ssh-keygen -Y sign` does. It does not run `ssh-keygen`.
 - `FAILURE` (an older relay) falls back to the pick and `ssh-keygen`. `EXTENSION_FAILURE` (denied
@@ -885,7 +885,7 @@ name the key, and every candidate is a GitHub signing key.
   `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load))
   and signs. The YubiKey then wants a touch.
 - The PIN goes to `ssh-add`'s askpass helper through a pipe: the desk writes it to `ssh-add`'s
-  stdin, and `ssh-add` starts `se-sign-desk` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), which
+  stdin, and `ssh-add` starts `agent-sign-desk` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), which
   inherits that stdin and prints the line. The PIN is never in arguments, the environment, a
   file, or the log.
 - At most 2 failed PIN tries in a row, over all requests and the window, because a YubiKey locks its
@@ -893,7 +893,7 @@ name the key, and every candidate is a GitHub signing key.
   (`yk-load`, or `ssh-add -s <library>`). A restart of the desk also clears the count.
 - A PIN must have 6 to 8 characters. The desk does not send any other text to the YubiKey.
 - The library is `/usr/local/lib/libykcs11.dylib` (the macOS ssh-agent refuses one under
-  `/opt/homebrew`), or `$SESIGN_PKCS11`.
+  `/opt/homebrew`), or `$AGENT_SIGN_PKCS11`.
 
 ## Adding and deleting keys (`2026-12-17`)
 
@@ -937,7 +937,7 @@ The name of a key tells its kind. The checks find the kind from the name.
 - After each change the device sends its keys to every paired relay. A relay that fails is marked
   stale. The iPhone tries it again on the next refresh, and the desk every 30 seconds. When another
   device holds a key name, the desk tries only every 5 minutes, because the owner must solve that.
-- The desk can remove a YubiKey key from SE Sign and leave it on the YubiKey. It deletes the key
+- The desk can remove a YubiKey key from Agent Sign and leave it on the YubiKey. It deletes the key
   from the YubiKey only when the setting **Allow deleting keys from the YubiKey** is on. The
   setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
   asks for the PIN.
@@ -955,7 +955,7 @@ macOS builds of Tailscale also drop calls from the Mac to its own `tailscale ser
 - The relay accepts only `http://127.0.0.1:<port>` or `http://[::1]:<port>`, with no path.
   The host and port must be the address in `listen`. Another address could belong to another
   program, which would then get the desk's calls and its one-time pairing code.
-- `se-sign pair` adds `&local=<local_url>` to the pairing link.
+- `agent-sign pair` adds `&local=<local_url>` to the pairing link.
 
 ### The desk
 
@@ -966,7 +966,7 @@ macOS builds of Tailscale also drop calls from the Mac to its own `tailscale ser
   only when the relay key signed the answer (a `401` or a `404`) for that path.
 - A new pairing link without `local=` keeps the address that the desk had for that relay.
 - The iPhone ignores `local=`. An invalid `local=` does not stop the iPhone from pairing.
-- `se-sign-desk local <relay> <url|off>` sets or clears the address for an existing pairing.
+- `agent-sign-desk local <relay> <url|off>` sets or clears the address for an existing pairing.
 - Each call goes to the ts.net URL first. The answer must start within 8 seconds, or 15 when there
   is no local URL. A call may take 25 seconds in total on one URL.
 - On a network error the desk sends the same call again to the local URL, with a new time and nonce.

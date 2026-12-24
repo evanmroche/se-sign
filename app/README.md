@@ -1,7 +1,7 @@
-# SE Sign: the iOS app and SE Sign Desk
+# Agent Sign: the iOS app and Agent Sign Desk
 
 The app holds the Secure Enclave keys, pairs with relays, and shows each request in the long-press
-view of its notification. SE Sign Desk does the same on a Mac, with a YubiKey or the Mac's Secure
+view of its notification. Agent Sign Desk does the same on a Mac, with a YubiKey or the Mac's Secure
 Enclave. The contract with the relay is [../docs/design.md](../docs/design.md). Upgrades, lost
 devices, and troubleshooting are in [../docs/operations.md](../docs/operations.md).
 
@@ -9,32 +9,32 @@ devices, and troubleshooting are in [../docs/operations.md](../docs/operations.m
 
 | Path | What |
 |------|------|
-| `SESignCore/` | Swift package: wire parsing, the checks, keys, the relay client, the card, the desk's logic. Used by every target. |
-| `SESignCore/Sources/SESignCore/Methods/` | One `RequestCheck` per method (`login`, `git`, `ssh-ca`). See "Adding a method" in the design. |
-| `SESignCore/Sources/se-sign-desk/` | SE Sign Desk: the menu bar app, its command line, and its updater. |
+| `AgentSignCore/` | Swift package: wire parsing, the checks, keys, the relay client, the card, the desk's logic. Used by every target. |
+| `AgentSignCore/Sources/AgentSignCore/Methods/` | One `RequestCheck` per method (`login`, `git`, `ssh-ca`). See "Adding a method" in the design. |
+| `AgentSignCore/Sources/agent-sign-desk/` | Agent Sign Desk: the menu bar app, its command line, and its updater. |
 | `App/` | The app: waiting requests, relays, keys, trusted hosts, history. |
 | `Service/` | Notification service extension: fetches and checks the request, writes the banner. |
 | `Content/` | Notification content extension: the card, Approve with Face ID, Deny. |
-| `desk/` | The scripts and files that bundle and install SE Sign Desk. |
+| `desk/` | The scripts and files that bundle and install Agent Sign Desk. |
 
 ## Build and install (on the Mac)
 
-Each developer's settings live in one file, `~/.config/se-sign/build.env` (or the file in
-`$SESIGN_BUILD_ENV`). It holds plain `KEY=value` lines:
+Each developer's settings live in one file, `~/.config/agent-sign/build.env` (or the file in
+`$AGENT_SIGN_BUILD_ENV`). It holds plain `KEY=value` lines:
 
 | Key | Required | Default | What |
 |-----|----------|---------|------|
-| `SESIGN_TEAM_ID` | yes | | Your Apple Developer team ID |
-| `SESIGN_BUNDLE_ID` | yes | | The app's bundle ID. The extensions add `.service` and `.content`. The relay's APNs topic is this ID. |
-| `SESIGN_APP_GROUP` | no | `group.<SESIGN_BUNDLE_ID>` | The App Group of the app and its extensions |
-| `SESIGN_KEY_PREFIX` | no | `<SESIGN_BUNDLE_ID>` | The first part of the Secure Enclave key tags (`<prefix>.login`, `.git`, `.ssh-ca`, `.transport`). Do not change it after you make keys on a phone. |
-| `SESIGN_URL_SCHEME` | no | `sesign` | Another scheme for pairing links. The app takes links with this scheme and with `sesign`. The relay writes `sesign://` links. |
-| `SESIGN_DEVICE` | no | | Your iPhone's UDID, for `install` (`xcrun devicectl list devices`) |
+| `AGENT_SIGN_TEAM_ID` | yes | | Your Apple Developer team ID |
+| `AGENT_SIGN_BUNDLE_ID` | yes | | The app's bundle ID. The extensions add `.service` and `.content`. The relay's APNs topic is this ID. |
+| `AGENT_SIGN_APP_GROUP` | no | `group.<AGENT_SIGN_BUNDLE_ID>` | The App Group of the app and its extensions |
+| `AGENT_SIGN_KEY_PREFIX` | no | `<AGENT_SIGN_BUNDLE_ID>` | The first part of the Secure Enclave key tags (`<prefix>.login`, `.git`, `.ssh-ca`, `.transport`). Do not change it after you make keys on a phone. |
+| `AGENT_SIGN_URL_SCHEME` | no | `agentsign` | Another scheme for pairing links. The app takes links with this scheme and with `agentsign`. The relay writes `agentsign://` links. |
+| `AGENT_SIGN_DEVICE` | no | | Your iPhone's UDID, for `install` (`xcrun devicectl list devices`) |
 
 ```bash
-mkdir -p ~/.config/se-sign
-cp app/build.env.example ~/.config/se-sign/build.env   # then put in your own values
-./install.sh --phone    # from the repo root: checks the tools, builds, and installs on SESIGN_DEVICE
+mkdir -p ~/.config/agent-sign
+cp app/build.env.example ~/.config/agent-sign/build.env   # then put in your own values
+./install.sh --phone    # from the repo root: checks the tools, builds, and installs on AGENT_SIGN_DEVICE
 ```
 
 `./install.sh --phone` runs `app/build.sh install`. For other builds, call `build.sh` directly:
@@ -63,36 +63,36 @@ again before that. The keys stay on the phone.
   change of the Face ID enrolment, because the old keys then no longer sign. Then install the new
   public keys on your servers and on GitHub.
 - **Send keys again** (hold a relay) sends the key set to all relays.
-- **Forget** (swipe a relay) removes the relay from the phone only. Run `se-sign unpair` on the
+- **Forget** (swipe a relay) removes the relay from the phone only. Run `agent-sign unpair` on the
   relay too.
 
 ## Tests
 
 ```bash
-cd app/SESignCore
+cd app/AgentSignCore
 swift test
 ```
 
-This runs `SESignCoreTests` and `SESignDeskTests` (the updater). `app/desk/check.sh` runs them,
+This runs `AgentSignCoreTests` and `AgentSignDeskTests` (the updater). `app/desk/check.sh` runs them,
 renders the desk's cards to PNG files, and builds the app for the simulator.
 
 The end-to-end test runs against the real relay when both binaries are built:
 
 ```bash
-(cd ../../relay && go build -o /tmp/se-sign ./cmd/se-sign && go build -o /tmp/se-sign-git ./cmd/se-sign-git)
-SESIGN_RELAY_BIN=/tmp/se-sign SESIGN_GIT_BIN=/tmp/se-sign-git swift test --filter RelayIntegrationTests
+(cd ../../relay && go build -o /tmp/agent-sign ./cmd/agent-sign && go build -o /tmp/agent-sign-git ./cmd/agent-sign-git)
+AGENT_SIGN_RELAY_BIN=/tmp/agent-sign AGENT_SIGN_GIT_BIN=/tmp/agent-sign-git swift test --filter RelayIntegrationTests
 ```
 
-It pairs with software keys, signs a commit with `ssh-keygen -Y sign` through `se-sign-git`,
+It pairs with software keys, signs a commit with `ssh-keygen -Y sign` through `agent-sign-git`,
 approves it, and verifies the result with `ssh-keygen -Y verify`.
 
 [../CONTRIBUTING.md](../CONTRIBUTING.md) lists the checks for the whole repo.
 
-## SE Sign Desk (macOS, the YubiKey as a second signer)
+## Agent Sign Desk (macOS, the YubiKey as a second signer)
 
-`se-sign-desk` makes the Mac a second signer device (design: "Several signer devices"). It pairs
+`agent-sign-desk` makes the Mac a second signer device (design: "Several signer devices"). It pairs
 with a relay like the phone does and fetches requests for its own keys. It runs the same checks
-(`SESignCore`) and shows a window like the iPhone card. On **Approve** it signs with the YubiKey
+(`AgentSignCore`) and shows a window like the iPhone card. On **Approve** it signs with the YubiKey
 through the macOS ssh-agent, or with the Mac's own Secure Enclave keys. A YubiKey signature needs a
 touch.
 
@@ -116,7 +116,7 @@ for example at GitHub. `mac-git` and `mac-login` sign their own kind only.
 - No private key can leave either device. The desk's transport key is a Secure Enclave key too.
 - A Mac key needs Touch ID for each signature. When Touch ID cannot be used, the desk makes no key
   and says why. `--allow-password` makes a key that the login password can use, for the whole life
-  of the key. `se-sign-desk list` shows which kind a key is.
+  of the key. `agent-sign-desk list` shows which kind a key is.
 - `pair` refuses a relay whose name another paired relay has. Forget the old one first.
 - `forget <relay>` removes the relay here and asks the relay to remove this Mac. When the relay does
   not answer, `forget` prints what to run there.
@@ -165,10 +165,10 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   `mac-login`, `mac-git`, or with a label, for example `mac-git-oss`. A name that exists is
   refused.
 - **Delete…** (a Mac key): the Secure Enclave key is destroyed. This cannot be undone.
-- **Remove from SE Sign…** (a YubiKey key): SE Sign stops using the key. The key stays on the
+- **Remove from Agent Sign…** (a YubiKey key): Agent Sign stops using the key. The key stays on the
   YubiKey, and **Add** brings it back.
 - **Add** (a YubiKey slot): registers a key that the ssh-agent shows for 9a, 9c, or 9d, when
-  SE Sign does not have it.
+  Agent Sign does not have it.
 - **Create on YubiKey…** (a YubiKey slot): makes a P-256 key (PIN once, touch always) and a
   self-signed certificate in the slot. It works only on an empty slot. When the slot has a key
   or a certificate, or the check fails, the desk refuses. Touch the YubiKey when it blinks.
@@ -180,9 +180,9 @@ relay at once (`POST /v1/keys`), so you do not pair again.
 - Before a delete from the YubiKey, the desk checks which key it deletes:
   - Exactly one YubiKey must be plugged in, and ykman must read its serial number. With two
     YubiKeys, or none with a serial, the desk refuses.
-  - The slot must hold the key that SE Sign holds under that name (the same public key as in
+  - The slot must hold the key that Agent Sign holds under that name (the same public key as in
     `keys.json`). For another key, for example on a backup YubiKey, the desk refuses. It never
-    deletes a slot that SE Sign does not hold.
+    deletes a slot that Agent Sign does not hold.
   - The dialog (and the command line) shows the serial and the key fingerprint
     (`SHA256:...`). Every ykman call goes to that YubiKey only (`ykman --device SERIAL`).
 - A delete from or create on the YubiKey uses one PIN try at most. The desk checks the PIN
@@ -197,7 +197,7 @@ relay at once (`POST /v1/keys`), so you do not pair again.
 
   ```bash
   ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9c yk.pem
-  ykman piv certificates generate --subject "CN=SE Sign yk-git" 9c yk.pem
+  ykman piv certificates generate --subject "CN=Agent Sign yk-git" 9c yk.pem
   yk-load
   ```
 
@@ -213,11 +213,11 @@ YubiKey then ask for the YubiKey PIN.
   `keys.json`, `relays.json`, and `pins.json`. So neither loses the other's change. When one of
   these files exists but cannot be read, the desk refuses to write it.
 - When a relay does not take a change, the desk marks it in `relays.json` and sends the keys
-  again every 30 seconds. `se-sign-desk list` shows "key changes not sent yet" for it.
+  again every 30 seconds. `agent-sign-desk list` shows "key changes not sent yet" for it.
 - When another device holds one of the key names, the relay gets the other keys. The mark stays, and
   the desk tries again every 5 minutes. Rename or delete the key on one of the devices.
 - The YubiKey actions need `ykman` (`brew install ykman`). The desk looks for
-  `$SESIGN_YKMAN`, then `/opt/homebrew/bin/ykman`, then `/usr/local/bin/ykman`. It runs only
+  `$AGENT_SIGN_YKMAN`, then `/opt/homebrew/bin/ykman`, then `/usr/local/bin/ykman`. It runs only
   `list --serials`, and `--device SERIAL` with `piv keys info|generate|delete`,
   `piv keys export SLOT -`, and `piv certificates export|generate|delete`, only on 9a, 9c,
   and 9d. Each command must have its exact arguments: the fixed flags and values, the slot,
@@ -236,31 +236,31 @@ YubiKey then ask for the YubiKey PIN.
 The same from the command line (the PIN comes from the terminal or stdin, never an argument):
 
 ```bash
-se-sign-desk key new git oss                         # mac-git-oss (--allow-password: the login password works too)
-se-sign-desk key delete mac-git-oss --confirm mac-git-oss
-se-sign-desk key add yk-ca                           # the agent shows 9d, SE Sign does not
-se-sign-desk key remove yk-git --confirm yk-git      # stays on the YubiKey
-se-sign-desk key create yk-ca                        # empty slot 9d only, asks for the PIN
-se-sign-desk key delete yk-ca --confirm yk-ca --from-yubikey --allow-yubikey-delete   # shows the serial and fingerprint, then asks for the PIN
-se-sign-desk key sync                                # send the key set to every relay again
+agent-sign-desk key new git oss                         # mac-git-oss (--allow-password: the login password works too)
+agent-sign-desk key delete mac-git-oss --confirm mac-git-oss
+agent-sign-desk key add yk-ca                           # the agent shows 9d, Agent Sign does not
+agent-sign-desk key remove yk-git --confirm yk-git      # stays on the YubiKey
+agent-sign-desk key create yk-ca                        # empty slot 9d only, asks for the PIN
+agent-sign-desk key delete yk-ca --confirm yk-ca --from-yubikey --allow-yubikey-delete   # shows the serial and fingerprint, then asks for the PIN
+agent-sign-desk key sync                                # send the key set to every relay again
 ```
 
 ### The menu bar app
 
-`./install.sh --mac` installs the desk as `~/Applications/SE Sign Desk.app`, and the LaunchAgent
+`./install.sh --mac` installs the desk as `~/Applications/Agent Sign Desk.app`, and the LaunchAgent
 runs it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
-- **Menu**: the status ("SE Sign: Watching 2 relays", with a green dot), this device, the
+- **Menu**: the status ("Agent Sign: Watching 2 relays", with a green dot), this device, the
   **Relays**, the **Keys**, the YubiKey, and the **Recent requests**. Click a key to copy its
-  fingerprint. **Manage keys…** opens the window. Below are **Open SE Sign Desk…**, **Settings…**,
-  the toggles, **Check for updates…**, and **Quit SE Sign Desk**.
+  fingerprint. **Manage keys…** opens the window. Below are **Open Agent Sign Desk…**, **Settings…**,
+  the toggles, **Check for updates…**, and **Quit Agent Sign Desk**.
 - **Window**: the device and its status, then the relays, the keys, the recent requests, and
   the settings. Closing it does not quit the desk.
 - **Show details**: off, the window and the approval card show names and status only. On,
   they also show URLs, fingerprints, key sources, the full log lines, every row of a request,
   and the commit message. The approval card has the same toggle. A row that warns always shows.
 - **Show in menu bar**: off removes the icon. The desk keeps running. To see the window, open
-  SE Sign Desk again (Finder, Spotlight, or `open -a "SE Sign Desk"`).
+  Agent Sign Desk again (Finder, Spotlight, or `open -a "Agent Sign Desk"`).
 - **Quit** stops the desk until the next login. Opening the app starts it again. After a crash,
   launchd starts it again.
 - One desk runs at a time. A second copy shows the running desk's window and ends. If the
@@ -279,16 +279,16 @@ The desk updates from its source. There are no release downloads.
   newer release passes the checks.
 - Updates need an install with `./install.sh --mac`. It writes the clone, the branch, and the
   installed commit to `source.json`, and copies `allowed_signers` of HEAD next to it. This copy is
-  the pinned file. Both are in `~/.config/se-sign/desk/`.
-- The clone needs a remote that git can read with no SE Sign approval. The updater never uses a
-  relay's agent socket. With `se-sign-mac on`, use an https remote.
+  the pinned file. Both are in `~/.config/agent-sign/desk/`.
+- The clone needs a remote that git can read with no Agent Sign approval. The updater never uses a
+  relay's agent socket. With `agent-sign-mac on`, use an https remote.
 
 #### What the desk installs
 
 A check runs `git fetch` in the clone and looks at the newest commit of the branch only. The desk
 installs it when all of these are true:
 
-- Its subject starts with `SE Sign release: ` and has text after it. Any other signed commit shows
+- Its subject starts with `Agent Sign release: ` and has text after it. Any other signed commit shows
   `The newest commit abc1234 is not a release`. That is no error.
 - It follows the installed commit. When somebody rewrote the branch, the desk refuses the update.
 - A key in the pinned `allowed_signers` signed it with SSH. The desk never uses the file in the
@@ -313,7 +313,7 @@ When a step fails, the installed app stays as it was, and Settings shows the err
 
 #### Automatic rollback
 
-The desk keeps the replaced app at `.se-sign-desk-previous.app` until the new app reaches a relay.
+The desk keeps the replaced app at `.agent-sign-desk-previous.app` until the new app reaches a relay.
 The new app can crash 3 times in a row before that, with less than 5 minutes between the starts.
 Then the next start puts the previous app back. A start after **Quit** or a logout does not count.
 
@@ -331,7 +331,7 @@ clears the mark.
 | `The trusted signing keys are not the ones in this version's allowed_signers` | Sign the next release with a key that is in both files |
 | the same, `and they do not verify this version` | Run `./install.sh --mac --repin`, but only if you trust that version |
 
-`~/Library/Logs/se-sign-desk.log` has one `update:` line for each step.
+`~/Library/Logs/agent-sign-desk.log` has one `update:` line for each step.
 
 #### Signing keys and releases
 
@@ -345,42 +345,42 @@ clears the mark.
 
 ### The YubiKey as a certificate authority
 
-Use **Create on YubiKey…** for `yk-ca` in the window, or `se-sign-desk key create yk-ca`. Or make
+Use **Create on YubiKey…** for `yk-ca` in the window, or `agent-sign-desk key create yk-ca`. Or make
 the key by hand. This replaces any key that is already in 9d, so check `ykman piv info` first:
 
 ```bash
 ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9d yk-ca.pem
-ykman piv certificates generate --subject "CN=SE Sign CA" 9d yk-ca.pem   # PKCS#11 lists only slots with a certificate
+ykman piv certificates generate --subject "CN=Agent Sign CA" 9d yk-ca.pem   # PKCS#11 lists only slots with a certificate
 yk-load                                                                    # load the YubiKey into the agent again
-se-sign-desk key add yk-ca                                                 # register it, and send it to every relay
+agent-sign-desk key add yk-ca                                                 # register it, and send it to every relay
 ssh-keygen -i -m PKCS8 -f yk-ca.pem                                        # the line for the server's cert-authority entry
 ```
 
 On the server, add a second `cert-authority` line with that key, and its fingerprint as a second
-line of `/etc/se-sign/ca.fp`. On the relay's machine, `SE_SIGN_CA_KEY=yk-ca se-sign-unlock` (or
+line of `/etc/agent-sign/ca.fp`. On the relay's machine, `AGENT_SIGN_CA_KEY=yk-ca agent-sign-unlock` (or
 `CA_KEY=yk-ca` in `unlock.conf`) asks the Mac. `yk-ca,ssh-ca` asks the Mac and the phone.
 
 ### Install, pair, and use
 
 ```bash
-./install.sh --mac                          # from the repo root: builds and installs the app, starts the LaunchAgent se-sign.desk
-# on the relay's machine: sudo se-sign pair   (copy the link)
-~/.local/bin/se-sign-desk pair '<link>'     # registers the keys as device mac-desk
-~/.local/bin/se-sign-desk list
-~/.local/bin/se-sign-desk try               # opens the approval window with a sample, signs nothing
-~/.local/bin/se-sign-desk show              # shows the window of the running desk
+./install.sh --mac                          # from the repo root: builds and installs the app, starts the LaunchAgent agent-sign.desk
+# on the relay's machine: sudo agent-sign pair   (copy the link)
+~/.local/bin/agent-sign-desk pair '<link>'     # registers the keys as device mac-desk
+~/.local/bin/agent-sign-desk list
+~/.local/bin/agent-sign-desk try               # opens the approval window with a sample, signs nothing
+~/.local/bin/agent-sign-desk show              # shows the window of the running desk
 # on the relay's machine, to sign every commit with the YubiKey and never the phone:
-git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/se-sign/agent.sock ssh-add -L | grep ' yubikey-yk-git$')"
-git config --unset se-sign.prefer
+git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/agent-sign/agent.sock ssh-add -L | grep ' yubikey-yk-git$')"
+git config --unset agent-sign.prefer
 ```
 
-`se-sign-git-setup` on the relay's machine sets `se-sign.prefer`, so the Mac and the phone both get
+`agent-sign-git-setup` on the relay's machine sets `agent-sign.prefer`, so the Mac and the phone both get
 each git request.
 
 The desk keeps its state (paired relays, keys, host pins, the transport key, the device name, the
-icons) in `~/.config/se-sign/desk`, mode `0700`. On its first run it moves the state of an older
-install from `~/Library/Application Support/SE Sign Desk` there. `$SESIGN_DESK_HOME` sets another
+icons) in `~/.config/agent-sign/desk`, mode `0700`. On its first run it moves the state of an older
+install from `~/Library/Application Support/Agent Sign Desk` there. `$AGENT_SIGN_DESK_HOME` sets another
 folder for tests. The keys in it work only on this Mac.
 
 `DeskTests` runs against a real `ssh-agent` with a software key, and against the real relay with
-`SESIGN_RELAY_BIN` and `SESIGN_GIT_BIN` set.
+`AGENT_SIGN_RELAY_BIN` and `AGENT_SIGN_GIT_BIN` set.

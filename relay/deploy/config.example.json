@@ -3,7 +3,7 @@
   "url": "https://signer.example.com",
   "listen": "0.0.0.0:7443",
   "allow_from": ["10.0.0.2"],
-  "apns": {"key_file": "/run/credentials/se-sign.service/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.sesign"},
+  "apns": {"key_file": "/run/credentials/agent-sign.service/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.agentsign"},
   "ntfy_url": "",
   "timeout_seconds": 60,
   "rate": {"max": 20, "window_seconds": 600}

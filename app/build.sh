@@ -1,11 +1,11 @@
 #!/bin/bash
-# Builds the SE Sign iOS app with the per-developer settings from one dotfile.
+# Builds the Agent Sign iOS app with the per-developer settings from one dotfile.
 #   app/build.sh [build]   signed build for a generic iOS device (default)
-#   app/build.sh install   signed build for $SESIGN_DEVICE, then install it on that iPhone
+#   app/build.sh install   signed build for $AGENT_SIGN_DEVICE, then install it on that iPhone
 #   app/build.sh sim       unsigned build for the iOS Simulator (CI). With no dotfile, it uses
 #                          the values in build.env.example.
 # Extra arguments go to xcodebuild, for example: app/build.sh build -configuration Release
-# Settings: ~/.config/se-sign/build.env, or the file in $SESIGN_BUILD_ENV. See build.env.example.
+# Settings: ~/.config/agent-sign/build.env, or the file in $AGENT_SIGN_BUILD_ENV. See build.env.example.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +17,7 @@ case "$cmd" in
   *) echo "build.sh: unknown command '$cmd' (use build, install, or sim)" >&2; exit 2 ;;
 esac
 
-envfile=${SESIGN_BUILD_ENV:-$HOME/.config/se-sign/build.env}
+envfile=${AGENT_SIGN_BUILD_ENV:-$HOME/.config/agent-sign/build.env}
 if [ ! -f "$envfile" ]; then
   if [ "$cmd" = sim ]; then
     echo "build.sh: no $envfile, so the simulator build uses build.env.example"
@@ -26,15 +26,15 @@ if [ ! -f "$envfile" ]; then
     cat >&2 <<MSG
 build.sh: no settings file at $envfile
 Make it from the example, then put in your team ID and bundle ID:
-  mkdir -p ~/.config/se-sign
-  cp '$here/build.env.example' ~/.config/se-sign/build.env
+  mkdir -p ~/.config/agent-sign
+  cp '$here/build.env.example' ~/.config/agent-sign/build.env
 MSG
     exit 1
   fi
 fi
 
-# Read KEY=value lines. The file is parsed, not sourced, and only SESIGN_* keys count.
-unset SESIGN_TEAM_ID SESIGN_BUNDLE_ID SESIGN_APP_GROUP SESIGN_KEY_PREFIX SESIGN_URL_SCHEME SESIGN_DEVICE
+# Read KEY=value lines. The file is parsed, not sourced, and only AGENT_SIGN_* keys count.
+unset AGENT_SIGN_TEAM_ID AGENT_SIGN_BUNDLE_ID AGENT_SIGN_APP_GROUP AGENT_SIGN_KEY_PREFIX AGENT_SIGN_URL_SCHEME AGENT_SIGN_DEVICE
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
@@ -44,7 +44,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   val=${line#*=}
   key=$(printf '%s' "$key" | tr -d '[:space:]')
   case "$key" in
-    SESIGN_TEAM_ID|SESIGN_BUNDLE_ID|SESIGN_APP_GROUP|SESIGN_KEY_PREFIX|SESIGN_URL_SCHEME|SESIGN_DEVICE) ;;
+    AGENT_SIGN_TEAM_ID|AGENT_SIGN_BUNDLE_ID|AGENT_SIGN_APP_GROUP|AGENT_SIGN_KEY_PREFIX|AGENT_SIGN_URL_SCHEME|AGENT_SIGN_DEVICE) ;;
     *) echo "build.sh: $envfile line $n: unknown key '$key'" >&2; exit 1 ;;
   esac
   [ "$line" != "$key" ] || { echo "build.sh: $envfile line $n: expected KEY=value" >&2; exit 1; }
@@ -54,25 +54,25 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$envfile"
 
 missing=""
-[ -n "${SESIGN_TEAM_ID:-}" ] || missing="$missing SESIGN_TEAM_ID"
-[ -n "${SESIGN_BUNDLE_ID:-}" ] || missing="$missing SESIGN_BUNDLE_ID"
+[ -n "${AGENT_SIGN_TEAM_ID:-}" ] || missing="$missing AGENT_SIGN_TEAM_ID"
+[ -n "${AGENT_SIGN_BUNDLE_ID:-}" ] || missing="$missing AGENT_SIGN_BUNDLE_ID"
 if [ -n "$missing" ]; then
   echo "build.sh: $envfile does not set:$missing (see $here/build.env.example)" >&2
   exit 1
 fi
-SESIGN_APP_GROUP=${SESIGN_APP_GROUP:-group.$SESIGN_BUNDLE_ID}
-SESIGN_KEY_PREFIX=${SESIGN_KEY_PREFIX:-$SESIGN_BUNDLE_ID}
-SESIGN_URL_SCHEME=${SESIGN_URL_SCHEME:-sesign}
+AGENT_SIGN_APP_GROUP=${AGENT_SIGN_APP_GROUP:-group.$AGENT_SIGN_BUNDLE_ID}
+AGENT_SIGN_KEY_PREFIX=${AGENT_SIGN_KEY_PREFIX:-$AGENT_SIGN_BUNDLE_ID}
+AGENT_SIGN_URL_SCHEME=${AGENT_SIGN_URL_SCHEME:-agentsign}
 
-[[ "$SESIGN_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "build.sh: SESIGN_TEAM_ID must be 10 letters or digits" >&2; exit 1; }
-for v in SESIGN_BUNDLE_ID SESIGN_APP_GROUP SESIGN_KEY_PREFIX; do
+[[ "$AGENT_SIGN_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "build.sh: AGENT_SIGN_TEAM_ID must be 10 letters or digits" >&2; exit 1; }
+for v in AGENT_SIGN_BUNDLE_ID AGENT_SIGN_APP_GROUP AGENT_SIGN_KEY_PREFIX; do
   [[ "${!v}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "build.sh: $v '${!v}' is not a reverse-DNS name" >&2; exit 1; }
 done
-[[ "$SESIGN_APP_GROUP" == group.* ]] || { echo "build.sh: SESIGN_APP_GROUP must start with group." >&2; exit 1; }
-[[ "$SESIGN_URL_SCHEME" =~ ^[a-z][a-z0-9+.-]*$ ]] || { echo "build.sh: SESIGN_URL_SCHEME '$SESIGN_URL_SCHEME' is not a URL scheme" >&2; exit 1; }
-export SESIGN_TEAM_ID SESIGN_BUNDLE_ID SESIGN_APP_GROUP SESIGN_KEY_PREFIX SESIGN_URL_SCHEME
+[[ "$AGENT_SIGN_APP_GROUP" == group.* ]] || { echo "build.sh: AGENT_SIGN_APP_GROUP must start with group." >&2; exit 1; }
+[[ "$AGENT_SIGN_URL_SCHEME" =~ ^[a-z][a-z0-9+.-]*$ ]] || { echo "build.sh: AGENT_SIGN_URL_SCHEME '$AGENT_SIGN_URL_SCHEME' is not a URL scheme" >&2; exit 1; }
+export AGENT_SIGN_TEAM_ID AGENT_SIGN_BUNDLE_ID AGENT_SIGN_APP_GROUP AGENT_SIGN_KEY_PREFIX AGENT_SIGN_URL_SCHEME
 
-echo "build.sh: team $SESIGN_TEAM_ID, bundle $SESIGN_BUNDLE_ID, group $SESIGN_APP_GROUP, key prefix $SESIGN_KEY_PREFIX"
+echo "build.sh: team $AGENT_SIGN_TEAM_ID, bundle $AGENT_SIGN_BUNDLE_ID, group $AGENT_SIGN_APP_GROUP, key prefix $AGENT_SIGN_KEY_PREFIX"
 command -v xcodegen >/dev/null || { echo "build.sh: xcodegen is missing (brew install xcodegen)" >&2; exit 1; }
 cd "$here"
 xcodegen generate --quiet
@@ -84,19 +84,19 @@ args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [ "${args[$i]}" = -configuration ] && [ $((i + 1)) -lt ${#args[@]} ] && conf=${args[$((i + 1))]}
 done
-xb=(xcodebuild -project SESign.xcodeproj -scheme SESign -derivedDataPath "$dd")
+xb=(xcodebuild -project AgentSign.xcodeproj -scheme AgentSign -derivedDataPath "$dd")
 case "$cmd" in
   sim)
     "${xb[@]}" -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO "$@" build
-    echo "built: $dd/Build/Products/$conf-iphonesimulator/SESign.app"
+    echo "built: $dd/Build/Products/$conf-iphonesimulator/AgentSign.app"
     ;;
   build)
     "${xb[@]}" -destination 'generic/platform=iOS' -allowProvisioningUpdates "$@" build
-    echo "built: $dd/Build/Products/$conf-iphoneos/SESign.app"
+    echo "built: $dd/Build/Products/$conf-iphoneos/AgentSign.app"
     ;;
   install)
-    [ -n "${SESIGN_DEVICE:-}" ] || { echo "build.sh: set SESIGN_DEVICE in $envfile (xcrun devicectl list devices)" >&2; exit 1; }
-    "${xb[@]}" -destination "platform=iOS,id=$SESIGN_DEVICE" -allowProvisioningUpdates "$@" build
-    xcrun devicectl device install app --device "$SESIGN_DEVICE" "$dd/Build/Products/$conf-iphoneos/SESign.app"
+    [ -n "${AGENT_SIGN_DEVICE:-}" ] || { echo "build.sh: set AGENT_SIGN_DEVICE in $envfile (xcrun devicectl list devices)" >&2; exit 1; }
+    "${xb[@]}" -destination "platform=iOS,id=$AGENT_SIGN_DEVICE" -allowProvisioningUpdates "$@" build
+    xcrun devicectl device install app --device "$AGENT_SIGN_DEVICE" "$dd/Build/Products/$conf-iphoneos/AgentSign.app"
     ;;
 esac

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
 )
 
 // breakSaves makes every save of pairing.json fail, as a full disk does, until the
@@ -186,7 +186,7 @@ func TestConfigWarnings(t *testing.T) {
 	}{
 		{func(c *Config) { c.Name = "Build_VM.local" }, "name", true},
 		{func(c *Config) { c.URL = "http://s.example.com" }, "url", true},
-		{func(c *Config) { c.URL = "https://s.example.com/sesign" }, "url", true},
+		{func(c *Config) { c.URL = "https://s.example.com/agentsign" }, "url", true},
 		{func(c *Config) { c.URL = "https://s.example.com?q=1" }, "url", true},
 		{func(c *Config) { c.NtfyURL = "secret-topic" }, "ntfy_url", false},
 	} {

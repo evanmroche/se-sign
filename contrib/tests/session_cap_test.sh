@@ -1,11 +1,11 @@
 #!/bin/bash
-# Tests se-sign-session-cap against a real sshd and real SSH connections. journalctl is a
+# Tests agent-sign-session-cap against a real sshd and real SSH connections. journalctl is a
 # stand-in that serves sshd's own log with time stamps and honours --since.
 # SLOW=1 also holds a login back for two minutes, as a client can when LoginGraceTime allows it.
 # shellcheck disable=SC1091,SC2154  # lib.sh, and the names that it and connect() set
 . "$(dirname "$0")/lib.sh"
 
-copy "$contrib/host/se-sign-session-cap"
+copy "$contrib/host/agent-sign-session-cap"
 # The file shift moves the time stamps of the log, no-log empties it, old.log has lines that come
 # before it, and age makes each connection older.
 stub journalctl <<J
@@ -54,7 +54,7 @@ USER=$me
 PORT=$port
 NTFY_URL=http://127.0.0.1:1/t
 CFG
-cap() { "$T/bin/se-sign-session-cap" -c "${CONF:-$T/cap.conf}" "$@" 2>&1; }
+cap() { "$T/bin/agent-sign-session-cap" -c "${CONF:-$T/cap.conf}" "$@" 2>&1; }
 
 # connect NAME KEY opens a connection that stays busy. Its pid goes to pid_NAME, and its client
 # port to port_NAME.
@@ -132,7 +132,7 @@ drop "$pid_e"
 
 echo "== a certificate of the pinned CA with another key ID"
 newkey odd
-ssh-keygen -q -s "$T/ca" -I "se-sign other-vm req=reqOdd until=$(($(date +%s) + 600))" -n se-sign-build-vm -V -60s:+600s "$T/odd.pub"
+ssh-keygen -q -s "$T/ca" -I "agent-sign other-vm req=reqOdd until=$(($(date +%s) + 600))" -n agent-sign-build-vm -V -60s:+600s "$T/odd.pub"
 connect f "$T/odd"
 has "kept at first, and says why it is short" "$(cap)" "^keep: 127\.0\.0\.1:$port_f .*cannot read the end time.*0h15m.*RELAY_NAME"
 echo 901 >"$T/age"

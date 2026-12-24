@@ -1,4 +1,4 @@
-module github.com/evanmroche/se-sign/relay
+module github.com/evanmroche/agent-sign/relay
 
 go 1.26.12
 

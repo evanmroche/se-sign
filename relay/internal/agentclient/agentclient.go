@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 const maxReply = 256 << 10

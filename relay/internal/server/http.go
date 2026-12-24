@@ -37,7 +37,7 @@ type errorBody struct {
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
 
 // writeJSON signs and sends a response. The signature covers
-// "se-sign-relay-v1\n" + path + "\n" + body. Never call it with s.mu held: the
+// "agent-sign-relay-v1\n" + path + "\n" + body. Never call it with s.mu held: the
 // write lasts as long as the client takes to read.
 func (s *Server) writeJSON(w http.ResponseWriter, path string, status int, v any) {
 	body, err := json.Marshal(v)
@@ -46,14 +46,14 @@ func (s *Server) writeJSON(w http.ResponseWriter, path string, status int, v any
 		body = []byte(`{"error":"internal error"}`)
 	}
 	msg := make([]byte, 0, len(body)+len(path)+20)
-	msg = append(msg, "se-sign-relay-v1\n"...)
+	msg = append(msg, "agent-sign-relay-v1\n"...)
 	msg = append(msg, path...)
 	msg = append(msg, '\n')
 	msg = append(msg, body...)
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store")
-	h.Set("SE-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(s.key, msg)))
+	h.Set("Agent-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(s.key, msg)))
 	w.WriteHeader(status)
 	w.Write(body)
 }
@@ -225,9 +225,9 @@ const (
 // phoneMessage is the text a device signs for a call. v2 names the relay, so
 // that one relay cannot send a call on to another.
 func (s *Server) phoneMessage(v2 bool, method, path, ts, nonce string, body []byte) []byte {
-	head := "se-sign-phone-v1\n"
+	head := "agent-sign-phone-v1\n"
 	if v2 {
-		head = "se-sign-phone-v2\n" + s.rk + "\n"
+		head = "agent-sign-phone-v2\n" + s.rk + "\n"
 	}
 	sum := sha256.Sum256(body)
 	return []byte(head + method + "\n" + path + "\n" + ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]))
@@ -238,8 +238,8 @@ func (s *Server) phoneMessage(v2 bool, method, path, ts, nonce string, body []by
 // enforces the signature, the 120-second clock window, and single use of each nonce.
 func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
 	var call phoneCall
-	ts := r.Header.Get("SE-Sign-Time")
-	nonce := r.Header.Get("SE-Sign-Nonce")
+	ts := r.Header.Get("Agent-Sign-Time")
+	nonce := r.Header.Get("Agent-Sign-Nonce")
 	if !allDigits(ts) {
 		return call, refusedHeaders
 	}
@@ -251,7 +251,7 @@ func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
 	if err != nil || len(nb) != 16 {
 		return call, refusedHeaders
 	}
-	der, err := base64.StdEncoding.DecodeString(r.Header.Get("SE-Sign-Auth"))
+	der, err := base64.StdEncoding.DecodeString(r.Header.Get("Agent-Sign-Auth"))
 	if err != nil || len(der) == 0 {
 		return call, refusedHeaders
 	}
@@ -287,7 +287,7 @@ func (s *Server) authPhone(r *http.Request, body []byte) (phoneCall, string) {
 	return call, why
 }
 
-// admitLocked accepts a call whose signature verified with dev's transport key.
+// admitLocked accepts a call whoagent signature verified with dev's transport key.
 // It returns the current entry of the device, or why it refuses the call.
 func (s *Server) admitLocked(dev *Device, call phoneCall, v2 bool, now time.Time) (*Device, string) {
 	// The device may have changed or gone while we checked.
@@ -480,7 +480,7 @@ func (s *Server) setToken(from phoneCall, token, env string) (int, any) {
 	return http.StatusOK, map[string]bool{"ok": true}
 }
 
-// handleRemove unpairs the device that signed the call. Unlike se-sign unpair, it
+// handleRemove unpairs the device that signed the call. Unlike agent-sign unpair, it
 // keeps a new pairing code: the owner may pair the device again at once.
 func (s *Server) handleRemove(w http.ResponseWriter, path string, from phoneCall, body []byte) {
 	if len(body) != 0 {
@@ -627,7 +627,7 @@ func (s *Server) checkCert(r *request, blob []byte) error {
 		return errors.New("certificate is signed by another key")
 	}
 	// It must name exactly one principal, the one for this relay.
-	principal := "se-sign-" + s.cfg.Name
+	principal := "agent-sign-" + s.cfg.Name
 	if len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != principal {
 		return errors.New("certificate must name only " + principal)
 	}
@@ -697,10 +697,10 @@ func (s *Server) checkCertTimes(r *request, cert *ssh.Certificate) error {
 	return nil
 }
 
-// certKeyID matches "se-sign <relay name> req=<request id> until=<digits>",
+// certKeyID matches "agent-sign <relay name> req=<request id> until=<digits>",
 // with " once" at the end for a one-time certificate.
 func certKeyID(name, id string) *regexp.Regexp {
-	return regexp.MustCompile(`^se-sign ` + regexp.QuoteMeta(name) + ` req=` + regexp.QuoteMeta(id) + ` until=(\d+)( once)?$`)
+	return regexp.MustCompile(`^agent-sign ` + regexp.QuoteMeta(name) + ` req=` + regexp.QuoteMeta(id) + ` until=(\d+)( once)?$`)
 }
 
 // handleAnswer takes the phone's approval or denial. An approval passes on
@@ -762,7 +762,7 @@ func (s *Server) answer(dev *Device, id string, approve bool, blob []byte) (int,
 		s.finishLocked(r, StateApproved, "", blob)
 		return http.StatusOK, r.Request
 	}
-	sig, err := parseSignature(blob)
+	sig, err := paragentSignature(blob)
 	if err != nil {
 		return refuse("bad signature", err)
 	}

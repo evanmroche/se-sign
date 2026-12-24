@@ -45,7 +45,7 @@ copy() { sed "s|^PATH=/usr/sbin|PATH=$T/stub:/usr/sbin|" "$1" >"$T/bin/$(basenam
 ssh-keygen -q -t ed25519 -N '' -f "$T/hostkey"
 ssh-keygen -q -t ecdsa -N '' -f "$T/ca"
 CA_FP=$(ssh-keygen -lf "$T/ca.pub" | awk '{print $2}')
-printf 'cert-authority,principals="se-sign-build-vm" %s\n' "$(cat "$T/ca.pub")" >"$T/authorized_keys"
+printf 'cert-authority,principals="agent-sign-build-vm" %s\n' "$(cat "$T/ca.pub")" >"$T/authorized_keys"
 
 # start_sshd starts sshd and sets $port. Its log goes to $T/sshd.log as journalctl -o short-unix
 # prints it.
@@ -84,6 +84,6 @@ CFG
 # cert KEY SECONDS REQ [once] certifies KEY.pub as the phone does.
 cert() {
   local until=$(($(date +%s) + $2))
-  ssh-keygen -q -s "$T/ca" -I "se-sign build-vm req=$3 until=$until${4:+ $4}" -n se-sign-build-vm \
+  ssh-keygen -q -s "$T/ca" -I "agent-sign build-vm req=$3 until=$until${4:+ $4}" -n agent-sign-build-vm \
     -V "-60s:+$2s" -z 7 -O clear -O permit-pty "$1.pub"
 }

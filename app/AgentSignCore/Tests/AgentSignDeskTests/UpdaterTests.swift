@@ -1,0 +1,548 @@
+#if os(macOS)
+import Foundation
+import XCTest
+@testable import AgentSignCore
+@testable import agent_sign_desk
+
+/// The header lines of a well formed commit.
+let commitHeaders = "tree \(String(repeating: "1", count: 40))\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n"
+
+/// The parts of the updater that need no files.
+final class UpdateLogicTests: XCTestCase {
+    func commitObject(_ message: String, headers: String = commitHeaders) -> Data {
+        Data((headers + "\n" + message).utf8)
+    }
+
+    func testReleaseMarker() {
+        for m in ["Agent Sign release: 1.2", "Agent Sign release: fix\n\nBody\n", "Agent Sign release:  x\n"] {
+            XCTAssertTrue(UpdateLogic.isRelease(commitObject(m)), m)
+        }
+        for m in ["", "Fix a typo", "Agent Sign release: ", "Agent Sign release:  \t\n", "Agent Sign release:\nfoo", "Agent Sign release:x",
+                  "agent sign release: x", " Agent Sign release: x", "Fix\n\nAgent Sign release: x", "Revert \"Agent Sign release: x\""] {
+            XCTAssertFalse(UpdateLogic.isRelease(commitObject(m)), m)
+        }
+        // The marker counts in the message only, and in a commit only.
+        XCTAssertFalse(UpdateLogic.isRelease(commitObject("Fix", headers: commitHeaders + "x Agent Sign release: x\n")))
+        XCTAssertFalse(UpdateLogic.isRelease(commitObject("Agent Sign release: x", headers: "object 1\ntype commit\ntag v\n")))
+    }
+
+    func testParseSource() {
+        let c = String(repeating: "a", count: 40)
+        func parse(repo: String = "/r", branch: String = "main", commit: String) -> UpdateLogic.Source? {
+            UpdateLogic.parseSource(Data(#"{"repo":"\#(repo)","branch":"\#(branch)","commit":"\#(commit)"}"#.utf8))
+        }
+        XCTAssertEqual(parse(commit: c)?.commit, c)
+        XCTAssertNil(parse(commit: "abc"))
+        XCTAssertNil(parse(commit: c.uppercased()))
+        XCTAssertNil(parse(repo: "r", commit: c))
+        for b in ["", "-x", "a..b", "a b", "a:b", "a/", "x.lock", "@{u}"] { XCTAssertNil(parse(branch: b, commit: c), b) }
+        XCTAssertNotNil(parse(branch: "feature/x-1", commit: c))
+    }
+
+    func testLaunchCount() {
+        XCTAssertEqual(UpdateLogic.launchCount(record: "", now: 1000), 1)
+        XCTAssertEqual(UpdateLogic.launchCount(record: "2 900\n", now: 1000), 3)
+        XCTAssertEqual(UpdateLogic.launchCount(record: "2 900 clean\n", now: 1000), 2)
+        XCTAssertEqual(UpdateLogic.launchCount(record: "2 100\n", now: 1000), 1)
+        XCTAssertEqual(UpdateLogic.launchCount(record: "2 1100\n", now: 1000), 1)
+        XCTAssertEqual(UpdateLogic.launchCount(record: "x 900\n", now: 1000), 1)
+    }
+
+    func testRetryDelayGrowsToSixHours() {
+        XCTAssertEqual((1...8).map { UpdateLogic.retryDelay(failures: $0) / 60 }, [5, 10, 20, 40, 80, 160, 320, 360])
+        XCTAssertEqual(UpdateLogic.retryDelay(failures: 100_000), 6 * 3600)
+        XCTAssertEqual(UpdateLogic.retryDelay(failures: 0), 300)
+    }
+
+    func testGateWaitsForRequestsAndKeyChanges() {
+        let g = PollGate()
+        XCTAssertTrue(g.enterKeyChange())
+        XCTAssertTrue(g.enterRequest(), "a request can run during a key change")
+        g.leaveRequest()
+        XCTAssertFalse(g.tryHold())
+        XCTAssertTrue(g.enterKeyChange())
+        g.leaveKeyChange()
+        XCTAssertFalse(g.tryHold(), "one key change still runs")
+        g.leaveKeyChange()
+        XCTAssertTrue(g.enterRequest())
+        XCTAssertFalse(g.tryHold())
+        g.leaveRequest()
+        XCTAssertTrue(g.tryHold())
+        XCTAssertFalse(g.enterKeyChange())
+        XCTAssertFalse(g.enterRequest())
+        XCTAssertFalse(g.tryHold(), "only one can hold it")
+        g.release()
+        XCTAssertTrue(g.enterKeyChange())
+    }
+}
+
+/// The steps of an update, with a temporary home folder, temporary repos, and throwaway keys.
+final class UpdateWorkerTests: XCTestCase {
+    private var dir = URL(fileURLWithPath: "/")
+    private var installed: URL { dir.appendingPathComponent("Applications/Agent Sign Desk.app", isDirectory: true) }
+    private var previous: URL { UpdateWorker.previousURL(for: installed) }
+    private let fm = FileManager.default
+    private let a = String(repeating: "a", count: 40)
+    private let b = String(repeating: "b", count: 40)
+    private let c = String(repeating: "c", count: 40)
+
+    override func setUpWithError() throws {
+        dir = fm.temporaryDirectory.appendingPathComponent("agent-sign-updater-\(UUID().uuidString)", isDirectory: true)
+        // Before anything else: no test may touch the real ~/.config/agent-sign.
+        UpdateWorker.home = dir.appendingPathComponent("home", isDirectory: true)
+        try fm.createDirectory(at: UpdateWorker.configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir.appendingPathComponent("Applications"), withIntermediateDirectories: true)
+    }
+
+    /// `home` stays in the deleted folder: a later call cannot reach the real one.
+    override func tearDown() { try? fm.removeItem(at: dir) }
+
+    // MARK: Helpers
+
+    @discardableResult
+    private func sh(_ s: String) throws -> [String] {
+        let env = ["PATH": "/usr/bin:/bin", "HOME": UpdateWorker.home.path, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z"]
+        let r = UpdateWorker.spawn("/bin/sh", ["-ec", s], env: env, cwd: dir.path, timeout: 60)
+        guard r.status == 0 else { throw UpdateError("sh: \(r.output)") }
+        return r.output.split(separator: "\n").map(String.init)
+    }
+
+    /// An app bundle with a script as its executable.
+    @discardableResult
+    private func makeApp(_ url: URL, commit: String, script: String = "exit 0") throws -> URL {
+        let macOS = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": "agent-sign.desk", "CFBundleExecutable": "agent-sign-desk", "AgentSignCommit": commit]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: url.appendingPathComponent("Contents/Info.plist"))
+        let bin = macOS.appendingPathComponent("agent-sign-desk")
+        try "#!/bin/sh\n\(script)\n".write(to: bin, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        return url
+    }
+
+    private func staged(_ commit: String) throws -> URL {
+        try makeApp(UpdateWorker.newStage(next: installed).appendingPathComponent(UpdateWorker.appName, isDirectory: true), commit: commit)
+    }
+
+    private func isApp(_ url: URL, _ commit: String) -> Bool { (try? UpdateWorker.checkBundle(url, commit: commit)) != nil }
+
+    private func source(_ commit: String) -> UpdateLogic.Source {
+        .init(repo: dir.appendingPathComponent("r").path, branch: "main", commit: commit, phoneCommit: nil)
+    }
+
+    private func storedCommit() throws -> String? {
+        UpdateLogic.parseSource(try Data(contentsOf: UpdateWorker.sourceURL))?.commit
+    }
+
+    /// Makes the keys k1 and k2, and the repo r with one signed commit. Each commit is `c <key or
+    /// ""> <message>`, and prints its ID.
+    private let repoScript = """
+    ssh-keygen -q -t ed25519 -N '' -f k1; ssh-keygen -q -t ed25519 -N '' -f k2
+    s() { echo "o namespaces=\\"git\\" $(cut -d' ' -f1,2 ../$1.pub)"; }
+    c() { k=$1; shift; echo "$*" >> f; git add -A
+      if [ -n "$k" ]; then git -c user.signingkey="$(cd .. && pwd)/$k" commit -q -S -m "$*"; else git commit -q --no-gpg-sign -m "$*"; fi
+      git rev-parse HEAD; }
+    git init -q r; cd r; git symbolic-ref HEAD refs/heads/main
+    git config user.name T; git config user.email t@example.com; git config gpg.format ssh; git config commit.gpgsign false
+    s k1 > allowed_signers; c k1 base
+
+    """
+
+    private func pin(_ keys: String...) throws {
+        let lines = try keys.map { k in
+            "o namespaces=\"git\" " + (try String(contentsOf: dir.appendingPathComponent("\(k).pub"), encoding: .utf8))
+                .split(separator: " ").prefix(2).joined(separator: " ") + "\n"
+        }
+        try lines.joined().write(to: UpdateWorker.signersURL, atomically: true, encoding: .utf8)
+    }
+
+    private func pinned() throws -> String { try String(contentsOf: UpdateWorker.signersURL, encoding: .utf8) }
+
+    // MARK: Spawn
+
+    func testSpawn() {
+        let e = ["PATH": "/usr/bin:/bin"]
+        XCTAssertEqual(UpdateWorker.spawn("/bin/sh", ["-c", "exit 3"], env: e, timeout: 10).status, 3)
+        XCTAssertEqual(UpdateWorker.spawn("/bin/sh", ["-c", "echo a; echo b >&2"], env: e, timeout: 10, stdoutOnly: true).raw, Data("a\n".utf8))
+        XCTAssertEqual(UpdateWorker.spawn("/no/such", [], env: e, timeout: 10).status, -1)
+        let start = Date()
+        XCTAssertTrue(UpdateWorker.spawn("/bin/sh", ["-c", "sleep 60 & sleep 60"], env: e, timeout: 1).timedOut)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30)
+    }
+
+    func testGitNeverGetsARelaySocket() {
+        let relay = "/Users/o/.config/agent-sign/run/agent.sock", agent = "/private/var/run/com.apple.launchd.x/Listeners"
+        XCTAssertNil(UpdateWorker.cleanEnv(agent: true, inherited: ["SSH_AUTH_SOCK": relay])["SSH_AUTH_SOCK"])
+        XCTAssertEqual(UpdateWorker.cleanEnv(agent: true, inherited: ["SSH_AUTH_SOCK": agent])["SSH_AUTH_SOCK"], agent)
+        XCTAssertNil(UpdateWorker.cleanEnv(agent: false, inherited: ["SSH_AUTH_SOCK": agent])["SSH_AUTH_SOCK"])
+        let refused = "git@example.com: Permission denied (publickey)."
+        XCTAssertTrue(UpdateWorker.fetchHint(refused, socket: relay).contains("HTTPS"))
+        XCTAssertEqual(UpdateWorker.fetchHint(refused, socket: agent), "")
+        XCTAssertEqual(UpdateWorker.fetchHint("Could not resolve host", socket: relay), "")
+    }
+
+    // MARK: Checks of a commit
+
+    func testVerifyTakesOnlyTrustedFastForwards() throws {
+        let ids = try sh(repoScript + """
+        c k1 good
+        c '' unsigned
+        c k1 vouch
+        git reset -q --hard HEAD~1; c k2 other-key
+        git checkout -q --orphan z; c k1 rewritten
+        """)
+        try pin("k1")
+        let s = source(ids[0])
+        XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[1]))
+        XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[3]), "a signed commit vouches for an unsigned one before it")
+        for bad in [ids[2], ids[4], ids[5]] {
+            XCTAssertThrowsError(try UpdateWorker.verify(s, newest: bad)) { XCTAssertEqual(($0 as? UpdateError)?.refused, true, "\($0)") }
+        }
+        XCTAssertFalse(try UpdateWorker.verify(source(ids[1]), newest: ids[0]), "older than the installed commit")
+        let tree = dir.appendingPathComponent("tree")
+        try UpdateWorker.extract(s, commit: ids[1], into: tree)
+        XCTAssertTrue(fm.fileExists(atPath: tree.appendingPathComponent("f").path))
+    }
+
+    /// A commit after the installed one revokes k2. The pinned file still has k2, and a later commit
+    /// puts it back.
+    func testARevokedKeyInstallsNothing() throws {
+        // Signed by the pinned key, unsigned with a trusted commit after it, or signed by a key
+        // that a trusted commit added.
+        for revoke in ["s k1 > allowed_signers; c k1 revoke",
+                       "s k1 > allowed_signers; c '' revoke; c k1 vouch",
+                       "s k3 >> allowed_signers; c k1 add; { s k1; s k3; } > allowed_signers; c k3 revoke"] {
+            try sh("rm -rf r k1* k2* k3*; ssh-keygen -q -t ed25519 -N '' -f k3")
+            let ids = try sh(repoScript + """
+            { s k1; s k2; } > allowed_signers; c k1 both
+            \(revoke)
+            { s k1; s k2; } > allowed_signers; c k2 'Agent Sign release: again'
+            c k1 'Agent Sign release: good'
+            """)
+            try pin("k1", "k2")
+            let s = source(ids[1]), n = ids.count
+            XCTAssertThrowsError(try UpdateWorker.verify(s, newest: ids[n - 2]), revoke) {
+                XCTAssertEqual(($0 as? UpdateError)?.refused, true, "\($0)")
+                XCTAssertTrue("\($0)".contains("revoked the key"), "\($0)")
+            }
+            XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[n - 1]), "k1 is in each file")
+        }
+    }
+
+    /// Anyone with push rights can make an unsigned commit. It must not stop the releases after it.
+    func testAnUntrustedCommitRevokesNothing() throws {
+        let ids = try sh(repoScript + """
+        s k2 > allowed_signers; c '' unsigned
+        git rm -q --cached allowed_signers; mv allowed_signers ../gone; c k2 stranger
+        s k1 > allowed_signers; c k1 'Agent Sign release: repaired'
+        """)
+        try pin("k1")
+        XCTAssertTrue(try UpdateWorker.verify(source(ids[0]), newest: ids[3]))
+        XCTAssertThrowsError(try UpdateWorker.verify(source(ids[0]), newest: ids[2]))
+    }
+
+    /// A signed commit with no marker is no failure and no candidate. A marker does not replace
+    /// the signature.
+    func testCheckOffersOnlyReleases() throws {
+        let base = try sh(repoScript + "git clone -q . ../clone")[0]
+        try pin("k1")
+        var s = source(base)
+        s.repo = dir.appendingPathComponent("clone").path
+        XCTAssertFalse(try UpdateWorker.check(s, pending: nil).candidate)
+
+        func push(_ key: String, _ message: String) throws -> String {
+            try sh("cd r; git -c user.signingkey=\"$(cd .. && pwd)/\(key)\" commit -q --allow-empty \(key.isEmpty ? "" : "-S") -m '\(message)'; git rev-parse HEAD")[0]
+        }
+        let plain = try push("k1", "Fix a typo in the blog")
+        var found = try UpdateWorker.check(s, pending: nil)
+        XCTAssertEqual(found.newest, plain)
+        XCTAssertFalse(found.candidate)
+        XCTAssertTrue(found.unreleased)
+
+        let release = try push("k1", "Agent Sign release: 2")
+        // A tag with the name of a commit does not come with the fetch.
+        try sh("cd r; git update-ref refs/tags/\(release) \(base)")
+        found = try UpdateWorker.check(s, pending: nil)
+        XCTAssertEqual(found.newest, release)
+        XCTAssertTrue(found.candidate)
+        XCTAssertFalse(found.unreleased)
+        XCTAssertEqual(try sh("git -C clone tag"), [])
+
+        _ = try push("", "Agent Sign release: 3")
+        XCTAssertThrowsError(try UpdateWorker.check(s, pending: nil)) { XCTAssertEqual(($0 as? UpdateError)?.refused, true) }
+    }
+
+    /// The marker counts only when the whole commit object was read. The end of a very long
+    /// message can look like a commit of its own.
+    func testAVeryLongCommitIsNoRelease() throws {
+        let tail = commitHeaders + "\nAgent Sign release: x\n"
+        let limit = ToolRunner.outputLimit
+        let ids = try sh(repoScript + """
+        { printf 'Fix a typo\\n\\n'; head -c \(limit) /dev/zero | tr '\\0' a; printf '\\n%s\\n\\nAgent Sign release: x\\n' '\(commitHeaders.dropLast())'
+          head -c \(limit - tail.utf8.count) /dev/zero | tr '\\0' '\\n'; } > ../msg
+        git -c user.signingkey="$(cd .. && pwd)/k1" commit -q --allow-empty -S --cleanup=verbatim -F ../msg; git rev-parse HEAD
+        """)
+        try pin("k1")
+        let s = source(ids[0])
+        XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[1]))
+        // The test commit is as meant: its last bytes alone are a release.
+        try sh("git -C r cat-file commit \(ids[1]) | tail -c \(limit) > end")
+        XCTAssertTrue(UpdateLogic.isRelease(try Data(contentsOf: dir.appendingPathComponent("end"))))
+        XCTAssertThrowsError(try UpdateWorker.isRelease(s, commit: ids[1])) { XCTAssertEqual(($0 as? UpdateError)?.refused, true, "\($0)") }
+    }
+
+    func testStdoutIsWholeOrNothing() {
+        let e = ["PATH": "/usr/bin:/bin"], limit = ToolRunner.outputLimit
+        func bytes(_ n: Int) -> (status: Int32, count: Int) {
+            let r = UpdateWorker.spawn("/bin/sh", ["-c", "head -c \(n) /dev/zero"], env: e, timeout: 30, stdoutOnly: true)
+            return (r.status, r.raw.count)
+        }
+        XCTAssertEqual(bytes(limit).status, 0)
+        XCTAssertEqual(bytes(limit).count, limit)
+        XCTAssertEqual(bytes(limit + 1).status, UpdateWorker.outputTooLong)
+        XCTAssertEqual(bytes(limit + 1).count, 0)
+    }
+
+    /// Git that cannot check a signature is a failure, not a refusal of the commit.
+    func testABrokenGitIsNoRefusal() throws {
+        let id = try sh(repoScript)[0]
+        try pin("k1")
+        try sh("mv r away")
+        XCTAssertTrue(UpdateWorker.verifySignature(source(id), commit: id, signers: UpdateWorker.signersURL).failed)
+        XCTAssertThrowsError(try UpdateWorker.isRelease(source(id), commit: id)) { XCTAssertEqual(($0 as? UpdateError)?.refused, false) }
+        try sh("mv away r")
+        try pin("k2")
+        let v = UpdateWorker.verifySignature(source(id), commit: id, signers: UpdateWorker.signersURL)
+        XCTAssertFalse(v.ok)
+        XCTAssertFalse(v.failed)
+    }
+
+    // MARK: The staged app
+
+    func testSelfCheckRunsTheStagedApp() throws {
+        let home = dir.appendingPathComponent("seen")
+        let good = try makeApp(dir.appendingPathComponent("good.app"), commit: a,
+                               script: "[ \"$1\" = list ] && echo \"$AGENT_SIGN_DESK_HOME\" > '\(home.path)'")
+        XCTAssertNoThrow(try UpdateWorker.selfCheck(good, commit: a, codesign: "/usr/bin/true"))
+        let state = try String(contentsOf: home, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(state.isEmpty)
+        XCTAssertNotEqual(state, UpdateWorker.configDir.path)
+        XCTAssertThrowsError(try UpdateWorker.selfCheck(good, commit: a, codesign: "/usr/bin/false"))
+        XCTAssertThrowsError(try UpdateWorker.selfCheck(good, commit: b, codesign: "/usr/bin/true"))
+        for script in ["exit 1", "kill -ABRT $$"] {
+            let bad = try makeApp(dir.appendingPathComponent("bad.app"), commit: a, script: script)
+            XCTAssertThrowsError(try UpdateWorker.selfCheck(bad, commit: a, codesign: "/usr/bin/true"), script)
+        }
+    }
+
+    // MARK: Swap and rollback
+
+    func testReplaceKeepsTheReplacedApp() throws {
+        try makeApp(installed, commit: a)
+        try UpdateWorker.replace(installed, with: staged(b), base: source(a), commit: b, proven: true)
+        XCTAssertTrue(isApp(installed, b))
+        XCTAssertTrue(isApp(previous, a))
+        XCTAssertEqual(try storedCommit(), b)
+        XCTAssertEqual(UpdateWorker.readCommit(UpdateWorker.previousCommitURL), a)
+        // This version works too: the next update replaces the previous app.
+        try UpdateWorker.replace(installed, with: staged(c), base: source(b), commit: c, proven: true)
+        XCTAssertTrue(isApp(previous, b))
+        XCTAssertEqual(UpdateWorker.readCommit(UpdateWorker.previousCommitURL), b)
+    }
+
+    func testReplaceSwapsBackWhenSourceCannotBeWritten() throws {
+        try makeApp(installed, commit: a)
+        // A folder in place of source.json: the write fails.
+        try fm.createDirectory(at: UpdateWorker.sourceURL.appendingPathComponent("x"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try UpdateWorker.replace(installed, with: staged(b), base: source(a), commit: b, proven: true))
+        XCTAssertTrue(isApp(installed, a))
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.pendingPinURL.path))
+    }
+
+    /// a works. b never reaches a relay. c replaces b and crashes: the rollback brings a back.
+    func testUnprovenVersionDoesNotReplaceTheLastGoodApp() throws {
+        try makeApp(installed, commit: a)
+        try UpdateWorker.replace(installed, with: staged(b), base: source(a), commit: b, proven: true)
+        XCTAssertFalse(UpdateWorker.noteLaunch(installed: installed))
+        try UpdateWorker.replace(installed, with: staged(c), base: source(b), commit: c, proven: false)
+        XCTAssertTrue(isApp(installed, c))
+        XCTAssertTrue(isApp(previous, a))
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.launchCountURL.path), "the new version starts its own count")
+        for _ in 0..<UpdateLogic.crashLoopLaunches { XCTAssertFalse(UpdateWorker.noteLaunch(installed: installed)) }
+        XCTAssertTrue(UpdateWorker.noteLaunch(installed: installed))
+        XCTAssertTrue(isApp(installed, a))
+        XCTAssertFalse(fm.fileExists(atPath: previous.path))
+        XCTAssertEqual(UpdateWorker.failedCommit(), c)
+        XCTAssertEqual(try storedCommit(), a)
+    }
+
+    /// A previous app without previous-commit is a leftover of a version that works.
+    func testLeftoverPreviousAppIsReplaced() throws {
+        try makeApp(installed, commit: b)
+        try makeApp(previous, commit: a)
+        try UpdateWorker.replace(installed, with: staged(c), base: source(b), commit: c, proven: false)
+        XCTAssertTrue(isApp(previous, b))
+    }
+
+    func testCleanExitsDoNotRollBack() throws {
+        try makeApp(installed, commit: b)
+        try makeApp(previous, commit: a)
+        for _ in 0..<10 {
+            XCTAssertFalse(UpdateWorker.noteLaunch(installed: installed))
+            UpdateWorker.noteCleanExit()
+            UpdateWorker.noteCleanExit()
+        }
+        XCTAssertTrue(isApp(installed, b))
+        // Without an update, a clean exit writes nothing.
+        UpdateWorker.clearRollback()
+        UpdateWorker.noteCleanExit()
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.launchCountURL.path))
+    }
+
+    // MARK: Pinned signers
+
+    func testPinAddsAKey() throws {
+        let ids = try sh(repoScript + "s k2 >> allowed_signers; c k1 add; c k2 next")
+        try pin("k1")
+        XCTAssertThrowsError(try UpdateWorker.verify(source(ids[1]), newest: ids[2]))
+        // The install stopped after source.json: the next start pins.
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        UpdateWorker.finishPin(source(ids[1]))
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.pendingPinURL.path))
+        XCTAssertNil(UpdateWorker.signersNote(source(ids[1])))
+        XCTAssertTrue(try UpdateWorker.verify(source(ids[1]), newest: ids[2]))
+    }
+
+    func testRevokeSignedByTheRevokedKeyIsReported() throws {
+        let ids = try sh(repoScript + "s k2 >> allowed_signers; c k1 add; s k2 > allowed_signers; c k1 revoke; c k2 again")
+        try pin("k1", "k2")
+        let before = try pinned()
+        UpdateWorker.pinSigners(source(ids[2]), commit: ids[2])
+        XCTAssertEqual(try pinned(), before, "the new file does not verify its own commit")
+        let note = try XCTUnwrap(UpdateWorker.signersNote(source(ids[2])))
+        XCTAssertTrue(note.contains("a key that is in both files"), note)
+        XCTAssertFalse(note.contains("--repin"), note)
+        UpdateWorker.pinSigners(source(ids[3]), commit: ids[3])
+        XCTAssertNil(UpdateWorker.signersNote(source(ids[3])))
+        XCTAssertNotEqual(try pinned(), before)
+    }
+
+    /// As install.sh leaves it, when the pinned file does not verify HEAD.
+    func testPinThatDoesNotVerifyThisVersionNeedsRepin() throws {
+        let ids = try sh(repoScript + "s k2 > allowed_signers; c k2 foreign")
+        try pin("k1")
+        let note = try XCTUnwrap(UpdateWorker.signersNote(source(ids[1])))
+        XCTAssertTrue(note.contains("./install.sh --mac --repin"), note)
+        XCTAssertFalse(note.contains("next release"), note)
+    }
+
+    /// A pin that failed stays pending, and a later start finishes it.
+    func testFailedPinStaysPending() throws {
+        let ids = try sh(repoScript + "s k2 >> allowed_signers; c k1 add")
+        try pin("k1")
+        let s = source(ids[1]), before = try pinned()
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        try sh("mv r away")
+        UpdateWorker.finishPin(s)
+        XCTAssertEqual(try pinned(), before)
+        XCTAssertEqual(UpdateWorker.readCommit(UpdateWorker.pendingPinURL), ids[1])
+
+        // An update that does not go through keeps it, too.
+        try makeApp(installed, commit: a)
+        try fm.createDirectory(at: UpdateWorker.sourceURL.appendingPathComponent("x"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try UpdateWorker.replace(installed, with: staged(b), base: source(a), commit: b, proven: true))
+        XCTAssertEqual(UpdateWorker.readCommit(UpdateWorker.pendingPinURL), ids[1])
+
+        try sh("mv away r")
+        UpdateWorker.finishPin(s)
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.pendingPinURL.path))
+        XCTAssertEqual(try pinned().split(separator: "\n").count, 2)
+    }
+
+    /// A refused pin does not stay pending: a new try gives the same answer.
+    func testRefusedPinIsNotPending() throws {
+        let ids = try sh(repoScript + "s k2 > allowed_signers; c k1 swap; git rm -q --cached allowed_signers; mv allowed_signers ../as; c k1 none")
+        try pin("k1")
+        XCTAssertEqual(UpdateWorker.pinSigners(source(ids[1]), commit: ids[1]), .refused)
+        XCTAssertEqual(UpdateWorker.pinSigners(source(ids[2]), commit: ids[2]), .refused, "no allowed_signers")
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        UpdateWorker.finishPin(source(ids[1]))
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.pendingPinURL.path))
+    }
+
+    /// The pin does not move for a commit that the pinned file does not trust, or after a rollback.
+    func testPinStaysForOtherCommits() throws {
+        let ids = try sh(repoScript + "s k2 > allowed_signers; c k2 foreign")
+        try pin("k1")
+        let before = try pinned()
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        UpdateWorker.finishPin(source(ids[1]))
+        XCTAssertEqual(try pinned(), before)
+
+        try pin("k1", "k2")
+        let both = try pinned()
+        UpdateWorker.finishPin(source(ids[0]))
+        XCTAssertEqual(try pinned(), both, "no install is pending")
+        try Data(ids[1].utf8).write(to: UpdateWorker.pendingPinURL)
+        UpdateWorker.finishPin(source(ids[0]))
+        XCTAssertEqual(try pinned(), both, "the pending install is another commit")
+    }
+
+    func testPinWithATagNamedAfterTheCommit() throws {
+        let ids = try sh(repoScript + "s k2 >> allowed_signers; c k1 add; git update-ref refs/tags/$(git rev-parse HEAD) HEAD~1")
+        try pin("k1")
+        UpdateWorker.pinSigners(source(ids[1]), commit: ids[1])
+        XCTAssertEqual(try pinned().split(separator: "\n").count, 2)
+    }
+
+    // MARK: The updater
+
+    /// The buttons work before the start-up cleanup ends. The first click must count at once, so
+    /// that a second one does nothing.
+    @MainActor
+    func testASecondClickDoesNotStartASecondInstall() async throws {
+        let ids = try sh(repoScript + "c k1 'not a release'")
+        try pin("k1")
+        try UpdateWorker.writeSource(source(ids[0]), commit: ids[0])
+        try makeApp(installed, commit: ids[0])
+        let u = Updater(installed: installed)
+        XCTAssertNil(u.unavailableReason)
+        u.start()
+        var clicked = false
+        let first = Task { () -> Updater.Outcome in
+            clicked = true
+            return await u.install(ids[1])
+        }
+        while !clicked { await Task.yield() }
+        XCTAssertTrue(u.busy, "the first install waits for the cleanup")
+        let second = await u.install(ids[1])
+        XCTAssertEqual(second, .failed)
+        XCTAssertTrue(u.busy, "the second click waited for the first install")
+        let result = await first.value
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(u.phase, .refused("commit \(UpdateLogic.short(ids[1])) is not a release"))
+    }
+
+    // MARK: The LaunchAgent
+
+    func testAgentNote() throws {
+        let ids = try sh(repoScript + """
+        mkdir -p app/desk; p=app/desk/agent-sign.desk.plist
+        echo '<plist version="1.0"><dict><key>Log</key><string>HOME_DIR/log</string></dict></plist>' > $p; c k1 one
+        echo '<plist version="1.0"><!-- text --><dict><key>Log</key><string>HOME_DIR/log</string></dict></plist>' > $p; c k1 comment
+        echo '<plist version="1.0"><dict><key>Log</key><string>HOME_DIR/new</string></dict></plist>' > $p; c k1 change
+        """)
+        XCTAssertNil(UpdateWorker.agentNote(source(ids[1])), "no LaunchAgent on this Mac")
+        let agents = UpdateWorker.home.appendingPathComponent("Library/LaunchAgents")
+        try fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        try "<plist version=\"1.0\"><dict><key>Log</key><string>\(UpdateWorker.home.path)/log</string></dict></plist>"
+            .write(to: agents.appendingPathComponent("agent-sign.desk.plist"), atomically: true, encoding: .utf8)
+        XCTAssertNil(UpdateWorker.agentNote(source(ids[0])), "the commit has no plist")
+        XCTAssertNil(UpdateWorker.agentNote(source(ids[1])))
+        XCTAssertNil(UpdateWorker.agentNote(source(ids[2])), "only a comment changed")
+        XCTAssertNotNil(UpdateWorker.agentNote(source(ids[3])))
+    }
+}
+#endif

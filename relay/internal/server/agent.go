@@ -21,9 +21,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
-	"github.com/evanmroche/se-sign/relay/internal/caller"
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/caller"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // ssh-agent message numbers (draft-miller-ssh-agent).
@@ -41,10 +41,10 @@ const (
 // Extension names.
 const (
 	extSessionBind = "session-bind@openssh.com"
-	extPayload     = "payload@se-sign.evanmroche.com"
-	extCert        = "cert@se-sign.evanmroche.com"
-	extSignAny     = "sign-any@se-sign.evanmroche.com"
-	extCertAny     = "cert-any@se-sign.evanmroche.com"
+	extPayload     = "payload@agent-sign.evanmroche.com"
+	extCert        = "cert@agent-sign.evanmroche.com"
+	extSignAny     = "sign-any@agent-sign.evanmroche.com"
+	extCertAny     = "cert-any@agent-sign.evanmroche.com"
 )
 
 // Size limits.
@@ -392,9 +392,9 @@ func (s *Server) identities() []byte {
 	return out
 }
 
-// parseSignature parses an SSH signature blob: string format, string blob.
+// paragentSignature parses an SSH signature blob: string format, string blob.
 // Trailing bytes are refused.
-func parseSignature(b []byte) (*ssh.Signature, error) {
+func paragentSignature(b []byte) (*ssh.Signature, error) {
 	r := sshwire.NewReader(b)
 	format := r.String()
 	blob := r.String()
@@ -441,7 +441,7 @@ func (st *agentConn) addBind(contents []byte) string {
 	if err != nil {
 		return "bad host key"
 	}
-	sig, err := parseSignature(sigBlob)
+	sig, err := paragentSignature(sigBlob)
 	if err != nil {
 		return "bad signature"
 	}
@@ -549,7 +549,7 @@ func (s *Server) sign(st *agentConn, keyBlob, data []byte, flags uint32) []byte 
 	return sshwire.AppendString([]byte{agentSignResponse}, sig)
 }
 
-// certify handles cert@se-sign.evanmroche.com: string key name, string public
+// certify handles cert@agent-sign.evanmroche.com: string key name, string public
 // key blob. The phone signs an OpenSSH user certificate for the blob with the
 // named key. The reply is SUCCESS followed by string certificate blob.
 func (s *Server) certify(st *agentConn, contents []byte) []byte {
@@ -578,7 +578,7 @@ func (s *Server) certify(st *agentConn, contents []byte) []byte {
 	return sshwire.AppendString([]byte{agentSuccess}, cert)
 }
 
-// certAny handles cert-any@se-sign.evanmroche.com: string candidate key names
+// certAny handles cert-any@agent-sign.evanmroche.com: string candidate key names
 // ("yk-ca,ssh-ca"), string public key blob. It asks every device that holds a candidate
 // at once, at most one key per device, and skips a device whose fresh presence report
 // says the key cannot sign now. The first approval wins. The reply is SUCCESS, string key
@@ -994,7 +994,7 @@ func pushResult(ctx context.Context, err error) (result error, known bool) {
 	return nil, false
 }
 
-// signAny handles sign-any@se-sign.evanmroche.com: string candidate key names ("yk-git,git"),
+// signAny handles sign-any@agent-sign.evanmroche.com: string candidate key names ("yk-git,git"),
 // string data, uint32 flags. The data must be an sshsig blob, which any key may sign. The
 // relay asks every device that holds a candidate at once, at most one key per device, and
 // skips a device whose fresh presence report says the key cannot sign now. The first

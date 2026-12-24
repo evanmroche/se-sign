@@ -18,16 +18,16 @@ import (
 
 // The containers from e2e/run.sh. `e2e/run.sh test` sets the variables.
 var (
-	prefix = os.Getenv("SESIGN_E2E_PREFIX")
-	subnet = os.Getenv("SESIGN_E2E_SUBNET")
+	prefix = os.Getenv("AGENT_SIGN_E2E_PREFIX")
+	subnet = os.Getenv("AGENT_SIGN_E2E_SUBNET")
 	vm     = prefix + "-build-vm"
 	server = prefix + "-server"
 	vmIP   = subnet + ".20"
-	// The user on the server: root, or the normal user of contrib/host/60-se-sign.conf.
-	sshUser = cmp.Or(os.Getenv("SESIGN_E2E_USER"), "root")
+	// The user on the server: root, or the normal user of contrib/host/60-agent-sign.conf.
+	sshUser = cmp.Or(os.Getenv("AGENT_SIGN_E2E_USER"), "root")
 )
 
-const agentSock = "/run/se-sign/agent.sock"
+const agentSock = "/run/agent-sign/agent.sock"
 
 // result is the end of a docker command.
 type result struct {
@@ -86,7 +86,7 @@ func throughMaster(args ...string) []string {
 // perLogin is `ssh server` with the phone's login key, one approval for each login.
 func perLogin(args ...string) []string {
 	return asAgent(append([]string{"ssh", "-F", "/etc/ssh/ssh_config", "-o", "BatchMode=yes",
-		"-o", "IdentityAgent=" + agentSock, "-o", "IdentityFile=/etc/se-sign/login.pub",
+		"-o", "IdentityAgent=" + agentSock, "-o", "IdentityFile=/etc/agent-sign/login.pub",
 		"-o", "ControlMaster=no", "-o", "ControlPath=none", "server"}, args...)...)
 }
 
@@ -148,7 +148,7 @@ func approveLogin(t *testing.T, p *Phone, r Request) {
 // TestE2E pairs a phone with the relay, and then approves a login, a certificate, and git
 // signatures the way the app does. The parts run in order and share the pairing.
 func TestE2E(t *testing.T) {
-	if prefix == "" || subnet == "" || os.Getenv("SESIGN_E2E_URL") == "" {
+	if prefix == "" || subnet == "" || os.Getenv("AGENT_SIGN_E2E_URL") == "" {
 		t.Fatal("run this with: e2e/run.sh test")
 	}
 	p, err := New()
@@ -178,14 +178,14 @@ func TestE2E(t *testing.T) {
 
 // pair pairs the phone, and installs its keys as contrib/README.md describes.
 func pair(t *testing.T, p *Phone) {
-	out := must(t, "", "exec", vm, "se-sign", "pair")
-	i := strings.Index(out, "sesign://")
+	out := must(t, "", "exec", vm, "agent-sign", "pair")
+	i := strings.Index(out, "agentsign://")
 	if i < 0 {
 		t.Fatalf("no pairing link in:\n%s", out)
 	}
 	relay, code, err := ParseLink(strings.Fields(out[i:])[0])
 	check(t, err)
-	relay.URL = os.Getenv("SESIGN_E2E_URL")
+	relay.URL = os.Getenv("AGENT_SIGN_E2E_URL")
 	p.Relay = relay
 	check(t, p.Pair(code, "e2e"))
 	if err := p.Pair(code, "e2e"); err == nil {
@@ -196,13 +196,13 @@ func pair(t *testing.T, p *Phone) {
 	from := `from="` + vmIP + `",`
 	file, mode := "/root/.ssh/authorized_keys", "600"
 	if sshUser != "root" {
-		file, mode = "/etc/ssh/se-sign_authorized_keys", "644"
+		file, mode = "/etc/ssh/agent-sign_authorized_keys", "644"
 	}
 	put(t, server, file, from+opts+" "+p.Line("login")+"\n"+
-		`cert-authority,principals="se-sign-`+relay.Name+`",`+from+opts+" "+p.Line("ssh-ca")+"\n")
+		`cert-authority,principals="agent-sign-`+relay.Name+`",`+from+opts+" "+p.Line("ssh-ca")+"\n")
 	must(t, "", "exec", server, "chmod", mode, file)
-	put(t, server, "/etc/se-sign/ca.fp", ssh.FingerprintSHA256(p.Public("ssh-ca"))+"\n")
-	put(t, vm, "/etc/se-sign/login.pub", p.Line("login")+"\n")
+	put(t, server, "/etc/agent-sign/ca.fp", ssh.FingerprintSHA256(p.Public("ssh-ca"))+"\n")
+	put(t, vm, "/etc/agent-sign/login.pub", p.Line("login")+"\n")
 }
 
 // testContract makes each phone call that needs no agent request.
@@ -253,7 +253,7 @@ func testContract(t *testing.T, p *Phone) {
 	check(t, err)
 	status(401, "GET", "/v1/requests", "", h)
 
-	contains(t, must(t, "", "exec", vm, "se-sign", "devices"), "e2e")
+	contains(t, must(t, "", "exec", vm, "agent-sign", "devices"), "e2e")
 	contains(t, must(t, "", asAgent("ssh-add", "-L")...), p.Line("login"))
 }
 
@@ -294,20 +294,20 @@ func testDeniedLogin(t *testing.T, p *Phone) {
 // runCap runs the server's session cap once.
 func runCap(t *testing.T, args ...string) string {
 	t.Helper()
-	return must(t, "", append([]string{"exec", server, "/usr/local/sbin/se-sign-session-cap"}, args...)...)
+	return must(t, "", append([]string{"exec", server, "/usr/local/sbin/agent-sign-session-cap"}, args...)...)
 }
 
-// unlock runs se-sign-unlock and approves its certificate.
+// unlock runs agent-sign-unlock and approves its certificate.
 func unlock(t *testing.T, p *Phone, life time.Duration, once bool) (out string, until int64) {
 	t.Helper()
-	done := start(t, "", asAgent("se-sign-unlock")...)
+	done := start(t, "", asAgent("agent-sign-unlock")...)
 	r := next(t, p, done)
 	cert, until, err := p.SignCert(r, life, once)
 	check(t, err)
 	check(t, p.Approve(r.ID, cert))
 	res := <-done
 	if res.code != 0 {
-		t.Fatalf("se-sign-unlock: exit %d\n%s", res.code, res.out)
+		t.Fatalf("agent-sign-unlock: exit %d\n%s", res.code, res.out)
 	}
 	return res.out, until
 }
@@ -355,9 +355,9 @@ func testOneTimeUnlock(t *testing.T, p *Phone) {
 	time.Sleep(time.Second)
 	contains(t, runCap(t), "keep: "+vmIP+":")
 	// MAX_AGE keeps its hours, so only ONCE_MAX can end the session here.
-	conf := "/etc/se-sign/session-cap-once.conf"
+	conf := "/etc/agent-sign/session-cap-once.conf"
 	must(t, "", "exec", server, "sh", "-c",
-		"{ cat /etc/se-sign/session-cap.conf; echo ONCE_MAX=5; } > "+conf)
+		"{ cat /etc/agent-sign/session-cap.conf; echo ONCE_MAX=5; } > "+conf)
 	time.Sleep(6 * time.Second)
 	contains(t, runCap(t, "-c", conf), "certificate window ended")
 	mustEnd(t, busy)
@@ -368,13 +368,13 @@ func testOneTimeUnlock(t *testing.T, p *Phone) {
 func testOneTimeCertUsedAgain(t *testing.T, p *Phone) {
 	const key = "/run/user/1000/once"
 	must(t, "", asAgent("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)...)
-	done := start(t, "", asAgent("se-sign", "cert", "-key", "ssh-ca", "-in", key+".pub", "-out", key+"-cert.pub", "-sock", agentSock)...)
+	done := start(t, "", asAgent("agent-sign", "cert", "-key", "ssh-ca", "-in", key+".pub", "-out", key+"-cert.pub", "-sock", agentSock)...)
 	r := next(t, p, done)
 	cert, _, err := p.SignCert(r, 2*time.Minute, true)
 	check(t, err)
 	check(t, p.Approve(r.ID, cert))
 	if res := <-done; res.code != 0 {
-		t.Fatalf("se-sign cert: exit %d\n%s", res.code, res.out)
+		t.Fatalf("agent-sign cert: exit %d\n%s", res.code, res.out)
 	}
 	// Each connection prints its client port, "<ip> <port> <ip> <port>", into its own file.
 	connect := func(name string) (busy <-chan result, port string) {
@@ -405,7 +405,7 @@ func testOneTimeCertUsedAgain(t *testing.T, p *Phone) {
 	<-first
 }
 
-// testGitSignature commits with se-sign-git, alone and with se-sign.prefer (every device at
+// testGitSignature commits with agent-sign-git, alone and with agent-sign.prefer (every device at
 // once), and lets git verify each commit.
 func testGitSignature(t *testing.T, p *Phone) {
 	for _, prefer := range []string{"", "yk-git,git"} {
@@ -413,9 +413,9 @@ func testGitSignature(t *testing.T, p *Phone) {
 			script := `set -e
 cd "$(mktemp -d)" && mkdir repo && git init -q repo && cd repo
 git config user.name 'E2E Test' && git config user.email e2e@example.com
-git config gpg.format ssh && git config gpg.ssh.program /usr/local/bin/se-sign-git
+git config gpg.format ssh && git config gpg.ssh.program /usr/local/bin/agent-sign-git
 git config user.signingkey 'key::` + p.Line("git") + `'
-[ -z '` + prefer + `' ] || git config se-sign.prefer '` + prefer + `'
+[ -z '` + prefer + `' ] || git config agent-sign.prefer '` + prefer + `'
 git remote add origin 'https://e2e-token@github.com/acme/widgets.git'
 echo hi > f && git add f
 git commit -q -S -m 'Signed through the phone'
@@ -442,10 +442,10 @@ git -c gpg.ssh.allowedSignersFile=../allowed log -1 --format='%G? %s'
 
 // testPerLoginKeyCap sets the optional short cap for the per-login key (5 seconds here).
 func testPerLoginKeyCap(t *testing.T, p *Phone) {
-	put(t, server, "/etc/se-sign/login.fp", ssh.FingerprintSHA256(p.Public("login"))+"\n")
-	conf := "/etc/se-sign/session-cap-login.conf"
+	put(t, server, "/etc/agent-sign/login.fp", ssh.FingerprintSHA256(p.Public("login"))+"\n")
+	conf := "/etc/agent-sign/session-cap-login.conf"
 	must(t, "", "exec", server, "sh", "-c",
-		"{ cat /etc/se-sign/session-cap.conf; echo LOGIN_FP_FILE=/etc/se-sign/login.fp; echo LOGIN_MAX=5; } > "+conf)
+		"{ cat /etc/agent-sign/session-cap.conf; echo LOGIN_FP_FILE=/etc/agent-sign/login.fp; echo LOGIN_MAX=5; } > "+conf)
 	busy := start(t, "", perLogin("sleep", "100")...)
 	approveLogin(t, p, next(t, p, busy))
 	time.Sleep(2 * time.Second)
@@ -455,7 +455,7 @@ func testPerLoginKeyCap(t *testing.T, p *Phone) {
 	mustEnd(t, busy)
 }
 
-// testOtherUsersAreRefused checks that a user outside the se-sign group cannot reach the relay.
+// testOtherUsersAreRefused checks that a user outside the agent-sign group cannot reach the relay.
 func testOtherUsersAreRefused(t *testing.T, _ *Phone) {
 	must(t, "", "exec", vm, "useradd", "-M", "outsider")
 	res := <-start(t, "", "exec", "-u", "outsider", "-e", "SSH_AUTH_SOCK="+agentSock, vm, "ssh-add", "-L")

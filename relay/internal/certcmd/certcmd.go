@@ -1,12 +1,12 @@
-// Package certcmd is the client side of cert@se-sign.evanmroche.com: it asks the
+// Package certcmd is the client side of cert@agent-sign.evanmroche.com: it asks the
 // relay's agent socket for an OpenSSH user certificate that the phone signs.
 //
-//	se-sign cert -key <name>[,<name>...] -in <key.pub> -out <key-cert.pub> [-sock <path>]
+//	agent-sign cert -key <name>[,<name>...] -in <key.pub> -out <key-cert.pub> [-sock <path>]
 //
-// With several names it sends cert-any@se-sign.evanmroche.com: the relay asks every
+// With several names it sends cert-any@agent-sign.evanmroche.com: the relay asks every
 // device that holds one of the keys at once, and the first approval wins. A device whose
 // fresh presence report says it cannot sign now (a locked Mac, a YubiKey that is out) is
-// not asked. An older relay without cert-any gets a pick (pick@se-sign.evanmroche.com)
+// not asked. An older relay without cert-any gets a pick (pick@agent-sign.evanmroche.com)
 // and then a cert request to the picked key.
 package certcmd
 
@@ -24,18 +24,18 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/agentclient"
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/agentclient"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // ExtCert is the agent extension name.
-const ExtCert = "cert@se-sign.evanmroche.com"
+const ExtCert = "cert@agent-sign.evanmroche.com"
 
 // ExtCertAny asks several keys at once. The first approval wins.
-const ExtCertAny = "cert-any@se-sign.evanmroche.com"
+const ExtCertAny = "cert-any@agent-sign.evanmroche.com"
 
 // ExtPick picks one key of a candidate list by presence.
-const ExtPick = "pick@se-sign.evanmroche.com"
+const ExtPick = "pick@agent-sign.evanmroche.com"
 
 // pickWait is how long the client waits for a pick. A pick needs no device.
 const pickWait = 15 * time.Second
@@ -59,7 +59,7 @@ var errNoCertAny = errors.New("the relay made no cert-any request")
 // expired, or the relay refused it.
 var ErrRefused = errors.New("certificate refused or timed out")
 
-// Request sends cert@se-sign.evanmroche.com for keyBlob to the agent at sock and
+// Request sends cert@agent-sign.evanmroche.com for keyBlob to the agent at sock and
 // returns the certificate blob. It waits at most wait for the answer.
 func Request(sock, name string, keyBlob []byte, wait time.Duration) ([]byte, error) {
 	msg := []byte{agentExtension}
@@ -81,7 +81,7 @@ func Request(sock, name string, keyBlob []byte, wait time.Duration) ([]byte, err
 	return append([]byte(nil), cert...), nil
 }
 
-// RequestAny sends cert-any@se-sign.evanmroche.com for keyBlob with the candidate
+// RequestAny sends cert-any@agent-sign.evanmroche.com for keyBlob with the candidate
 // list "a,b,c" and returns the name of the key that signed and the certificate blob.
 func RequestAny(sock, list string, keyBlob []byte, wait time.Duration) (string, []byte, error) {
 	msg := []byte{agentExtension}
@@ -108,7 +108,7 @@ func RequestAny(sock, list string, keyBlob []byte, wait time.Duration) (string, 
 	return string(name), append([]byte(nil), cert...), nil
 }
 
-// Pick sends pick@se-sign.evanmroche.com with the candidate list "a,b,c" and
+// Pick sends pick@agent-sign.evanmroche.com with the candidate list "a,b,c" and
 // returns the name of the key the relay chose.
 func Pick(sock, list string) (string, error) {
 	msg := []byte{agentExtension}
@@ -130,7 +130,7 @@ func Pick(sock, list string) (string, error) {
 	return string(name), nil
 }
 
-// Run is the se-sign cert subcommand. It returns the exit code.
+// Run is the agent-sign cert subcommand. It returns the exit code.
 func Run(args []string, stderr io.Writer) int {
 	fl := flag.NewFlagSet("cert", flag.ContinueOnError)
 	fl.SetOutput(stderr)
@@ -142,15 +142,15 @@ func Run(args []string, stderr io.Writer) int {
 		return 2
 	}
 	if *key == "" || *in == "" || *out == "" || fl.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: se-sign cert -key <name>[,<name>...] -in <key.pub> -out <key-cert.pub> [-sock <path>]")
+		fmt.Fprintln(stderr, "usage: agent-sign cert -key <name>[,<name>...] -in <key.pub> -out <key-cert.pub> [-sock <path>]")
 		return 2
 	}
 	if *sock == "" {
-		fmt.Fprintln(stderr, "se-sign: no agent socket: set SSH_AUTH_SOCK or -sock")
+		fmt.Fprintln(stderr, "agent-sign: no agent socket: set SSH_AUTH_SOCK or -sock")
 		return 1
 	}
 	if err := run(*sock, *key, *in, *out, stderr); err != nil {
-		fmt.Fprintln(stderr, "se-sign:", err)
+		fmt.Fprintln(stderr, "agent-sign:", err)
 		return 1
 	}
 	return 0
@@ -196,7 +196,7 @@ func ask(sock, name string, keyBlob []byte, stderr io.Writer) ([]byte, error) {
 	}
 	signer, blob, err := RequestAny(sock, name, keyBlob, Wait)
 	if err == nil {
-		fmt.Fprintln(stderr, "se-sign: signed by", signer)
+		fmt.Fprintln(stderr, "agent-sign: signed by", signer)
 		return blob, nil
 	}
 	if !errors.Is(err, errNoCertAny) {
@@ -207,13 +207,13 @@ func ask(sock, name string, keyBlob []byte, stderr io.Writer) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(stderr, "se-sign: asking", picked)
+	fmt.Fprintln(stderr, "agent-sign: asking", picked)
 	return Request(sock, picked, keyBlob, Wait)
 }
 
 // writeFile writes b to path with mode 0600 through a temp file and a rename.
 func writeFile(path string, b []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".se-sign-cert-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".agent-sign-cert-*")
 	if err != nil {
 		return err
 	}

@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/caller"
+	"github.com/evanmroche/agent-sign/relay/internal/caller"
 )
 
 // Request states.
@@ -68,7 +68,7 @@ type request struct {
 	tk    []byte // the transport key of the device that holds the key
 	data  []byte
 	sig   []byte // the signature blob, or the certificate blob when cert is set
-	cert  bool   // a cert@se-sign.evanmroche.com request: data is the key to certify
+	cert  bool   // a cert@agent-sign.evanmroche.com request: data is the key to certify
 	ended time.Time
 	group *reqGroup // never nil
 }
@@ -253,7 +253,7 @@ func (s *Server) rateAllowLocked(now time.Time, uid uint32) string {
 	if len(s.rateLog) >= s.rateMax {
 		if s.Notify != nil && !s.inRateWindow(s.lastNotice, now) {
 			s.lastNotice = now
-			go s.Notify("SE Sign on " + s.cfg.Name + ": more than the allowed requests in the window. The relay refuses new requests.")
+			go s.Notify("Agent Sign on " + s.cfg.Name + ": more than the allowed requests in the window. The relay refuses new requests.")
 		}
 		return "rate limit"
 	}
@@ -280,5 +280,5 @@ func (s *Server) noticeUIDLocked(now time.Time, uid uint32) {
 		s.agent.uidNotice = map[uint32]time.Time{}
 	}
 	s.agent.uidNotice[uid] = now
-	go s.Notify(fmt.Sprintf("SE Sign on %s: uid %d made more than its allowed requests in the window. The relay refuses its new requests.", s.cfg.Name, uid))
+	go s.Notify(fmt.Sprintf("Agent Sign on %s: uid %d made more than its allowed requests in the window. The relay refuses its new requests.", s.cfg.Name, uid))
 }

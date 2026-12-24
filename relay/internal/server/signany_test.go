@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
-// signAnyMsg builds a sign-any@se-sign.evanmroche.com message.
+// signAnyMsg builds a sign-any@agent-sign.evanmroche.com message.
 func signAnyMsg(list string, data []byte) []byte {
 	msg := sshwire.AppendString([]byte{agentExtension}, []byte(extSignAny))
 	msg = sshwire.AppendString(msg, []byte(list))
@@ -36,8 +36,8 @@ func waitReply(t *testing.T, ch chan []byte) []byte {
 	return nil
 }
 
-// parseSignAny reads SUCCESS, name, blob, signature.
-func parseSignAny(t *testing.T, b []byte) (string, []byte, []byte) {
+// paragentSignAny reads SUCCESS, name, blob, signature.
+func paragentSignAny(t *testing.T, b []byte) (string, []byte, []byte) {
 	t.Helper()
 	if len(b) == 0 || b[0] != agentSuccess {
 		t.Fatalf("sign-any reply %x", b)
@@ -76,11 +76,11 @@ func TestSignAnyFirstApprovalWins(t *testing.T) {
 	if st, b := h.answerAs(phone, rp.ID, true, sigBlob(t, phone.keys["git"], data)); st != 200 {
 		t.Fatalf("phone answer: %d %s", st, b)
 	}
-	name, blob, sig := parseSignAny(t, waitReply(t, ch))
+	name, blob, sig := paragentSignAny(t, waitReply(t, ch))
 	if name != "git" || !bytes.Equal(blob, phone.pub("git").Marshal()) {
 		t.Fatalf("winner %q", name)
 	}
-	s, err := parseSignature(sig)
+	s, err := paragentSignature(sig)
 	if err != nil || phone.pub("git").Verify(data, s) != nil {
 		t.Fatal("bad signature in the reply")
 	}
@@ -179,7 +179,7 @@ func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
 	if st, _ := h.answerAs(desk, rd.ID, true, sigBlob(t, desk.keys["yk-git"], data)); st != 200 {
 		t.Fatal("desk answer")
 	}
-	if name, _, _ := parseSignAny(t, waitReply(t, ch)); name != "yk-git" {
+	if name, _, _ := paragentSignAny(t, waitReply(t, ch)); name != "yk-git" {
 		t.Fatalf("winner %q", name)
 	}
 
@@ -217,7 +217,7 @@ func TestSignAnySkipsAKeyThatCannotSign(t *testing.T) {
 		t.Fatalf("desk asked: %+v", rp)
 	}
 	h.answerAs(phone, rp.ID, true, sigBlob(t, phone.keys["git"], data))
-	if name, _, _ := parseSignAny(t, waitReply(t, ch)); name != "git" {
+	if name, _, _ := paragentSignAny(t, waitReply(t, ch)); name != "git" {
 		t.Fatalf("winner %q", name)
 	}
 }

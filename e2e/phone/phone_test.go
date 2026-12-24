@@ -17,8 +17,8 @@ import (
 func TestAuthText(t *testing.T) {
 	const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	for v, want := range map[int]string{
-		1: "se-sign-phone-v1\nGET\n/v1/requests\n1797465600\nbm9uY2U\n" + empty,
-		2: "se-sign-phone-v2\n0123456789abcdef\nGET\n/v1/requests\n1797465600\nbm9uY2U\n" + empty,
+		1: "agent-sign-phone-v1\nGET\n/v1/requests\n1797465600\nbm9uY2U\n" + empty,
+		2: "agent-sign-phone-v2\n0123456789abcdef\nGET\n/v1/requests\n1797465600\nbm9uY2U\n" + empty,
 	} {
 		if got := string(AuthText(v, "0123456789abcdef", "GET", "/v1/requests", "1797465600", "bm9uY2U", nil)); got != want {
 			t.Errorf("v%d: got %q, want %q", v, got, want)
@@ -36,10 +36,10 @@ func fakeRelay(t *testing.T, p *Phone, accept ...int) *[]int {
 	calls := &[]int{}
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		sig, _ := base64.StdEncoding.DecodeString(r.Header.Get("SE-Sign-Auth"))
+		sig, _ := base64.StdEncoding.DecodeString(r.Header.Get("Agent-Sign-Auth"))
 		status, out := 401, `{"error":"unauthorized"}`
 		for _, v := range []int{1, 2} {
-			sum := sha256.Sum256(AuthText(v, p.Relay.RK(), r.Method, r.URL.Path, r.Header.Get("SE-Sign-Time"), r.Header.Get("SE-Sign-Nonce"), body))
+			sum := sha256.Sum256(AuthText(v, p.Relay.RK(), r.Method, r.URL.Path, r.Header.Get("Agent-Sign-Time"), r.Header.Get("Agent-Sign-Nonce"), body))
 			if !ecdsa.VerifyASN1(&p.Transport.PublicKey, sum[:], sig) {
 				continue
 			}
@@ -50,7 +50,7 @@ func fakeRelay(t *testing.T, p *Phone, accept ...int) *[]int {
 				}
 			}
 		}
-		w.Header().Set("SE-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("se-sign-relay-v1\n"+r.URL.Path+"\n"+out))))
+		w.Header().Set("Agent-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("agent-sign-relay-v1\n"+r.URL.Path+"\n"+out))))
 		w.WriteHeader(status)
 		io.WriteString(w, out)
 	}))
@@ -106,7 +106,7 @@ func TestPairChecksTheBody(t *testing.T) {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		out := fmt.Sprintf(`{"relay":"fake","rk":%q%s}`, p.Relay.RK(), answer(body))
-		w.Header().Set("SE-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("se-sign-relay-v1\n/v1/pair\n"+out))))
+		w.Header().Set("Agent-Sign-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte("agent-sign-relay-v1\n/v1/pair\n"+out))))
 		io.WriteString(w, out)
 	}))
 	defer hs.Close()

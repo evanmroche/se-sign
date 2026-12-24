@@ -3,7 +3,7 @@ package server
 import (
 	"context"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
 )
 
 type fakePusher struct{ ch chan string }

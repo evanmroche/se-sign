@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/certcmd"
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/certcmd"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // certHarness pairs the keys login, git, and ssh-ca.
@@ -29,9 +29,9 @@ func certHarness(t *testing.T) (*harness, *ecdsa.PrivateKey, ssh.PublicKey) {
 	ca := p256(t)
 	caPub, _ := ssh.NewPublicKey(&ca.PublicKey)
 	body := h.pairBodyKeys(code, map[string]string{
-		"login":  authorizedLine(h.loginPub, "iphone-se-sign-login"),
-		"git":    authorizedLine(h.gitPub, "iphone-se-sign-git"),
-		"ssh-ca": authorizedLine(caPub, "iphone-se-sign-ca"),
+		"login":  authorizedLine(h.loginPub, "iphone-agent-sign-login"),
+		"git":    authorizedLine(h.gitPub, "iphone-agent-sign-git"),
+		"ssh-ca": authorizedLine(caPub, "iphone-agent-sign-ca"),
 	})
 	if st, b := h.raw("POST", "/v1/pair", body, nil); st != 200 {
 		t.Fatalf("pair: %d %s", st, b)
@@ -64,7 +64,7 @@ type certOpts struct {
 }
 
 // testPrincipal is the principal for the harness relay, named test-relay.
-const testPrincipal = "se-sign-test-relay"
+const testPrincipal = "agent-sign-test-relay"
 
 // makeCert builds and signs a certificate the way the phone does.
 func makeCert(t *testing.T, id string, o certOpts) []byte {
@@ -83,7 +83,7 @@ func makeCert(t *testing.T, id string, o certOpts) []byte {
 		o.principals = []string{testPrincipal}
 	}
 	if o.keyID == "" {
-		o.keyID = "se-sign test-relay req=" + id + " until=" + strconv.FormatInt(o.before.Unix(), 10)
+		o.keyID = "agent-sign test-relay req=" + id + " until=" + strconv.FormatInt(o.before.Unix(), 10)
 	}
 	if o.exts == nil {
 		o.exts = map[string]string{"permit-pty": ""}
@@ -126,7 +126,7 @@ func makeCert(t *testing.T, id string, o certOpts) []byte {
 	return c.Marshal()
 }
 
-// certMsg is the framed agent message for cert@se-sign.evanmroche.com.
+// certMsg is the framed agent message for cert@agent-sign.evanmroche.com.
 func certMsg(name string, keyBlob []byte) []byte {
 	msg := []byte{agentExtension}
 	msg = sshwire.AppendString(msg, []byte(extCert))
@@ -263,12 +263,12 @@ func TestCertRefusals(t *testing.T) {
 		"ten years":        makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: now.Add(10 * 365 * 24 * time.Hour)}),
 		"8h06m":            makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: now.Add(8*time.Hour + 6*time.Minute)}),
 		"wrong principal":  makeCert(t, r.ID, certOpts{key: eph, signer: ca, principals: []string{"root"}}),
-		"other relay":      makeCert(t, r.ID, certOpts{key: eph, signer: ca, principals: []string{"se-sign-other"}}),
-		"until differs":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "se-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix()+1, 10)}),
-		"other request":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "se-sign test-relay req=" + otherID + " until=" + strconv.FormatInt(inHour.Unix(), 10)}),
-		"other relay id":   makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "se-sign other req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10)}),
-		"once for an hour": makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "se-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10) + " once"}),
-		"key ID suffix":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "se-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10) + " x"}),
+		"other relay":      makeCert(t, r.ID, certOpts{key: eph, signer: ca, principals: []string{"agent-sign-other"}}),
+		"until differs":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix()+1, 10)}),
+		"other request":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + otherID + " until=" + strconv.FormatInt(inHour.Unix(), 10)}),
+		"other relay id":   makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign other req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10)}),
+		"once for an hour": makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10) + " once"}),
+		"key ID suffix":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10) + " x"}),
 		"port forwarding":  makeCert(t, r.ID, certOpts{key: eph, signer: ca, exts: map[string]string{"permit-pty": "", "permit-port-forwarding": ""}}),
 		"no extensions":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, exts: map[string]string{}}),
 		"pty with value":   makeCert(t, r.ID, certOpts{key: eph, signer: ca, exts: map[string]string{"permit-pty": "x"}}),
@@ -366,7 +366,7 @@ func TestCertCommand(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, stderr.String())
 		}
 	case <-time.After(8 * time.Second):
-		t.Fatal("se-sign cert did not finish")
+		t.Fatal("agent-sign cert did not finish")
 	}
 	fi, err := os.Stat(out)
 	if err != nil {
@@ -402,13 +402,13 @@ func TestCertCommand(t *testing.T) {
 	}()
 	r = h.waitPending(1)[0]
 	h.answer(r.ID, false, "")
-	if code := <-done; code != 1 || stderr.String() != "se-sign: certificate refused or timed out\n" {
+	if code := <-done; code != 1 || stderr.String() != "agent-sign: certificate refused or timed out\n" {
 		t.Fatalf("deny: exit %d %q", code, stderr.String())
 	}
 	if _, err := os.Stat(out2); !os.IsNotExist(err) {
 		t.Fatalf("deny wrote a file: %v", err)
 	}
-	left, _ := filepath.Glob(filepath.Join(dir, ".se-sign-cert-*"))
+	left, _ := filepath.Glob(filepath.Join(dir, ".agent-sign-cert-*"))
 	if len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
 	}
@@ -436,7 +436,7 @@ func TestCertOnce(t *testing.T) {
 	ch := rawCert(t, h.sock, "ssh-ca", eph.Marshal())
 	r := h.waitPending(1)[0]
 	before := time.Now().Add(60 * time.Second)
-	keyID := "se-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(before.Unix(), 10) + " once"
+	keyID := "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(before.Unix(), 10) + " once"
 	blob := makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: before, keyID: keyID})
 	if st, b := h.answer(r.ID, true, base64.StdEncoding.EncodeToString(blob)); st != 200 {
 		t.Fatalf("answer: %d %s", st, b)

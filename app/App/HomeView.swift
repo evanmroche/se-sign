@@ -1,5 +1,5 @@
 import Combine
-import SESignCore
+import AgentSignCore
 import SwiftUI
 import UIKit
 
@@ -31,7 +31,7 @@ struct HomeView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle("SE Sign")
+            .navigationTitle("Agent Sign")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { DetailsToggle(on: $showDetails) }
@@ -54,13 +54,13 @@ struct HomeView: View {
                     .presentationDetents([.medium])
             }
             .alert("Paste a pairing link", isPresented: $showPaste) {
-                TextField("sesign://pair?...", text: $pasted).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("agentsign://pair?...", text: $pasted).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Continue") {
                     if let u = URL(string: pasted.trimmingCharacters(in: .whitespacesAndNewlines)) { model.openLink(u) }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Run `sudo se-sign pair` on the relay host. Scan its QR code with the Camera, or paste the link here.")
+                Text("Run `sudo agent-sign pair` on the relay host. Scan its QR code with the Camera, or paste the link here.")
             }
             .confirmationDialog("Replace all signing keys?", isPresented: $confirmReplace, titleVisibility: .visible) {
                 Button("Replace keys", role: .destructive) { Task { await model.createKeys() } }
@@ -85,7 +85,7 @@ struct HomeView: View {
                 DeleteKeySheet(key: k)
                     .presentationDetents([.medium, .large])
             }
-            .alert("SE Sign", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            .alert("Agent Sign", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(model.notice ?? "")
@@ -221,7 +221,7 @@ struct HomeView: View {
                 }
             }
             Button {
-                pasted = UIPasteboard.general.string?.hasPrefix("sesign://") == true ? UIPasteboard.general.string! : ""
+                pasted = UIPasteboard.general.string?.hasPrefix("agentsign://") == true ? UIPasteboard.general.string! : ""
                 showPaste = true
             } label: {
                 Label("Pair a relay", systemImage: "plus")

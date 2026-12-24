@@ -1,18 +1,18 @@
 #!/bin/sh
-# Installs SE Sign on this Mac from this checkout. Every part builds from source here.
+# Installs Agent Sign on this Mac from this checkout. Every part builds from source here.
 #   ./install.sh [--mac] [--phone] [--relay] [--all] [--dry-run] [--repin]
-#     --mac      SE Sign Desk, the menu bar app (app/desk/install.sh)
-#     --phone    the iOS app, on the iPhone in SESIGN_DEVICE (app/build.sh install)
+#     --mac      Agent Sign Desk, the menu bar app (app/desk/install.sh)
+#     --phone    the iOS app, on the iPhone in AGENT_SIGN_DEVICE (app/build.sh install)
 #     --relay    the local relay for this Mac (relay/deploy/macos/install.sh)
 #     --all      all three
 #     --dry-run  print the steps, change nothing
 #     --repin    with --mac: pin the allowed_signers of HEAD, also when the pinned file does
 #                not verify HEAD. Use it only for a HEAD that you trust.
 #   ./install.sh --mac --stage <dir> [--commit <sha>]
-#     build SE Sign Desk from this tree into <dir>/SE Sign Desk.app and change nothing else.
+#     build Agent Sign Desk from this tree into <dir>/Agent Sign Desk.app and change nothing else.
 #     The desk's updater uses it. --commit sets the app's commit.
 # With no part on a terminal, it asks for each part. With no part and no terminal, it stops.
-# The relay needs its phone URL: SESIGN_RELAY_URL, or the url in ~/.config/se-sign/config.json.
+# The relay needs its phone URL: AGENT_SIGN_RELAY_URL, or the url in ~/.config/agent-sign/config.json.
 set -eu
 
 usage() { sed -n 3,15p "$0" | sed 's/^# \{0,1\}//'; }
@@ -46,10 +46,10 @@ if command -v realpath >/dev/null 2>&1; then
 else
   root=$(cd "$(dirname "$0")" && pwd -P)
 fi
-cfg=${HOME}/.config/se-sign
+cfg=${HOME}/.config/agent-sign
 desk_state=$cfg/desk
 source_json=$desk_state/source.json
-buildenv=${SESIGN_BUILD_ENV:-$cfg/build.env}
+buildenv=${AGENT_SIGN_BUILD_ENV:-$cfg/build.env}
 
 if [ -n "$stage" ]; then
   [ "$mac" = 1 ] && [ "$phone" = 0 ] && [ "$relay" = 0 ] || {
@@ -70,7 +70,7 @@ if [ "$asked" = 0 ]; then
     read -r ans || ans=""
     case "$ans" in [yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
   }
-  if ask "Install SE Sign Desk, the menu bar app for this Mac?"; then mac=1; fi
+  if ask "Install Agent Sign Desk, the menu bar app for this Mac?"; then mac=1; fi
   if ask "Build and install the iOS app on your iPhone?"; then phone=1; fi
   if ask "Install the local relay for this Mac?"; then relay=1; fi
   if [ "$mac" = 0 ] && [ "$phone" = 0 ] && [ "$relay" = 0 ]; then
@@ -92,7 +92,7 @@ env_set() {
 
 os=$(uname -s)
 if [ "$os" != Darwin ]; then
-  echo "SE Sign installs on macOS only. This machine runs $os." >&2
+  echo "Agent Sign installs on macOS only. This machine runs $os." >&2
   echo "Run ./install.sh on your Mac, from a clone of this repo." >&2
   exit 1
 fi
@@ -116,14 +116,14 @@ if [ "$phone" = 1 ]; then
   if [ ! -f "$buildenv" ]; then
     problem "No build settings at $buildenv. Run: mkdir -p '$cfg' && cp '$root/app/build.env.example' '$buildenv', then set your values."
   else
-    for key in SESIGN_TEAM_ID SESIGN_BUNDLE_ID SESIGN_DEVICE; do
+    for key in AGENT_SIGN_TEAM_ID AGENT_SIGN_BUNDLE_ID AGENT_SIGN_DEVICE; do
       env_set "$key" || problem "$buildenv does not set $key. See $root/app/build.env.example."
     done
   fi
 fi
 if [ "$relay" = 1 ]; then
   has go || problem "No go. Run: brew install go"
-  url=${SESIGN_RELAY_URL:-}
+  url=${AGENT_SIGN_RELAY_URL:-}
   if [ -z "$url" ] && [ -f "$cfg/config.json" ] && has python3; then
     url=$(python3 -I -c 'import json, sys
 try:
@@ -132,7 +132,7 @@ except Exception:
     pass' "$cfg/config.json" 2>/dev/null || true)
   fi
   [ -n "$url" ] ||
-    problem "The relay needs its phone URL: set SESIGN_RELAY_URL=https://<mac>.<tailnet>.ts.net:8443"
+    problem "The relay needs its phone URL: set AGENT_SIGN_RELAY_URL=https://<mac>.<tailnet>.ts.net:8443"
 fi
 has git || problem "No git. Run: xcode-select --install"
 if [ "$mac" = 1 ] || [ "$phone" = 1 ]; then
@@ -231,13 +231,13 @@ done_parts=""
 next=""
 
 if [ "$mac" = 1 ]; then
-  echo "== SE Sign Desk"
+  echo "== Agent Sign Desk"
   warn_base
   echo "+ $root/app/desk/install.sh $dryflag"
   # shellcheck disable=SC2086
   "$root/app/desk/install.sh" $dryflag
   # A manual install replaces any update: the kept app, the launch count, and the failed commit go.
-  run rm -rf "$HOME/Applications/.se-sign-desk-previous.app"
+  run rm -rf "$HOME/Applications/.agent-sign-desk-previous.app"
   run rm -f "$desk_state/launch-count" "$desk_state/previous-commit" "$desk_state/failed-commit"
   write_source mac
   # Pin the allowed_signers of HEAD, not the working tree file: source.json names HEAD.
@@ -274,18 +274,18 @@ if [ "$mac" = 1 ]; then
   # The desk started before source.json and the pinned file were in place. Restart it, so it
   # reads them now.
   if [ "$dry" = 1 ]; then
-    echo "+ launchctl kickstart -k gui/$(id -u)/se-sign.desk"
+    echo "+ launchctl kickstart -k gui/$(id -u)/agent-sign.desk"
   else
-    launchctl kickstart -k "gui/$(id -u)/se-sign.desk" >/dev/null 2>&1 || true
+    launchctl kickstart -k "gui/$(id -u)/agent-sign.desk" >/dev/null 2>&1 || true
   fi
   done_parts="$done_parts
-- SE Sign Desk: ~/Applications/SE Sign Desk.app, the command ~/.local/bin/se-sign-desk, and its state in $desk_state"
+- Agent Sign Desk: ~/Applications/Agent Sign Desk.app, the command ~/.local/bin/agent-sign-desk, and its state in $desk_state"
   if [ "$relay" = 1 ]; then
     next="$next
-- Pair the desk: run ~/.local/bin/se-sign pair here, then: ~/.local/bin/se-sign-desk pair '<link>'"
+- Pair the desk: run ~/.local/bin/agent-sign pair here, then: ~/.local/bin/agent-sign-desk pair '<link>'"
   else
     next="$next
-- Pair the desk: run 'sudo se-sign pair' on the relay host, then: ~/.local/bin/se-sign-desk pair '<link>'"
+- Pair the desk: run 'sudo agent-sign pair' on the relay host, then: ~/.local/bin/agent-sign-desk pair '<link>'"
   fi
 fi
 
@@ -294,9 +294,9 @@ if [ "$phone" = 1 ]; then
   run "$root/app/build.sh" install
   write_source phone
   done_parts="$done_parts
-- The iOS app: on the iPhone in SESIGN_DEVICE"
+- The iOS app: on the iPhone in AGENT_SIGN_DEVICE"
   next="$next
-- On the iPhone: open SE Sign, allow notifications, and create the keys."
+- On the iPhone: open Agent Sign, allow notifications, and create the keys."
 fi
 
 if [ "$relay" = 1 ]; then
@@ -308,9 +308,9 @@ if [ "$relay" = 1 ]; then
     exit 1
   }
   done_parts="$done_parts
-- The relay: ~/.local/bin/se-sign, the LaunchAgent se-sign.relay, and its config in $cfg"
+- The relay: ~/.local/bin/agent-sign, the LaunchAgent agent-sign.relay, and its config in $cfg"
   next="$next
-- Pair the phone: ~/.local/bin/se-sign pair, then open the link in SE Sign on the iPhone."
+- Pair the phone: ~/.local/bin/agent-sign pair, then open the link in Agent Sign on the iPhone."
 fi
 
 echo

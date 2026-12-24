@@ -4,7 +4,7 @@
   "local_url": "http://127.0.0.1:7443",
   "listen": "127.0.0.1:7443",
   "allow_from": ["127.0.0.1", "::1"],
-  "apns": {"key_file": "/Users/you/.config/se-sign/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.sesign"},
+  "apns": {"key_file": "/Users/you/.config/agent-sign/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.agentsign"},
   "ntfy_url": "",
   "timeout_seconds": 60,
   "rate": {"max": 120, "window_seconds": 600}

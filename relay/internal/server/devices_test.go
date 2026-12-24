@@ -365,8 +365,8 @@ func TestMigrateOldPairing(t *testing.T) {
 		"apns_env":      "development",
 		"transport_key": x963(&transport.PublicKey),
 		"keys": map[string]string{
-			"login": authorizedLine(loginPub, "iphone-se-sign-login"),
-			"git":   authorizedLine(gitPub, "iphone-se-sign-git"),
+			"login": authorizedLine(loginPub, "iphone-agent-sign-login"),
+			"git":   authorizedLine(gitPub, "iphone-agent-sign-git"),
 		},
 		"paired": 1797465600,
 	}, "", "  ")

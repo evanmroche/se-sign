@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // Presence and pick limits from the design.
@@ -16,7 +16,7 @@ const (
 	presenceFresh    = 20 * time.Second // an older report counts as inactive
 	maxPresenceKeys  = 16
 	maxPickNames     = 8
-	extPick          = "pick@se-sign.evanmroche.com"
+	extPick          = "pick@agent-sign.evanmroche.com"
 	maxPickContents  = maxPickNames * 33
 	pickReasonActive = "active"
 	pickReasonFall   = "fallback"
@@ -137,7 +137,7 @@ func parsePickNames(contents []byte) ([]string, error) {
 	return names, nil
 }
 
-// pick handles pick@se-sign.evanmroche.com. It answers SUCCESS, string key name,
+// pick handles pick@agent-sign.evanmroche.com. It answers SUCCESS, string key name,
 // string public key blob for the first candidate whose device is active and
 // lists that key, else for the last candidate that is a paired key. No valid
 // candidate: FAILURE. It makes no request and needs no phone.

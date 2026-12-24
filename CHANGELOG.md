@@ -1,7 +1,7 @@
 # Changelog
 
-The newest changes are at the top. SE Sign has no version numbers. A release is a commit on `main`
-with a subject that starts with `SE Sign release: `, and `se-sign version` prints the commit. Only
+The newest changes are at the top. Agent Sign has no version numbers. A release is a commit on `main`
+with a subject that starts with `Agent Sign release: `, and `agent-sign version` prints the commit. Only
 the newest release gets fixes.
 
 ## Next release
@@ -17,7 +17,7 @@ steps are in [docs/operations.md](docs/operations.md#upgrade-from-the-version-be
 - A build needs Go 1.26.12. An older Go, from 1.21, can download it. Before, the docs named Go 1.23.
 - A **One time** approval gives a session of 15 minutes at most, not 4 hours. Set `ONCE_MAX=900` in
   `session-cap.conf` and `unlock.conf`, and install the new session cap.
-- The updaters install only commits with the subject `SE Sign release: ...`.
+- The updaters install only commits with the subject `Agent Sign release: ...`.
 
 ### Security
 
@@ -51,11 +51,11 @@ steps are in [docs/operations.md](docs/operations.md#upgrade-from-the-version-be
 
 ### Added
 
-- `se-sign health` finds problems and exits 1. `se-sign devices` shows the last push error.
-- `DELETE /v1/device`: `se-sign-desk forget` also removes the Mac from the relay.
+- `agent-sign health` finds problems and exits 1. `agent-sign devices` shows the last push error.
+- `DELETE /v1/device`: `agent-sign-desk forget` also removes the Mac from the relay.
 - Host certificates work for SSH logins.
 - `install.sh --rollback` and `--uninstall [--purge]` for the Linux relay, and
-  `se-sign-update rollback`.
+  `agent-sign-update rollback`.
 - The Linux bundle includes the updater. It is still off by default.
 - An ntfy message when push to a device fails 3 times, and when one user makes too many requests.
 - Certificate cards show the **Certified key** and the **Principal** in the details.
@@ -70,23 +70,23 @@ steps are in [docs/operations.md](docs/operations.md#upgrade-from-the-version-be
 - **Relay start:** the relay does not start when `relay.key` is missing but devices are paired. A
   second relay on the same folder does not start. `serve` does not run as root on a folder of
   another user.
-- **Names and URLs:** `se-sign pair` refuses a name or URL that the app would refuse.
+- **Names and URLs:** `agent-sign pair` refuses a name or URL that the app would refuse.
 - **Presence:** the relay ignores key names that it does not know in a report.
 - **Desk cards:** a card with no answer no longer denies the request. A slow relay does not hold up
   the others. A failed signature brings the card back.
 - **Clocks:** the relay says so when the clocks of a device and the relay differ too much.
 - **Install scripts:** they wait for pending requests, check that the new relay answers, and put the
   old files back when it does not.
-- **`se-sign-git-setup --undo`** puts back the old git settings. Before, it only removed the new
+- **`agent-sign-git-setup --undo`** puts back the old git settings. Before, it only removed the new
   ones. The script tells apart no access, no relay, and no key.
-- **`se-sign-unlock`** checks its folder before it asks the phone, and runs one at a time for each
+- **`agent-sign-unlock`** checks its folder before it asks the phone, and runs one at a time for each
   host.
 - **CI:** one workflow, `ci.yml`, runs every check for each push and pull request.
 
 ### Fixed
 
 - The quick start names `relay/deploy/build.sh`, and says how to turn on push.
-- `se-sign-mac off` puts back the `SSH_AUTH_SOCK` from before `on`.
+- `agent-sign-mac off` puts back the `SSH_AUTH_SOCK` from before `on`.
 - The iPhone keeps the old key when it cannot make the new one.
 
 ## Earlier versions

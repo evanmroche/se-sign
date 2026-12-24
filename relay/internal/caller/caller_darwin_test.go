@@ -18,7 +18,7 @@ import (
 func dialSelf(t *testing.T) *net.UnixConn {
 	t.Helper()
 	// t.TempDir can exceed the 104-byte socket path limit on macOS.
-	dir, err := os.MkdirTemp("/tmp", "se-sign-caller-")
+	dir, err := os.MkdirTemp("/tmp", "agent-sign-caller-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestGetChild(t *testing.T) {
 	if _, err := os.Stat(nc); err != nil {
 		t.Skip("no /usr/bin/nc")
 	}
-	dir, err := os.MkdirTemp("/tmp", "se-sign-caller-")
+	dir, err := os.MkdirTemp("/tmp", "agent-sign-caller-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestGetChild(t *testing.T) {
 func TestGetChildEmptyArgv0(t *testing.T) {
 	cmd := exec.Command("/bin/sleep")
 	cmd.Args = []string{"", "30"}
-	cmd.Env = []string{"SE_SIGN_TEST_ENV=1"}
+	cmd.Env = []string{"AGENT_SIGN_TEST_ENV=1"}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

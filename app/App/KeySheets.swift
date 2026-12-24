@@ -1,4 +1,4 @@
-import SESignCore
+import AgentSignCore
 import SwiftUI
 
 /// Makes one new signing key: the owner picks the kind and may type a label.

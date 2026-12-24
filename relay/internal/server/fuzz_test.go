@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 func fuzzSigner(f *testing.F) ssh.Signer {
@@ -115,7 +115,7 @@ func FuzzParsers(f *testing.F) {
 	f.Add(sshwire.AppendString(nil, []byte("yk-git,git")))
 	f.Add([]byte("https://example.com/\u202e"))
 	f.Fuzz(func(t *testing.T, in []byte) {
-		if sig, err := parseSignature(in); err == nil {
+		if sig, err := paragentSignature(in); err == nil {
 			b := sshwire.AppendString(sshwire.AppendString(nil, []byte(sig.Format)), sig.Blob)
 			if !bytes.Equal(b, in) {
 				t.Fatalf("signature %x -> %x", in, b)

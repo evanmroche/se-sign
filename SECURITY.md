@@ -8,11 +8,11 @@ vulnerability"). Do not open a public issue for a security problem.
 ## Supported versions
 
 Only the newest release gets fixes. A release is a commit on `main` with a subject that starts with
-`SE Sign release: `. Update the relays, the desk, and the phone when a new one comes out.
+`Agent Sign release: `. Update the relays, the desk, and the phone when a new one comes out.
 [CHANGELOG.md](CHANGELOG.md) lists the changes, and
 [docs/operations.md](docs/operations.md#upgrade-from-the-version-before) has the steps.
 
-## What SE Sign protects
+## What Agent Sign protects
 
 - **The private keys.** They are made in the iPhone's Secure Enclave (or the Mac's, or a
   YubiKey) and cannot be exported, backed up, or synced. The phone's signing keys need Face ID
@@ -45,12 +45,12 @@ Only the newest release gets fixes. A release is a commit on `main` with a subje
   next run. The cap ends the SSH connection. A command that runs without a terminal can go on.
 - **A git card shows the commit, not the diff.** Before approving a commit that changes something
   sensitive (an access policy, for example), read the diff on a trusted screen.
-- **A release subject is special.** Approve a commit that starts with `SE Sign release: ` only when
-  you mean to release SE Sign. Your updaters install it. The remote is not trusted: whoever controls
+- **A release subject is special.** Approve a commit that starts with `Agent Sign release: ` only when
+  you mean to release Agent Sign. Your updaters install it. The remote is not trusted: whoever controls
   it can hold updates back, or offer any newer release that you signed.
 - **A suggested host name is a claim.** For an unknown host, **Trust as "…"** can suggest the name
   in the ssh command that the relay's machine reports. Compare the fingerprint first.
-- **A host certificate counts as its key only.** SE Sign checks the key in it. It does not check who
+- **A host certificate counts as its key only.** Agent Sign checks the key in it. It does not check who
   signed the certificate, its names, or its dates.
 - **Some logins do not name the host in the signature.** This is so for servers without
   `publickey-hostbound` (OpenSSH before 8.9, GitLab.com, Bitbucket). The card shows a **Host check**
@@ -62,11 +62,11 @@ Only the newest release gets fixes. A release is a commit on `main` with a subje
   signatures, read the relay's state and each request, and deny service. It cannot sign without your
   approval.
 - **The build on a Linux server.** With automatic updates, a user with no rights builds the relay
-  there. Root later runs that program, for example with `sudo se-sign pair`. So the Go toolchain on
+  there. Root later runs that program, for example with `sudo agent-sign pair`. So the Go toolchain on
   the server is trusted.
 - **Your Apple developer team.** Any app signed by the same team can claim the app's keychain
-  group. Do not let untrusted code be signed with the team that builds SE Sign.
-- **A local process on your Mac.** With `se-sign-mac on`, every ssh login asks first, and so does
+  group. Do not let untrusted code be signed with the team that builds Agent Sign.
+- **A local process on your Mac.** With `agent-sign-mac on`, every ssh login asks first, and so does
   every git signature when `gpg.format` is `ssh`. A program that runs as you can still talk to the
   macOS ssh-agent directly. The route gives you sight and a veto over normal use, not a wall against
   malware.

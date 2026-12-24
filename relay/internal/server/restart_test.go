@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
 )
 
 // A token that Apple refused stays a known problem after a restart, until a new token comes.

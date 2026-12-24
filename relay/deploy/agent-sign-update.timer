@@ -1,0 +1,12 @@
+# Checks for a relay update 15 minutes after boot, then every 6 hours.
+# Install at /etc/systemd/system/agent-sign-update.timer. `agent-sign-update enable <commit>` enables it.
+[Unit]
+Description=Check for Agent Sign relay updates
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

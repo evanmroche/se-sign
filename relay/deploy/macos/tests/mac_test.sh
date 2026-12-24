@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests se-sign-mac and the macOS relay installer, with stand-ins for launchctl and the other
+# Tests agent-sign-mac and the macOS relay installer, with stand-ins for launchctl and the other
 # macOS tools, in a temporary HOME. It runs on Linux and macOS and changes no real setting.
 # SH names the shell that runs the scripts (default sh).
 set -u
@@ -8,12 +8,12 @@ for t in git ssh-agent ssh-add ssh-keygen; do
   command -v "$t" >/dev/null 2>&1 || { echo "SKIP: no $t here"; exit 0; }
 done
 [ "$(id -u)" != 0 ] || { echo "SKIP: the installer refuses to run as root"; exit 0; }
-T=$(mktemp -d /tmp/se-sign.XXXXXX)   # a short path: a socket path has a limit
+T=$(mktemp -d /tmp/agent-sign.XXXXXX)   # a short path: a socket path has a limit
 trap 'kill "${SSH_AGENT_PID:-}" "${AGENT2:-}" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 PATH="$T/stub:$PATH"
 unset GIT_CONFIG_GLOBAL XDG_CONFIG_HOME SSH_AUTH_SOCK SSH_AGENT_PID GIT_CONFIG_COUNT \
-  SE_SIGN_SOCK SE_SIGN_GIT SE_SIGN_PREFER SE_SIGN_BIN SE_SIGN_NAME SE_SIGN_PORT
-bin=$HOME/.local/bin state=$HOME/.local/state/se-sign cfg=$HOME/.config/se-sign
+  AGENT_SIGN_SOCK AGENT_SIGN_GIT AGENT_SIGN_PREFER AGENT_SIGN_BIN AGENT_SIGN_NAME AGENT_SIGN_PORT
+bin=$HOME/.local/bin state=$HOME/.local/state/agent-sign cfg=$HOME/.config/agent-sign
 mkdir -p "$bin" "$state/run" "$T/stub" "$T/private/var/run" "$T/private/tmp"
 
 fails=0
@@ -47,7 +47,7 @@ stub stat <<'J'
 if grep -qxF "$3" "${0%/stub/stat}/foreign" 2>/dev/null; then echo 4242; exit; fi
 ls -ldn "$3" | awk '{print $3}'
 J
-printf '#!/bin/sh\nexit 0\n' >"$bin/se-sign-git"; chmod 0755 "$bin/se-sign-git"
+printf '#!/bin/sh\nexit 0\n' >"$bin/agent-sign-git"; chmod 0755 "$bin/agent-sign-git"
 eval "$(ssh-agent -a "$state/run/agent.sock")" >/dev/null
 unset SSH_AUTH_SOCK
 relay=$state/run/agent.sock
@@ -55,8 +55,8 @@ relay=$state/run/agent.sock
 AGENT2=$(ssh-agent -a "$T/sock" | sed -n 's/^SSH_AGENT_PID=\([0-9]*\).*/\1/p')
 sock() { mkdir -p "$(dirname "$1")"; ln "$T/sock" "$1"; }
 
-sed "s|/private/|$T/private/|g" "$here/se-sign-mac" >"$T/se-sign-mac"
-mac() { "${SH:-sh}" "$T/se-sign-mac" "$@" 2>&1; }
+sed "s|/private/|$T/private/|g" "$here/agent-sign-mac" >"$T/agent-sign-mac"
+mac() { "${SH:-sh}" "$T/agent-sign-mac" "$@" 2>&1; }
 
 echo "== real-sock"
 mac real-sock >/dev/null; eq "none: exit status" "$?" 1
@@ -92,7 +92,7 @@ sock "$real"; echo "$real" >"$T/env"
 git config --global gpg.ssh.program /opt/op-ssh-sign
 out=$(mac on)
 eq "launchd names the relay" "$(cat "$T/env")" "$relay"
-has "no gpg.format: says that git does not sign through SE Sign" "$out" "gpg.format is not ssh"
+has "no gpg.format: says that git does not sign through Agent Sign" "$out" "gpg.format is not ssh"
 has "status says it too" "$(mac status)" "gpg.format is not ssh"
 git config --global gpg.format ssh
 hasnt "gpg.format=ssh: no note" "$(mac status)" "gpg.format is not ssh"
@@ -119,17 +119,17 @@ mac off >/dev/null
 eq "off puts back the new socket" "$(cat "$T/env")" "$real"
 eq "a program set by hand stays" "$(git config --global gpg.ssh.program)" /opt/changed
 
-echo "== the route and se-sign-git-setup, in each order"
-ssh-keygen -q -t ecdsa -N '' -C iphone-se-sign-git -f "$T/git"
+echo "== the route and agent-sign-git-setup, in each order"
+ssh-keygen -q -t ecdsa -N '' -C iphone-agent-sign-git -f "$T/git"
 ssh-keygen -q -t ecdsa -N '' -C yubikey-yk-git -f "$T/yk"
 SSH_AUTH_SOCK=$relay ssh-add -q "$T/git" "$T/yk" 2>/dev/null
-gitsetup() { SE_SIGN_GIT="$bin/se-sign-git" "${SH:-sh}" "$here/../se-sign-git-setup" "$@" 2>&1; }
+gitsetup() { AGENT_SIGN_GIT="$bin/agent-sign-git" "${SH:-sh}" "$here/../agent-sign-git-setup" "$@" 2>&1; }
 config() { git config --global --list | LC_ALL=C sort; }
 start() {   # start [PROGRAM] [PREFER]
   rm -f "$HOME/.gitconfig"
   git config --global gpg.format ssh; git config --global user.signingkey kk
   [ -z "${1-}" ] || git config --global gpg.ssh.program "$1"
-  [ -z "${2-}" ] || git config --global se-sign.prefer "$2"
+  [ -z "${2-}" ] || git config --global agent-sign.prefer "$2"
 }
 for old in "/opt/op" "/opt/op mine" ""; do
   for order in "on setup off undo" "on setup undo off" "setup on off undo" "setup on undo off" \
@@ -145,10 +145,10 @@ for old in "/opt/op" "/opt/op mine" ""; do
 done
 start /opt/op
 mac on >/dev/null; gitsetup >/dev/null; mac off >/dev/null
-eq "off keeps the program that the git setup needs" "$(git config --global gpg.ssh.program)" "$bin/se-sign-git"
+eq "off keeps the program that the git setup needs" "$(git config --global gpg.ssh.program)" "$bin/agent-sign-git"
 gitsetup --undo >/dev/null
 mac on >/dev/null; gitsetup >/dev/null; gitsetup --undo >/dev/null
-eq "undo keeps the program that the route needs" "$(git config --global gpg.ssh.program)" "$bin/se-sign-git"
+eq "undo keeps the program that the route needs" "$(git config --global gpg.ssh.program)" "$bin/agent-sign-git"
 mac off >/dev/null
 
 echo "== the installer"
@@ -159,12 +159,12 @@ stub go <<J
 [ "\$1" = build ] || exit 0
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
 v=\$(cat "$T/version")
-printf '#!/bin/sh\ncase "\$1" in version) echo %s ;; status) echo "\$3" >"$T/rundir"; [ -e "$T/runs-%s" ] ;; esac\n' "\$v" "\$v" >"\$out/se-sign"
-printf '#!/bin/sh\necho %s\n' "\$v" >"\$out/se-sign-git"
-chmod 0755 "\$out/se-sign" "\$out/se-sign-git"
+printf '#!/bin/sh\ncase "\$1" in version) echo %s ;; status) echo "\$3" >"$T/rundir"; [ -e "$T/runs-%s" ] ;; esac\n' "\$v" "\$v" >"\$out/agent-sign"
+printf '#!/bin/sh\necho %s\n' "\$v" >"\$out/agent-sign-git"
+chmod 0755 "\$out/agent-sign" "\$out/agent-sign-git"
 J
 install_relay() { "${SH:-sh}" "$here/install.sh" "$@" https://mac.example.ts.net:8443 2>&1; }
-(SE_SIGN_NAME=My_Mac; export SE_SIGN_NAME; install_relay) >/dev/null; eq "a name that the phone refuses: exit status" "$?" 2
+(AGENT_SIGN_NAME=My_Mac; export AGENT_SIGN_NAME; install_relay) >/dev/null; eq "a name that the phone refuses: exit status" "$?" 2
 echo v1 >"$T/version"
 out=$(install_relay); eq "the relay does not start: exit status" "$?" 1
 has "says so" "$out" "does not start"
@@ -173,17 +173,17 @@ hasnt "prints no next steps" "$out" "Next steps"
 out=$(install_relay); eq "the relay starts: exit status" "$?" 0
 has "prints the next steps" "$out" "Next steps"
 has "the --env step cannot empty the file" "$out" "agent.env.new && mv"
-has "the removal takes the route back first" "$out" "se-sign-mac off"
+has "the removal takes the route back first" "$out" "agent-sign-mac off"
 eq "asks the relay in its own run folder" "$(cat "$T/rundir")" "$state/run"
 echo v2 >"$T/version"
 out=$(install_relay); eq "a bad update: exit status" "$?" 1
 has "says that the old relay runs" "$out" "old relay runs again"
-eq "the old binary is back" "$("$bin/se-sign" version)" v1
-eq "the old wrapper is back" "$("$bin/se-sign-git")" v1
-eq "the job is loaded" "$(ls "$T/jobs")" se-sign.relay
+eq "the old binary is back" "$("$bin/agent-sign" version)" v1
+eq "the old wrapper is back" "$("$bin/agent-sign-git")" v1
+eq "the job is loaded" "$(ls "$T/jobs")" agent-sign.relay
 : >"$T/runs-v2"
 install_relay >/dev/null; eq "a good update: exit status" "$?" 0
-eq "the new binary" "$("$bin/se-sign" version)" v2
+eq "the new binary" "$("$bin/agent-sign" version)" v2
 
 : >"$cfg/agent.env"; install_relay >/dev/null
 has "an empty agent.env is written again" "$(cat "$cfg/agent.env")" "SSH_AUTH_SOCK="
@@ -191,7 +191,7 @@ echo "# mine" >"$cfg/agent.env"
 has "another agent.env gets a warning" "$(install_relay)" "does not set SSH_AUTH_SOCK"
 eq "and stays" "$(cat "$cfg/agent.env")" "# mine"
 
-log=$HOME/Library/Logs/se-sign.log
+log=$HOME/Library/Logs/agent-sign.log
 awk 'BEGIN { for (i = 0; i < 120000; i++) printf "%049d\n", i }' >"$log"
 echo last >>"$log"; ln "$log" "$T/samefile"
 install_relay >/dev/null

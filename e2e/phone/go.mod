@@ -1,4 +1,4 @@
-module github.com/evanmroche/se-sign/e2e/phone
+module github.com/evanmroche/agent-sign/e2e/phone
 
 go 1.26.12
 

@@ -14,7 +14,7 @@ import (
 	"unicode"
 )
 
-// Config is /etc/se-sign/config.json. It holds no secrets.
+// Config is /etc/agent-sign/config.json. It holds no secrets.
 type Config struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
@@ -70,7 +70,7 @@ func LoadConfig(path string) (Config, error) {
 	return c, nil
 }
 
-// The range of timeout_seconds. se-sign cert waits 75 seconds, so a longer time
+// The range of timeout_seconds. agent-sign cert waits 75 seconds, so a longer time
 // would let the owner approve a request that nobody waits for.
 const (
 	minTimeout = 10

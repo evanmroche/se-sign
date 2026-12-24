@@ -95,14 +95,14 @@ func FuzzHTTP(f *testing.F) {
 			rand.Read(n)
 			nonce, ts := base64.RawURLEncoding.EncodeToString(n), strconv.FormatInt(now.Unix(), 10)
 			bs := sha256.Sum256(body)
-			sum := sha256.Sum256([]byte(strings.Join([]string{"se-sign-phone-v1", method, path, ts, nonce, hex.EncodeToString(bs[:])}, "\n")))
+			sum := sha256.Sum256([]byte(strings.Join([]string{"agent-sign-phone-v1", method, path, ts, nonce, hex.EncodeToString(bs[:])}, "\n")))
 			der, err := ecdsa.SignASN1(rand.Reader, transport, sum[:])
 			if err != nil {
 				panic(err) // a P-256 key always signs
 			}
-			req.Header.Set("SE-Sign-Time", ts)
-			req.Header.Set("SE-Sign-Nonce", nonce)
-			req.Header.Set("SE-Sign-Auth", base64.StdEncoding.EncodeToString(der))
+			req.Header.Set("Agent-Sign-Time", ts)
+			req.Header.Set("Agent-Sign-Nonce", nonce)
+			req.Header.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -118,8 +118,8 @@ func FuzzHTTP(f *testing.F) {
 	}
 	until := now.Unix() + 100
 	cert := &ssh.Certificate{
-		Key: pub, CertType: ssh.UserCert, ValidPrincipals: []string{"se-sign-" + cfg.Name},
-		KeyId:      "se-sign " + cfg.Name + " req=" + certID + " until=" + strconv.FormatInt(until, 10) + " once",
+		Key: pub, CertType: ssh.UserCert, ValidPrincipals: []string{"agent-sign-" + cfg.Name},
+		KeyId:      "agent-sign " + cfg.Name + " req=" + certID + " until=" + strconv.FormatInt(until, 10) + " once",
 		ValidAfter: uint64(now.Unix() - 60), ValidBefore: uint64(until),
 		Permissions: ssh.Permissions{Extensions: map[string]string{"permit-pty": ""}},
 	}

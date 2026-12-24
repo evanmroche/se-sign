@@ -14,15 +14,15 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
-	"github.com/evanmroche/se-sign/relay/internal/caller"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/caller"
 )
 
 // The control socket protocol. The client sends one line: "pair", "unpair",
 // "unpair <device>", "devices", "status", or "health". The daemon answers with
 // one JSON line and closes:
 //
-//	pair:    {"ok":true,"link":"sesign://pair?...","rk":"<16 hex characters>"}
+//	pair:    {"ok":true,"link":"agentsign://pair?...","rk":"<16 hex characters>"}
 //	unpair:  {"ok":true}
 //	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...,
 //	          "push_ok":false,"push_at":...,"push_error":"<text>"}]}
@@ -136,7 +136,7 @@ func (s *Server) PendingCount() int {
 }
 
 // NewPairLink makes a new one-time code, valid 10 minutes, that replaces any
-// earlier one, and returns the sesign://pair link.
+// earlier one, and returns the agentsign://pair link.
 func (s *Server) NewPairLink() (string, error) {
 	if p := s.cfg.pairProblem(); p != "" {
 		return "", errors.New("the app would refuse the link. Fix the config and restart the relay: " + p)
@@ -151,7 +151,7 @@ func (s *Server) NewPairLink() (string, error) {
 	s.codeExp = s.Now().Round(0).Add(pairCodeLifetime)
 	s.mu.Unlock()
 	enc := base64.RawURLEncoding
-	link := "sesign://pair?v=1" +
+	link := "agentsign://pair?v=1" +
 		"&name=" + url.QueryEscape(s.cfg.Name) +
 		"&url=" + url.QueryEscape(s.cfg.URL) +
 		"&key=" + enc.EncodeToString(s.pub) +
@@ -335,7 +335,7 @@ func (s *Server) notePush(to pushTo, err error) {
 		alert = true
 	}
 	if alert && s.Notify != nil {
-		go s.Notify("SE Sign on " + s.cfg.Name + ": push to a paired device fails. Run se-sign health on the relay.")
+		go s.Notify("Agent Sign on " + s.cfg.Name + ": push to a paired device fails. Run agent-sign health on the relay.")
 	}
 }
 

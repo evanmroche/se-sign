@@ -1,4 +1,4 @@
-# Contribute to SE Sign
+# Contribute to Agent Sign
 
 Issues and pull requests are welcome. This is a personal project, so an answer can take some time.
 Report a security problem in private: see [SECURITY.md](SECURITY.md).
@@ -19,7 +19,7 @@ Report a security problem in private: see [SECURITY.md](SECURITY.md).
 |------|------|----------|
 | `relay/` | The relay, its command line, and the git wrapper | Go |
 | `relay/deploy/` | Build, install, and update scripts | POSIX sh |
-| `app/SESignCore/` | The checks, the relay client, and the desk | Swift |
+| `app/AgentSignCore/` | The checks, the relay client, and the desk | Swift |
 | `app/App/`, `app/Service/`, `app/Content/` | The iPhone app and its extensions | Swift |
 | `contrib/` | The unlock helper and the session cap | sh, bash |
 | `e2e/` | The end-to-end test on Linux | Go, bash |
@@ -38,7 +38,7 @@ job passes. A pull request from a fork can wait until the owner allows the run.
 | Shell tests | `.github/scripts/shell-tests.sh` | bash |
 | The keys that sign updates | `.github/scripts/allowed-signers.sh` | git, ssh-keygen |
 | Login, certificate, and git signature, end to end | `e2e/run.sh test` | Docker and Go |
-| Swift tests | `cd app/SESignCore && swift test` | A Mac |
+| Swift tests | `cd app/AgentSignCore && swift test` | A Mac |
 | Apps | `app/desk/check.sh` | A Mac with Xcode and XcodeGen |
 
 Tests need no signing key of yours and no running relay. Unset `SSH_AUTH_SOCK` when it points at a
@@ -48,7 +48,7 @@ These tests run only when you ask for them, because they need Docker:
 
 ```sh
 contrib/tests/containers.sh                                        # the cap and the unlock helper on two distributions
-SE_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh    # the updater under systemd, about 6 minutes
+AGENT_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh    # the updater under systemd, about 6 minutes
 ```
 
 ## Rules for a change
@@ -92,7 +92,7 @@ This is not a release, so nothing installs it.
 ### Make a release
 
 The updaters install the newest commit of `main` only when its subject starts with
-`SE Sign release: ` and a trusted key signed it.
+`Agent Sign release: ` and a trusted key signed it.
 
 1. In `CHANGELOG.md`, put the date in the heading: `## Release of 2026-01-31`. Add a new, empty
    `## Next release` above it.
@@ -107,7 +107,7 @@ The updaters install the newest commit of `main` only when its subject starts wi
    before you approve:
 
    ```sh
-   git commit --allow-empty -S -m "SE Sign release: clearer cards and safer updates"
+   git commit --allow-empty -S -m "Agent Sign release: clearer cards and safer updates"
    .github/scripts/allowed-signers.sh --tip
    git push origin HEAD:refs/heads/release-next
    ```
@@ -121,7 +121,7 @@ The updaters install the newest commit of `main` only when its subject starts wi
    git merge-base --is-ancestor origin/main HEAD && git push origin HEAD:main
    ```
 
-7. On one relay, run `sudo se-sign-update now`, then `sudo se-sign health`. When it is good, let the
+7. On one relay, run `sudo agent-sign-update now`, then `sudo agent-sign health`. When it is good, let the
    others update.
 8. Push no other commit to `main` until every relay and desk has the release. A newer commit that is
    not a release hides it.

@@ -1,4 +1,4 @@
-// Package server is the SE Sign relay: the ssh-agent socket, the phone's HTTP
+// Package server is the Agent Sign relay: the ssh-agent socket, the phone's HTTP
 // API, and the control socket. It never signs anything itself. It only passes
 // the phone's signature on.
 package server
@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
 )
 
 // Fixed lifetimes from the design.

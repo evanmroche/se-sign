@@ -151,13 +151,13 @@ jobs:
           for arch in amd64 arm64; do
             cd "$RUNNER_TEMP/$arch"
             sha256sum -c SHA256SUMS
-            for c in se-sign se-sign-git; do
+            for c in agent-sign agent-sign-git; do
               # The bundle must have the Go version that the tests ran with.
               [ "$(go version "$c")" = "$c: $want" ] || { go version "$c"; echo "want $want" >&2; exit 1; }
               grep "GOARCH=$arch" <<<"$(go version -m "$c")"
             done
           done
-          [ "$("$RUNNER_TEMP/amd64/se-sign" version)" = "se-sign $(cat "$RUNNER_TEMP/amd64/VERSION")" ]
+          [ "$("$RUNNER_TEMP/amd64/agent-sign" version)" = "agent-sign $(cat "$RUNNER_TEMP/amd64/VERSION")" ]
 
   e2e:
     runs-on: ubuntu-24.04
@@ -175,7 +175,7 @@ jobs:
           umask 002 # run.sh must not depend on the caller's umask
           e2e/run.sh test
       - name: The same with a normal user on the server
-        run: SESIGN_E2E_USER=deploy e2e/run.sh test
+        run: AGENT_SIGN_E2E_USER=deploy e2e/run.sh test
 
   containers:
     # The shell tests that need root, systemd, or a real sshd. They skip in the job "shell".
@@ -191,7 +191,7 @@ jobs:
           go-version-file: relay/go.mod
           cache: false
       - name: The updater, the units, and install.sh under systemd
-        run: SE_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh
+        run: AGENT_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh
       - name: The session cap and the unlock helper with two versions of OpenSSH
         run: contrib/tests/containers.sh
 
@@ -215,14 +215,14 @@ jobs:
       - name: Shell tests
         run: .github/scripts/shell-tests.sh
       - name: Test the core package against this relay
-        working-directory: app/SESignCore
+        working-directory: app/AgentSignCore
         env:
-          SESIGN_RELAY_BIN: ${{ runner.temp }}/bin/se-sign
-          SESIGN_GIT_BIN: ${{ runner.temp }}/bin/se-sign-git
+          AGENT_SIGN_RELAY_BIN: ${{ runner.temp }}/bin/agent-sign
+          AGENT_SIGN_GIT_BIN: ${{ runner.temp }}/bin/agent-sign-git
         run: |
           swift test 2>&1 | tee "$RUNNER_TEMP/swift.log"
           # A skip for a missing relay would hide a broken contract.
-          if grep -E 'SESIGN_(RELAY|GIT)_BIN.* not set' "$RUNNER_TEMP/swift.log"; then
+          if grep -E 'AGENT_SIGN_(RELAY|GIT)_BIN.* not set' "$RUNNER_TEMP/swift.log"; then
             echo "tests against the relay did not run" >&2
             exit 1
           fi
@@ -230,10 +230,10 @@ jobs:
       - name: Build the desk app as its updater does
         run: |
           ./install.sh --mac --stage "$RUNNER_TEMP/stage" --commit "$GITHUB_SHA"
-          app="$RUNNER_TEMP/stage/SE Sign Desk.app"
+          app="$RUNNER_TEMP/stage/Agent Sign Desk.app"
           codesign --verify --strict "$app"
           mkdir "$RUNNER_TEMP/desk-home"
-          SESIGN_DESK_HOME="$RUNNER_TEMP/desk-home" "$app/Contents/MacOS/se-sign-desk" list
+          AGENT_SIGN_DESK_HOME="$RUNNER_TEMP/desk-home" "$app/Contents/MacOS/agent-sign-desk" list
       - name: Install XcodeGen
         run: |
           cd "$RUNNER_TEMP"

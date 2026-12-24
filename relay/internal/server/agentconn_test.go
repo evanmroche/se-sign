@@ -17,9 +17,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/apns"
-	"github.com/evanmroche/se-sign/relay/internal/caller"
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/apns"
+	"github.com/evanmroche/agent-sign/relay/internal/caller"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 func signMsg(pub ssh.PublicKey, data []byte) []byte {

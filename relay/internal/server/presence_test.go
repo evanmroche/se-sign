@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // rawAgent sends one agent message on a new connection and returns the reply.

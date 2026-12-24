@@ -1,4 +1,4 @@
-import SESignCore
+import AgentSignCore
 import UserNotifications
 
 /// Runs when a push arrives. It fetches the request from the paired relay, checks it, and writes
@@ -18,15 +18,15 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         content = c
         c.categoryIdentifier = "SIGN_REQUEST"
-        c.threadIdentifier = "se-sign"
+        c.threadIdentifier = "agent-sign"
         let info = request.content.userInfo
         guard let rid = info["rid"] as? String, let rk = info["rk"] as? String else {
-            done(title: "SE Sign", body: "A push with no request in it.")
+            done(title: "Agent Sign", body: "A push with no request in it.")
             return
         }
         // An unknown relay is dropped: only paired relays can put text on the screen.
         guard let relay = Store.relay(rk: rk) else {
-            done(title: "SE Sign", body: "A request from a relay that is not paired. Ignored.")
+            done(title: "Agent Sign", body: "A request from a relay that is not paired. Ignored.")
             return
         }
         c.subtitle = relay.name
@@ -38,7 +38,7 @@ final class NotificationService: UNNotificationServiceExtension {
                 c.userInfo["signed"] = try JSONEncoder().encode(signed)
                 done(title: review.bannerTitle, body: review.bannerBody)
             } catch {
-                done(title: "Request from \(relay.name)", body: "Cannot fetch it: \(error). Open SE Sign to retry.")
+                done(title: "Request from \(relay.name)", body: "Cannot fetch it: \(error). Open Agent Sign to retry.")
             }
         }
     }
@@ -53,6 +53,6 @@ final class NotificationService: UNNotificationServiceExtension {
 
     /// iOS is about to kill the extension. Show what we have.
     override func serviceExtensionTimeWillExpire() {
-        done(title: "SE Sign request", body: "Press and hold to review.")
+        done(title: "Agent Sign request", body: "Press and hold to review.")
     }
 }

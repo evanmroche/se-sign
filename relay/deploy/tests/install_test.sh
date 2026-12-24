@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests of install.sh below a temp folder (SE_SIGN_INSTALL_ROOT), with stubs for the programs that
+# Tests of install.sh below a temp folder (AGENT_SIGN_INSTALL_ROOT), with stubs for the programs that
 # change the system. It needs no root and no network.
 # The stub scripts and the test functions, which run by name, confuse these checks:
 # shellcheck disable=SC2016,SC2317,SC2329
@@ -24,7 +24,7 @@ case "$1" in
   restart)
     [ ! -e "$T/limit" ] || exit 1
     echo x >> "$T/pid"
-    if "$T/root/usr/local/bin/se-sign" serve; then echo active; else echo activating; fi > "$T/active" ;;
+    if "$T/root/usr/local/bin/agent-sign" serve; then echo active; else echo activating; fi > "$T/active" ;;
 esac
 STUB
 for s in getent useradd groupadd usermod userdel groupdel; do
@@ -33,7 +33,7 @@ done
 printf '#!/bin/bash\n[ "${1:-}" != nobody-here ]\n' > "$top/stubs/id"
 chmod 755 "$top/stubs"/*
 export PATH=$top/stubs:$PATH
-export SE_SIGN_INSTALL_ANSWER_WAIT=0 SE_SIGN_INSTALL_SETTLE=0
+export AGENT_SIGN_INSTALL_ANSWER_WAIT=0 AGENT_SIGN_INSTALL_SETTLE=0
 
 fail() { echo "FAIL: $test_name: $*" >&2; sed 's/^/    | /' "$T/out" >&2 || true; exit 1; }
 has() { grep -qF -- "$1" "$T/out" || fail "the output has no '$1'"; }
@@ -41,28 +41,28 @@ has() { grep -qF -- "$1" "$T/out" || fail "the output has no '$1'"; }
 bundle() {
   local d=$T/$1 f
   mkdir "$d"
-  for f in install.sh se-sign.service se-sign-apns.conf se-sign-git-setup se-sign-update se-sign-update.service se-sign-update.timer se-sign-update-recover.service; do
+  for f in install.sh agent-sign.service agent-sign-apns.conf agent-sign-git-setup agent-sign-update agent-sign-update.service agent-sign-update.timer agent-sign-update-recover.service; do
     cp "$deploy/$f" "$d/"
   done
-  echo "# $1" >> "$d/se-sign.service"
-  cat > "$d/se-sign" <<RELAY
+  echo "# $1" >> "$d/agent-sign.service"
+  cat > "$d/agent-sign" <<RELAY
 #!/bin/bash
 case \$1 in
-  version) echo "se-sign $1" ;;
+  version) echo "agent-sign $1" ;;
   serve) exit $2 ;;
   status) [ "\$(cat "\$T/active")" = active ] && cat "\$T/pending" ;;
 esac
 RELAY
-  echo "git $1" > "$d/se-sign-git"
-  chmod 755 "$d/se-sign" "$d/se-sign-git"
+  echo "git $1" > "$d/agent-sign-git"
+  chmod 755 "$d/agent-sign" "$d/agent-sign-git"
   sums "$d"
 }
 sums() { (cd "$1" && rm -f SHA256SUMS && sha256sum -- * > "$T/sums" && mv "$T/sums" SHA256SUMS); }
 run() { "$T/$1/install.sh" vm https://x.example 10.0.0.2 agent > "$T/out" 2>&1; }
-version() { "$R/usr/local/bin/se-sign" version | cut -d' ' -f2; }
+version() { "$R/usr/local/bin/agent-sign" version | cut -d' ' -f2; }
 setup() {
   T=$top/$1 R=$top/$1/root
-  export T SE_SIGN_INSTALL_ROOT=$R
+  export T AGENT_SIGN_INSTALL_ROOT=$R
   mkdir -p "$R"
   echo inactive > "$T/active"
   printf 'pending 0\nmore text\n' > "$T/pending"
@@ -74,19 +74,19 @@ setup() {
 test_first_install() {
   local f
   [ "$(version)" = v1 ] || fail version
-  for f in usr/local/bin/se-sign-git usr/local/bin/se-sign-git-setup usr/local/sbin/se-sign-update \
-    etc/systemd/system/se-sign.service etc/systemd/system/se-sign-update.service etc/systemd/system/se-sign-update.timer \
-    etc/systemd/system/se-sign-update-recover.service; do
+  for f in usr/local/bin/agent-sign-git usr/local/bin/agent-sign-git-setup usr/local/sbin/agent-sign-update \
+    etc/systemd/system/agent-sign.service etc/systemd/system/agent-sign-update.service etc/systemd/system/agent-sign-update.timer \
+    etc/systemd/system/agent-sign-update-recover.service; do
     [ -e "$R/$f" ] || fail "no $f"
   done
-  grep -q '"timeout_seconds": 60' "$R/etc/se-sign/config.json" || fail config
-  has "se-sign-update enable <commit>"
+  grep -q '"timeout_seconds": 60' "$R/etc/agent-sign/config.json" || fail config
+  has "agent-sign-update enable <commit>"
   if grep -q "^enable .*timer" "$T/log"; then fail "it turned the timer on"; fi
-  grep -q "^enable .*se-sign-update-recover.service" "$T/log" || fail "it did not enable the unit for the boot"
+  grep -q "^enable .*agent-sign-update-recover.service" "$T/log" || fail "it did not enable the unit for the boot"
 }
 # A wrong argument of the first run must not stay in the config.
 test_first_run_with_wrong_arguments() {
-  local c=$R/etc/se-sign/config.json
+  local c=$R/etc/agent-sign/config.json
   bad() {
     if "$T/v1/install.sh" "$@" > "$T/out" 2>&1; then fail "it took: $*"; fi
     [ ! -e "$c" ] || fail "it wrote the config for: $*"
@@ -114,22 +114,22 @@ test_first_run_with_a_bad_relay() {
   for _ in 1 2; do
     : > "$T/log"
     if run v2; then fail "a relay that does not answer passed"; fi
-    [ ! -e "$R/etc/se-sign/config.json" ] || fail "the config of the failed run stays"
-    [ "$(tail -n 1 "$T/log")" = "disable --now se-sign" ] || fail "the relay starts again and again"
+    [ ! -e "$R/etc/agent-sign/config.json" ] || fail "the config of the failed run stays"
+    [ "$(tail -n 1 "$T/log")" = "disable --now agent-sign" ] || fail "the relay starts again and again"
   done
   "$T/v1/install.sh" vm https://y.example 10.0.0.2 agent > "$T/out" 2>&1 || fail "the next run"
-  grep -q https://y.example "$R/etc/se-sign/config.json" || fail "the next run has an old config"
+  grep -q https://y.example "$R/etc/agent-sign/config.json" || fail "the next run has an old config"
 }
 test_upgrade_and_rollback() {
-  echo mine > "$R/etc/se-sign/config.json"
+  echo mine > "$R/etc/agent-sign/config.json"
   bundle v2 0; run v2 || fail "the upgrade"
   [ "$(version)" = v2 ] || fail version
-  [ "$(cat "$R/etc/se-sign/config.json")" = mine ] || fail "it changed the config"
+  [ "$(cat "$R/etc/agent-sign/config.json")" = mine ] || fail "it changed the config"
   touch "$T/timer"
   "$T/v2/install.sh" --rollback > "$T/out" 2>&1 || fail rollback
   [ "$(version)" = v1 ] || fail "version after the rollback"
-  grep -q '^# v1' "$R/etc/systemd/system/se-sign.service" || fail "the unit after the rollback"
-  has "se-sign-update disable"
+  grep -q '^# v1' "$R/etc/systemd/system/agent-sign.service" || fail "the unit after the rollback"
+  has "agent-sign-update disable"
 }
 test_bad_relay_goes_back() {
   bundle v2 1
@@ -137,7 +137,7 @@ test_bad_relay_goes_back() {
   has "The earlier relay runs again."
   [ "$(version)" = v1 ] && [ "$(cat "$T/active")" = active ] || fail "no roll back"
   # The backup is still v1 when the run stops before the roll back.
-  cp "$T/v2/se-sign" "$R/usr/local/bin/se-sign"; cp "$T/v2/SHA256SUMS" "$R/usr/local/lib/se-sign/previous-manual.keep"
+  cp "$T/v2/agent-sign" "$R/usr/local/bin/agent-sign"; cp "$T/v2/SHA256SUMS" "$R/usr/local/lib/agent-sign/previous-manual.keep"
   if run v2; then fail "a relay that does not answer passed"; fi
   [ "$(version)" = v1 ] || fail "the interrupted run lost the backup"
 }
@@ -145,28 +145,28 @@ test_bad_relay_goes_back() {
 test_update_after_an_interrupted_run() {
   bundle v2 0; bundle v3 1; bundle v9 0
   "$T/v2/install.sh" vm https://x.example 10.0.0.2 agent > "$T/out" 2>&1 || fail install
-  cp "$T/v2/SHA256SUMS" "$R/usr/local/lib/se-sign/previous-manual.keep"
-  cp "$T/v9/se-sign" "$R/usr/local/bin/se-sign"
+  cp "$T/v2/SHA256SUMS" "$R/usr/local/lib/agent-sign/previous-manual.keep"
+  cp "$T/v9/agent-sign" "$R/usr/local/bin/agent-sign"
   if run v3; then fail "a relay that does not answer passed"; fi
   [ "$(version)" = v9 ] || fail "it went back to $(version)"
 }
 # A relay without v2 refuses each device that has stopped v1.
 test_rollback_to_a_relay_that_is_too_old() {
   bundle v2 0; run v2 || fail "the upgrade"
-  mkdir -p "$R/var/lib/se-sign"
-  printf '{\n  "devices": [\n    {\n      "auth": 2\n    }\n  ]\n}\n' > "$R/var/lib/se-sign/pairing.json"
+  mkdir -p "$R/var/lib/agent-sign"
+  printf '{\n  "devices": [\n    {\n      "auth": 2\n    }\n  ]\n}\n' > "$R/var/lib/agent-sign/pairing.json"
   if "$T/v2/install.sh" --rollback > "$T/out" 2>&1; then fail "it went back to a relay without v2"; fi
   has "too old for the paired devices"; [ "$(version)" = v2 ] || fail version
   "$T/v2/install.sh" --rollback --force > "$T/out" 2>&1 || fail "--force"
   [ "$(version)" = v1 ] || fail "version after --force"
-  bundle v3 0; echo "# se-sign-phone-v2" >> "$T/v3/se-sign"; sums "$T/v3"; run v3 || fail v3
+  bundle v3 0; echo "# agent-sign-phone-v2" >> "$T/v3/agent-sign"; sums "$T/v3"; run v3 || fail v3
   bundle v4 0; run v4 || fail v4
   "$T/v4/install.sh" --rollback > "$T/out" 2>&1 || fail "it refused a relay with v2"
 }
 # A relay from before the command "status" prints the usage and exits 2.
-no_status() { sed -i 's/^  status) .*/  *) echo "usage: se-sign serve|pair|version [flags]" >\&2; exit 2 ;;/' "$1"; }
+no_status() { sed -i 's/^  status) .*/  *) echo "usage: agent-sign serve|pair|version [flags]" >\&2; exit 2 ;;/' "$1"; }
 test_old_relay_without_status() {
-  no_status "$R/usr/local/bin/se-sign"
+  no_status "$R/usr/local/bin/agent-sign"
   bundle v2 1
   if run v2; then fail "a relay that does not answer passed"; fi
   has "The earlier relay runs again."; [ "$(version)" = v1 ] || fail version
@@ -174,16 +174,16 @@ test_old_relay_without_status() {
   "$T/v3/install.sh" --rollback > "$T/out" 2>&1 || fail rollback
   [ "$(version)" = v1 ] || fail "version after the rollback"
   # A new relay must have the command, and an old one must run.
-  bundle v4 0; no_status "$T/v4/se-sign"; sums "$T/v4"
+  bundle v4 0; no_status "$T/v4/agent-sign"; sums "$T/v4"
   if run v4; then fail "a new relay without status passed"; fi
   has "The earlier relay runs again."
   bundle v5 0; run v5 || fail "the second upgrade"
-  sed -i 's/^  serve) .*/  serve) exit 1 ;;/' "$R/usr/local/lib/se-sign/previous-manual/"*_se-sign
+  sed -i 's/^  serve) .*/  serve) exit 1 ;;/' "$R/usr/local/lib/agent-sign/previous-manual/"*_agent-sign
   if "$T/v5/install.sh" --rollback > "$T/out" 2>&1; then fail "an old relay that crashes passed"; fi
 }
 # After a manual install, the updater must not go back to its own older files.
 test_forgets_the_files_of_the_updater() {
-  local how u=$R/etc/se-sign/update l=$R/usr/local/lib/se-sign
+  local how u=$R/etc/agent-sign/update l=$R/usr/local/lib/agent-sign
   mkdir -p "$u"
   bundle v2 0; bundle v3 1
   for how in install rollback fail; do
@@ -210,47 +210,47 @@ test_enable_error_shows() {
 }
 test_busy_relay() {
   bundle v2 0; echo "pending 1" > "$T/pending"
-  if SE_SIGN_INSTALL_IDLE_WAIT=1 run v2; then fail "it did not wait"; fi
+  if AGENT_SIGN_INSTALL_IDLE_WAIT=1 run v2; then fail "it did not wait"; fi
   has "Nothing changed"; [ "$(version)" = v1 ] || fail version
-  SE_SIGN_INSTALL_IDLE_WAIT=0 run v2 || fail "it waited"
+  AGENT_SIGN_INSTALL_IDLE_WAIT=0 run v2 || fail "it waited"
 }
 test_checksums() {
-  bundle v2 0; echo "# x" >> "$T/v2/se-sign-update"
+  bundle v2 0; echo "# x" >> "$T/v2/agent-sign-update"
   if run v2; then fail "a changed file passed"; fi
-  sums "$T/v2"; sed -i '/se-sign-update$/d' "$T/v2/SHA256SUMS"
+  sums "$T/v2"; sed -i '/agent-sign-update$/d' "$T/v2/SHA256SUMS"
   if run v2; then fail "a file that SHA256SUMS does not list passed"; fi
-  has "does not list se-sign-update"
+  has "does not list agent-sign-update"
   rm "$T/v2/SHA256SUMS"
   if run v2; then fail "no SHA256SUMS passed"; fi
   has "Run build.sh"; [ "$(version)" = v1 ] || fail version
 }
 test_no_updater_in_the_bundle() {
-  bundle v2 0; rm "$T"/v2/se-sign-update*; sums "$T/v2"
+  bundle v2 0; rm "$T"/v2/agent-sign-update*; sums "$T/v2"
   run v2 || fail install
   has "This folder has no updater"
 }
 test_apns() {
-  echo key > "$R/etc/se-sign/apns.p8"; chmod 644 "$R/etc/se-sign/apns.p8"
+  echo key > "$R/etc/agent-sign/apns.p8"; chmod 644 "$R/etc/agent-sign/apns.p8"
   bundle v2 0; run v2 || fail install
-  [ "$(stat -c %a "$R/etc/se-sign/apns.p8")" = 600 ] || fail "the mode of the key"
-  [ -e "$R/etc/systemd/system/se-sign.service.d/apns.conf" ] || fail "no drop-in"
+  [ "$(stat -c %a "$R/etc/agent-sign/apns.p8")" = 600 ] || fail "the mode of the key"
+  [ -e "$R/etc/systemd/system/agent-sign.service.d/apns.conf" ] || fail "no drop-in"
 }
 test_uninstall() {
-  mkdir -p "$R/var/lib/se-sign" "$R/var/lib/private/se-sign-update" "$R/etc/se-sign/update"
+  mkdir -p "$R/var/lib/agent-sign" "$R/var/lib/private/agent-sign-update" "$R/etc/agent-sign/update"
   "$T/v1/install.sh" --uninstall > "$T/out" 2>&1 || fail uninstall
   [ -z "$(find "$R/usr" "$R/etc/systemd" "$R/var/lib/private" ! -type d)" ] || fail "files stay"
-  [ ! -e "$R/etc/se-sign/update" ] && [ ! -e "$R/usr/local/lib/se-sign" ] || fail "updater files stay"
-  [ -e "$R/etc/se-sign/config.json" ] && [ -d "$R/var/lib/se-sign" ] || fail "it deleted the config or the state"
-  grep -q "disable --now se-sign.service" "$T/log" || fail "the relay runs"
+  [ ! -e "$R/etc/agent-sign/update" ] && [ ! -e "$R/usr/local/lib/agent-sign" ] || fail "updater files stay"
+  [ -e "$R/etc/agent-sign/config.json" ] && [ -d "$R/var/lib/agent-sign" ] || fail "it deleted the config or the state"
+  grep -q "disable --now agent-sign.service" "$T/log" || fail "the relay runs"
   if grep -q userdel "$T/log"; then fail "it deleted the user"; fi
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail purge
-  [ ! -e "$R/etc/se-sign" ] && [ ! -e "$R/var/lib/se-sign" ] || fail "purge kept files"
+  [ ! -e "$R/etc/agent-sign" ] && [ ! -e "$R/var/lib/agent-sign" ] || fail "purge kept files"
   run v1 || fail "install after the uninstall"
   # Settings of other tools in the same folder stay.
-  touch "$R/etc/se-sign/unlock.conf" "$R/etc/se-sign/ca.fp" "$R/etc/se-sign/apns.p8"
+  touch "$R/etc/agent-sign/unlock.conf" "$R/etc/agent-sign/ca.fp" "$R/etc/agent-sign/apns.p8"
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail "the second purge"
-  [ "$(cd "$R/etc/se-sign" && echo *)" = "ca.fp unlock.conf" ] || fail "purge: $(ls "$R/etc/se-sign")"
-  has "/etc/se-sign/unlock.conf"
+  [ "$(cd "$R/etc/agent-sign" && echo *)" = "ca.fp unlock.conf" ] || fail "purge: $(ls "$R/etc/agent-sign")"
+  has "/etc/agent-sign/unlock.conf"
 }
 test_usage() {
   local a

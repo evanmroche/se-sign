@@ -1,8 +1,8 @@
-# se-sign relay
+# agent-sign relay
 
-The relay serves the ssh-agent protocol on `/run/se-sign/agent.sock` and sends each signing
+The relay serves the ssh-agent protocol on `/run/agent-sign/agent.sock` and sends each signing
 request to the paired device that holds the key. A relay pairs up to 4 devices: the iPhone, and
-SE Sign Desk on a Mac. The relay never signs a login, a certificate, or a commit itself.
+Agent Sign Desk on a Mac. The relay never signs a login, a certificate, or a commit itself.
 
 This file says how to build, install, configure, and update the relay. The contract with the
 devices is [../docs/design.md](../docs/design.md). Backup, lost devices, monitoring, and
@@ -12,24 +12,24 @@ troubleshooting are in [../docs/operations.md](../docs/operations.md).
 
 | Command | What it does |
 |---------|--------------|
-| `se-sign serve` | The daemon (systemd unit in `deploy/se-sign.service`, LaunchAgent in `deploy/macos/`) |
-| `se-sign pair` | Prints a one-time `sesign://pair` link, and a QR code if `qrencode` is installed. The link works once, for 10 minutes. |
-| `se-sign unpair [device]` | Removes one device, or every device with no argument. Its pending requests fail. |
-| `se-sign devices` | Lists the paired devices: key names, push, pairing time, transport key fingerprint, and the last push error |
-| `se-sign status` | Prints `pending N`, the number of requests that wait for a device |
-| `se-sign health` | Prints `ok` and exits 0. With a known problem, it prints one line for each problem and exits 1. |
-| `se-sign cert -key <name> -in <key.pub> -out <key-cert.pub> [-sock <path>]` | Asks a device for an OpenSSH user certificate for `key.pub` |
-| `se-sign version` | Prints the version: the commit of the build |
-| `se-sign-git` | git's `gpg.ssh.program`. Sends the commit to the relay, then gets the signature. |
+| `agent-sign serve` | The daemon (systemd unit in `deploy/agent-sign.service`, LaunchAgent in `deploy/macos/`) |
+| `agent-sign pair` | Prints a one-time `agentsign://pair` link, and a QR code if `qrencode` is installed. The link works once, for 10 minutes. |
+| `agent-sign unpair [device]` | Removes one device, or every device with no argument. Its pending requests fail. |
+| `agent-sign devices` | Lists the paired devices: key names, push, pairing time, transport key fingerprint, and the last push error |
+| `agent-sign status` | Prints `pending N`, the number of requests that wait for a device |
+| `agent-sign health` | Prints `ok` and exits 0. With a known problem, it prints one line for each problem and exits 1. |
+| `agent-sign cert -key <name> -in <key.pub> -out <key-cert.pub> [-sock <path>]` | Asks a device for an OpenSSH user certificate for `key.pub` |
+| `agent-sign version` | Prints the version: the commit of the build |
+| `agent-sign-git` | git's `gpg.ssh.program`. Sends the commit to the relay, then gets the signature. |
 
 On Linux, run `pair`, `unpair`, `devices`, `status`, and `health` with `sudo`. Only root and the
-user `se-sign` can use the control socket.
+user `agent-sign` can use the control socket.
 
-`se-sign cert` uses `$SSH_AUTH_SOCK` unless `-sock` is given. It waits at most 75 seconds and
+`agent-sign cert` uses `$SSH_AUTH_SOCK` unless `-sock` is given. It waits at most 75 seconds and
 writes the certificate with mode `0600`. It needs no root and reads no config. On a denial or a
-timeout it prints `se-sign: certificate refused or timed out` and exits 1. `-key` also takes a comma
+timeout it prints `agent-sign: certificate refused or timed out` and exits 1. `-key` also takes a comma
 list, such as `yk-ca,ssh-ca`. Every device that holds one of the keys then gets the request, and the
-first approval wins. The command prints `se-sign: signed by <name>`.
+first approval wins. The command prints `agent-sign: signed by <name>`.
 
 ## Build
 
@@ -38,7 +38,7 @@ You need Go 1.26.12. An older Go, from 1.21, downloads that version by itself.
 ```sh
 cd relay
 go vet ./... && go test -race ./...
-deploy/build.sh                  # dist/se-sign-<version>-linux-amd64/
+deploy/build.sh                  # dist/agent-sign-<version>-linux-amd64/
 GOARCH=arm64 deploy/build.sh     # for an ARM server
 ```
 
@@ -62,16 +62,16 @@ agent runs as.
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
 
-3. Check it: `sudo se-sign health` prints `ok`.
+3. Check it: `sudo agent-sign health` prints `ok`.
 4. Turn on push. See "Push" below.
-5. Pair: `sudo se-sign pair`, then open the link in SE Sign.
+5. Pair: `sudo agent-sign pair`, then open the link in Agent Sign.
 6. Log in again as the agent user, or restart the service that runs the agent. `install.sh` added
-   the user to the group `se-sign`, and a new group counts only after a new login.
+   the user to the group `agent-sign`, and a new group counts only after a new login.
 7. As the agent user, point the clients at the relay:
 
    ```sh
-   export SSH_AUTH_SOCK=/run/se-sign/agent.sock
-   se-sign-git-setup
+   export SSH_AUTH_SOCK=/run/agent-sign/agent.sock
+   agent-sign-git-setup
    ```
 
 `install.sh` never writes over `config.json` or the relay's state. The same command updates an
@@ -82,19 +82,19 @@ the new relay does not answer, it puts the old files back.
 |---------|--------------|
 | `sudo ./install.sh --rollback` | Puts back the files from before the last `install.sh` run |
 | `sudo ./install.sh --uninstall` | Removes the relay and the updater. Keeps the config, `relay.key`, and the pairing. |
-| `sudo ./install.sh --uninstall --purge` | Deletes those too, and the user `se-sign`. Keeps the files of other tools in `/etc/se-sign`. |
+| `sudo ./install.sh --uninstall --purge` | Deletes those too, and the user `agent-sign`. Keeps the files of other tools in `/etc/agent-sign`. |
 
-`SE_SIGN_INSTALL_IDLE_WAIT=0` skips the wait for pending requests.
+`AGENT_SIGN_INSTALL_IDLE_WAIT=0` skips the wait for pending requests.
 
 ### The git setup
 
-`se-sign-git-setup` sets `gpg.format`, `gpg.ssh.program`, and `user.signingkey` in the user's global
+`agent-sign-git-setup` sets `gpg.format`, `gpg.ssh.program`, and `user.signingkey` in the user's global
 git config. git still signs only when you ask it to (`git commit -S`). When the relay lists both
-`yubikey-yk-git` and `iphone-se-sign-git`, it also sets `se-sign.prefer` to `yk-git,git`. Then every
+`yubikey-yk-git` and `iphone-agent-sign-git`, it also sets `agent-sign.prefer` to `yk-git,git`. Then every
 device gets the request, and the first approval wins.
 
 - `--undo` puts back the settings from before the setup. They are in
-  `~/.local/state/se-sign/git-setup.saved`.
+  `~/.local/state/agent-sign/git-setup.saved`.
 - `--env` prints shell lines that set the same for one process tree only.
 - You can run the setup again, for example after a key change.
 
@@ -108,28 +108,28 @@ Without push the relay works, but a request waits in the app until you open it.
    hands the key to the relay as a credential:
 
    ```sh
-   sudo install -o root -g root -m 0600 AuthKey_ABC123DEFG.p8 /etc/se-sign/apns.p8
+   sudo install -o root -g root -m 0600 AuthKey_ABC123DEFG.p8 /etc/agent-sign/apns.p8
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
 
-3. Add the `apns` block to `/etc/se-sign/config.json`, with your own values. The topic is the app's
+3. Add the `apns` block to `/etc/agent-sign/config.json`, with your own values. The topic is the app's
    bundle ID:
 
    ```json
-   "apns": {"key_file": "/run/credentials/se-sign.service/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.sesign"},
+   "apns": {"key_file": "/run/credentials/agent-sign.service/apns.p8", "key_id": "ABC123DEFG", "team_id": "ABCDE12345", "topic": "com.example.agentsign"},
    ```
 
 4. Restart and check:
 
    ```sh
-   sudo systemctl restart se-sign && sleep 2
-   sudo se-sign health
-   sudo journalctl -u se-sign -n 5 | grep apns     # no line means that push is on
+   sudo systemctl restart agent-sign && sleep 2
+   sudo agent-sign health
+   sudo journalctl -u agent-sign -n 5 | grep apns     # no line means that push is on
    ```
 
 5. Make a request with the app closed. The phone must show a notification.
 
-`se-sign health` does not report a config with no `apns` block, because push is optional. The
+`agent-sign health` does not report a config with no `apns` block, because push is optional. The
 journal then has `apns: off, no apns block in the config`. An unknown field or a syntax error in the
 config stops the relay, and the journal names it.
 
@@ -138,7 +138,7 @@ The relay must reach `api.push.apple.com` (Release builds of the app) or
 
 ## The config
 
-`/etc/se-sign/config.json` on Linux, `~/.config/se-sign/config.json` on macOS. Restart the relay
+`/etc/agent-sign/config.json` on Linux, `~/.config/agent-sign/config.json` on macOS. Restart the relay
 after a change.
 
 | Field | Default | What |
@@ -154,7 +154,7 @@ after a change.
 | `rate.max`, `rate.window_seconds` | 20, 600 | The most requests in a window. One user gets half. |
 
 A name or URL that the app refuses does not stop the relay. The relay logs a warning,
-`se-sign health` reports it, and `se-sign pair` refuses to make a link.
+`agent-sign health` reports it, and `agent-sign pair` refuses to make a link.
 
 The relay sends an ntfy message in these cases: too many requests in total or from one user, 3
 failed pushes in a row to one device, or a push token that Apple refuses.
@@ -170,17 +170,17 @@ need Go in `/usr/local/go`, or in another folder of the default `PATH`, that all
 `/snap/bin` does not work.
 
 1. On your Mac, get the commit that you trust: `git rev-parse origin/main`.
-2. On the server: `sudo se-sign-update enable <commit>`. It prints the keys that may sign updates.
+2. On the server: `sudo agent-sign-update enable <commit>`. It prints the keys that may sign updates.
    Make sure that they are yours.
-3. Check now: `sudo se-sign-update now`.
+3. Check now: `sudo agent-sign-update now`.
 
 | Command | What it does |
 |---------|--------------|
-| `se-sign-update enable <commit> [--repo <url>] [--branch <name>]` | Turns updates on, and pins the `allowed_signers` of that commit |
-| `se-sign-update disable` | Turns updates off. The relay stays as it is. |
-| `se-sign-update now` | Checks now and shows the log. It also clears the limits on tries after a failed build or install. |
-| `se-sign-update status` | Shows the source, the installed commit, the last check, skipped commits, and warnings |
-| `se-sign-update rollback` | Goes back to the relay before the last good update, and skips that update |
+| `agent-sign-update enable <commit> [--repo <url>] [--branch <name>]` | Turns updates on, and pins the `allowed_signers` of that commit |
+| `agent-sign-update disable` | Turns updates off. The relay stays as it is. |
+| `agent-sign-update now` | Checks now and shows the log. It also clears the limits on tries after a failed build or install. |
+| `agent-sign-update status` | Shows the source, the installed commit, the last check, skipped commits, and warnings |
+| `agent-sign-update rollback` | Goes back to the relay before the last good update, and skips that update |
 
 The timer checks 15 minutes after boot, and then every 6 hours.
 
@@ -188,9 +188,9 @@ The timer checks 15 minutes after boot, and then every 6 hours.
 
 Only the newest commit of the branch counts. All of these must be true:
 
-- The first line of its message starts with `SE Sign release: ` and has text after it.
+- The first line of its message starts with `Agent Sign release: ` and has text after it.
 - It follows the installed commit. When the branch was rewritten, the check fails.
-- A key in the pinned `/etc/se-sign/update/allowed_signers` signed it with SSH. The updater never
+- A key in the pinned `/etc/agent-sign/update/allowed_signers` signed it with SSH. The updater never
   uses the `allowed_signers` of the clone for this.
 - That key is also in the `allowed_signers` of every commit between the installed one and the
   newest. So a key that a later commit revoked cannot sign a release.
@@ -227,17 +227,17 @@ relay, an update swaps the files and does not start it.
 | The install, when systemd failed or the relay was down before | 3 tries, then one each day |
 | The new relay did not stay up, and the old one worked | The commit is skipped until a newer release |
 
-`sudo se-sign-update status` shows the state, and `sudo journalctl -u se-sign-update` has one
+`sudo agent-sign-update status` shows the state, and `sudo journalctl -u agent-sign-update` has one
 `update:` line for each step. After 24 hours with no good check, `status` prints a warning.
 
 To add or revoke a signing key, see "Replace a key" in
 [../docs/operations.md](../docs/operations.md). Proxy variables in a drop-in of
-`se-sign-update.service` also reach the sandbox. `SE_SIGN_UPDATE_GOPROXY` there sets another Go
+`agent-sign-update.service` also reach the sandbox. `AGENT_SIGN_UPDATE_GOPROXY` there sets another Go
 module proxy.
 
 ## macOS
 
-On the Mac the relay runs as you, in a LaunchAgent (`se-sign.relay`). Agents run as you too, so it
+On the Mac the relay runs as you, in a LaunchAgent (`agent-sign.relay`). Agents run as you too, so it
 needs no extra user or group. The relay reads the caller's uid and pid from the kernel
 (`LOCAL_PEERCRED`, `LOCAL_PEERPID`). It reads exe, cmdline, cwd, and the parent chain with `sysctl`
 and `proc_info`. For a process of another user those fields stay empty.
@@ -258,20 +258,20 @@ deploy/macos/install.sh --dry-run https://my-mac.example-tailnet.ts.net:8443    
 deploy/macos/install.sh https://my-mac.example-tailnet.ts.net:8443
 ```
 
-- `SE_SIGN_NAME` sets the relay's name (default `mac`), and `SE_SIGN_PORT` its port.
+- `AGENT_SIGN_NAME` sets the relay's name (default `mac`), and `AGENT_SIGN_PORT` its port.
 - `--from DIR` copies built binaries that match `DIR/SHA256SUMS`.
 - The script waits for the relay. When the relay does not start, the script exits 1. On an update it
-  first puts back the files of the last install, from `~/.local/state/se-sign/previous`.
+  first puts back the files of the last install, from `~/.local/state/agent-sign/previous`.
 - It adds an `apns` block with `SET-ME` values only when it makes the config and
-  `~/.config/se-sign/apns.p8` is there. For a config that exists, add the block yourself, with
+  `~/.config/agent-sign/apns.p8` is there. For a config that exists, add the block yourself, with
   `key_file` set to that path.
 
 After a change of the config, restart the relay:
-`launchctl kickstart -k gui/$(id -u)/se-sign.relay`.
+`launchctl kickstart -k gui/$(id -u)/agent-sign.relay`.
 
 `local_url` (`http://127.0.0.1:7443`, the address in `listen`) lets the desk on the same Mac sign
 when the ts.net URL fails, for example with no internet. New pairing links carry it. For a desk that
-paired before you set it, run `se-sign-desk local <relay name> http://127.0.0.1:7443`. See "Offline
+paired before you set it, run `agent-sign-desk local <relay name> http://127.0.0.1:7443`. See "Offline
 fallback" in the design.
 
 ### Agents only, or everything
@@ -282,25 +282,25 @@ There are two ways to use the relay on a Mac:
   you start an agent:
 
   ```sh
-  se-sign-git-setup --env > ~/.config/se-sign/agent.env.new && mv ~/.config/se-sign/agent.env.new ~/.config/se-sign/agent.env
-  . ~/.config/se-sign/agent.env
+  agent-sign-git-setup --env > ~/.config/agent-sign/agent.env.new && mv ~/.config/agent-sign/agent.env.new ~/.config/agent-sign/agent.env
+  . ~/.config/agent-sign/agent.env
   ```
 
-- **Everything.** `se-sign-mac on` routes every ssh login and git signature on the Mac, yours
+- **Everything.** `agent-sign-mac on` routes every ssh login and git signature on the Mac, yours
   included, through the relay. Each one then needs an Approve on the desk or the phone.
 
-`se-sign-mac on` sets `launchctl setenv SSH_AUTH_SOCK` to the relay, now and at each login (the
-LaunchAgent `se-sign.route`). It also sets git's `gpg.ssh.program` and `se-sign.prefer`. Shells and
+`agent-sign-mac on` sets `launchctl setenv SSH_AUTH_SOCK` to the relay, now and at each login (the
+LaunchAgent `agent-sign.route`). It also sets git's `gpg.ssh.program` and `agent-sign.prefer`. Shells and
 apps pick it up when they start, so open a new shell and restart apps that run agents. Your shell
 must not set `SSH_AUTH_SOCK` to a fixed path.
 
 - git uses the route only when `gpg.format` is `ssh`. `on` does not change `gpg.format`. When it is
   something else, `on` and `status` say so.
-- `se-sign-mac off` puts back what `on` changed. `se-sign-mac status` shows what is in effect.
-- `se-sign-mac` and `se-sign-git-setup` work together in any order.
+- `agent-sign-mac off` puts back what `on` changed. `agent-sign-mac status` shows what is in effect.
+- `agent-sign-mac` and `agent-sign-git-setup` work together in any order.
 - To load a YubiKey into the macOS ssh-agent while the route is on, use
   [yk-load](https://github.com/evanmroche/yk-load), or
-  `SSH_AUTH_SOCK=$(se-sign-mac real-sock) ssh-add -s <PKCS#11 library>`. The desk always uses the
+  `SSH_AUTH_SOCK=$(agent-sign-mac real-sock) ssh-add -s <PKCS#11 library>`. The desk always uses the
   macOS ssh-agent, never the relay.
 
 ### Limits on the Mac
@@ -309,8 +309,8 @@ must not set `SSH_AUTH_SOCK` to a fixed path.
   the macOS ssh-agent directly.
 - Any process that runs as you can use the socket, read `relay.key`, and change the binaries. It
   still cannot sign without an approval. For more protection, install the binaries root-owned in
-  `/usr/local/bin` (`SE_SIGN_BIN=/usr/local/bin`, with sudo for that step).
-- An outbound firewall (Little Snitch, LuLu) must let `se-sign` reach the two APNs hosts on port 443.
+  `/usr/local/bin` (`AGENT_SIGN_BIN=/usr/local/bin`, with sudo for that step).
+- An outbound firewall (Little Snitch, LuLu) must let `agent-sign` reach the two APNs hosts on port 443.
 - When the Mac sleeps or loses its tailnet link, the phone cannot fetch a request. The request fails
   after `timeout_seconds`. Run the command again.
 
@@ -318,26 +318,26 @@ must not set `SSH_AUTH_SOCK` to a fixed path.
 
 | Linux | macOS | Mode | What |
 |-------|-------|------|------|
-| `/usr/local/bin/se-sign`, `se-sign-git`, `se-sign-git-setup` | `~/.local/bin/`, plus `se-sign-mac` | `0755` | The programs |
-| `/etc/se-sign/config.json` | `~/.config/se-sign/config.json` | `0644`, `0600` on macOS | The config |
-| `/etc/se-sign/apns.p8` | `~/.config/se-sign/apns.p8` | `0600` | The APNs key, optional. Root owns it on Linux. |
-| `/var/lib/se-sign/relay.key` | `~/.local/state/se-sign/relay.key` | `0600` | The relay's identity, a secret. The first start makes it. |
-| `/var/lib/se-sign/pairing.json` | `~/.local/state/se-sign/pairing.json` | `0600` | The paired devices |
-| `/run/se-sign/agent.sock` | `~/.local/state/se-sign/run/agent.sock` | `0660`, `0600` on macOS | The agent socket |
-| `/run/se-sign/control.sock` | `~/.local/state/se-sign/run/control.sock` | `0600` | The control socket |
+| `/usr/local/bin/agent-sign`, `agent-sign-git`, `agent-sign-git-setup` | `~/.local/bin/`, plus `agent-sign-mac` | `0755` | The programs |
+| `/etc/agent-sign/config.json` | `~/.config/agent-sign/config.json` | `0644`, `0600` on macOS | The config |
+| `/etc/agent-sign/apns.p8` | `~/.config/agent-sign/apns.p8` | `0600` | The APNs key, optional. Root owns it on Linux. |
+| `/var/lib/agent-sign/relay.key` | `~/.local/state/agent-sign/relay.key` | `0600` | The relay's identity, a secret. The first start makes it. |
+| `/var/lib/agent-sign/pairing.json` | `~/.local/state/agent-sign/pairing.json` | `0600` | The paired devices |
+| `/run/agent-sign/agent.sock` | `~/.local/state/agent-sign/run/agent.sock` | `0660`, `0600` on macOS | The agent socket |
+| `/run/agent-sign/control.sock` | `~/.local/state/agent-sign/run/control.sock` | `0600` | The control socket |
 | `state.lock`, `run.lock` in those folders | the same | `0600` | They keep a second relay away. Do not delete them while the relay runs. |
-| the journal of `se-sign` | `~/Library/Logs/se-sign.log` | | The log |
-| | `~/.config/se-sign/agent.env` | `0644` | What an agent sources to use the relay |
+| the journal of `agent-sign` | `~/Library/Logs/agent-sign.log` | | The log |
+| | `~/.config/agent-sign/agent.env` | `0644` | What an agent sources to use the relay |
 
 Linux only:
 
 | Path | What |
 |------|------|
-| `/etc/systemd/system/se-sign.service`, `se-sign.service.d/apns.conf` | The unit, and the drop-in for the APNs key |
-| `/usr/local/sbin/se-sign-update`, `/etc/systemd/system/se-sign-update.{service,timer}` | The updater |
-| `/etc/se-sign/update/` | The updater's source, installed commit, pinned `allowed_signers`, and the results of its checks |
-| `/usr/local/lib/se-sign/previous/` | The relay before the last good automatic update |
-| `/usr/local/lib/se-sign/previous-manual/` | The files before the last `install.sh` run |
+| `/etc/systemd/system/agent-sign.service`, `agent-sign.service.d/apns.conf` | The unit, and the drop-in for the APNs key |
+| `/usr/local/sbin/agent-sign-update`, `/etc/systemd/system/agent-sign-update.{service,timer}` | The updater |
+| `/etc/agent-sign/update/` | The updater's source, installed commit, pinned `allowed_signers`, and the results of its checks |
+| `/usr/local/lib/agent-sign/previous/` | The relay before the last good automatic update |
+| `/usr/local/lib/agent-sign/previous-manual/` | The files before the last `install.sh` run |
 
 For time-limited SSH access with certificates, see [../contrib/](../contrib/README.md): an unlock
 helper for this machine and a session cap for the SSH server.

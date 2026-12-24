@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // fakeAgent answers pick and cert like the relay. pick returns pickName (or FAILURE
@@ -109,7 +109,7 @@ func (f *fakeAgent) sign(blob []byte) ([]byte, bool) {
 		if err != nil {
 			return nil, false
 		}
-		cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "test", ValidPrincipals: []string{"se-sign-test"}, ValidBefore: ssh.CertTimeInfinity}
+		cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "test", ValidPrincipals: []string{"agent-sign-test"}, ValidBefore: ssh.CertTimeInfinity}
 		if err := cert.SignCert(rand.Reader, f.ca); err != nil {
 			return nil, false
 		}
