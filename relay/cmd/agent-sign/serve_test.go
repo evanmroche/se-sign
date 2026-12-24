@@ -196,3 +196,18 @@ func TestPrintDevicesPushError(t *testing.T) {
 		t.Fatalf("output:\n%s", b.String())
 	}
 }
+
+// The kernel says only "invalid argument" for a socket path that is too long.
+func TestServeLongSocketPath(t *testing.T) {
+	r, addr, conf := newRelayProc(t)
+	conf(addr, "")
+	r.run = filepath.Join(filepath.Dir(r.cfg), strings.Repeat("r", maxSockPath))
+	for _, args := range [][]string{r.serveArgs(r.state, r.run), {"status", "-run", r.run}} {
+		if out, err := r.command(args...).CombinedOutput(); err == nil || !strings.Contains(string(out), "is too long") {
+			t.Errorf("%s: %v %s", args[0], err, out)
+		}
+	}
+	// The longest path that works.
+	r.run = r.run[:maxSockPath-len("/control.sock")]
+	r.start()
+}

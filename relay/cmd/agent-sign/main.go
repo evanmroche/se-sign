@@ -148,6 +148,10 @@ func serve(cfgPath, stateDir, runDir, updateState string, agentMode os.FileMode)
 		}
 		defer f.Close()
 	}
+	// control.sock has the longer name.
+	if err := checkSockPath(filepath.Join(runDir, "control.sock")); err != nil {
+		return err
+	}
 	// The port comes before the sockets: when it is taken, nothing has changed.
 	httpL, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -238,6 +242,17 @@ func newPusher(c server.APNsConfig, logger *log.Logger) (server.Pusher, string) 
 	return p, problem
 }
 
+// maxSockPath is the longest path of a Unix socket: 103 bytes on macOS, 107 on Linux.
+const maxSockPath = len(syscall.RawSockaddrUnix{}.Path) - 1
+
+// checkSockPath names the cause, because the kernel says only "invalid argument".
+func checkSockPath(path string) error {
+	if len(path) > maxSockPath {
+		return fmt.Errorf("the socket path %s is too long: %d bytes, and the limit is %d. Use a shorter -run", path, len(path), maxSockPath)
+	}
+	return nil
+}
+
 // listenUnix replaces any stale socket at path and sets its mode.
 func listenUnix(path string, mode os.FileMode) (net.Listener, error) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -271,6 +286,9 @@ var errUnhealthy = errors.New("the relay has a problem")
 
 // control sends one command line to the daemon and prints its answer.
 func control(sock, line string) error {
+	if err := checkSockPath(sock); err != nil {
+		return err
+	}
 	c, err := net.DialTimeout("unix", sock, 5*time.Second)
 	if err != nil {
 		return fmt.Errorf("cannot reach the daemon: %w", err)
