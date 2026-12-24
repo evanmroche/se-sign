@@ -14,9 +14,20 @@ import (
 	"time"
 )
 
+// warmAPNs is fakeAPNs with an open connection, from one push that worked. On a busy machine the
+// TLS handshake can take longer than the short times of a test.
+func warmAPNs(t *testing.T, answers ...answer) (c *Client, tokens func() []string) {
+	t.Helper()
+	c, tokens = fakeAPNs(t, append([]answer{{}}, answers...)...)
+	if err := push(c, 15*time.Second); err != nil {
+		t.Fatalf("warm-up push: %v", err)
+	}
+	return c, tokens
+}
+
 // A cancel during the wait between two attempts is not a push failure.
 func TestCancelBetweenAttempts(t *testing.T) {
-	c, tokens := fakeAPNs(t, repeat(answer{status: 503, reason: "ServiceUnavailable"}, 10)...)
+	c, tokens := warmAPNs(t, repeat(answer{status: 503, reason: "ServiceUnavailable"}, 10)...)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	time.AfterFunc(backoff[0]/2, cancel)
@@ -24,7 +35,7 @@ func TestCancelBetweenAttempts(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err %v, want context.Canceled", err)
 	}
-	if n := len(tokens()); n != 1 {
+	if n := len(tokens()) - 1; n != 1 { // less the warm-up push
 		t.Fatalf("%d attempts, want 1", n)
 	}
 }
@@ -63,7 +74,7 @@ func (gone) RoundTrip(*http.Request) (*http.Response, error) {
 
 // A push that runs out of time is a push failure, and its error keeps the answer of APNs.
 func TestDeadlineBetweenAttemptsIsNotACancel(t *testing.T) {
-	c, _ := fakeAPNs(t, repeat(answer{status: 503, reason: "ServiceUnavailable"}, 10)...)
+	c, _ := warmAPNs(t, repeat(answer{status: 503, reason: "ServiceUnavailable"}, 10)...)
 	err := push(c, backoff[0]/2)
 	if err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "ServiceUnavailable") {
 		t.Fatalf("err %v", err)
