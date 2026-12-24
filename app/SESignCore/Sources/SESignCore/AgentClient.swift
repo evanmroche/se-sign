@@ -48,8 +48,12 @@ public struct AgentClient {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw WireError("socket failed") }
         defer { close(fd) }
+        // An agent that closes the socket before our write must give an error (EPIPE). The
+        // default action of SIGPIPE ends the whole desk.
+        _ = signal(SIGPIPE, SIG_IGN)
         var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let path = Array(socketPath.utf8)
@@ -75,6 +79,7 @@ public struct AgentClient {
         try d.withUnsafeBytes { buf in
             while off < d.count {
                 let n = write(fd, buf.baseAddress! + off, d.count - off)
+                if n < 0 && errno == EINTR { continue }
                 guard n > 0 else { throw WireError("agent write failed") }
                 off += n
             }
@@ -87,6 +92,7 @@ public struct AgentClient {
         try out.withUnsafeMutableBytes { buf in
             while got < count {
                 let n = read(fd, buf.baseAddress! + got, count - got)
+                if n < 0 && errno == EINTR { continue }
                 guard n > 0 else { throw WireError(n == 0 ? "agent closed the connection" : "agent read timed out") }
                 got += n
             }
