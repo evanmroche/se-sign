@@ -54,22 +54,23 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(UpdateLogic.retryDelay(failures: 0), 300)
     }
 
-    func testGateWaitsForPollsAndKeyChanges() {
+    func testGateWaitsForRequestsAndKeyChanges() {
         let g = PollGate()
         XCTAssertTrue(g.enterKeyChange())
-        XCTAssertTrue(g.enterPoll(), "a poll can run during a key change")
-        g.leavePoll()
+        XCTAssertTrue(g.enterRequest(), "a request can run during a key change")
+        g.leaveRequest()
         XCTAssertFalse(g.tryHold())
         XCTAssertTrue(g.enterKeyChange())
         g.leaveKeyChange()
         XCTAssertFalse(g.tryHold(), "one key change still runs")
         g.leaveKeyChange()
-        XCTAssertTrue(g.enterPoll())
+        XCTAssertTrue(g.enterRequest())
         XCTAssertFalse(g.tryHold())
-        g.leavePoll()
+        g.leaveRequest()
         XCTAssertTrue(g.tryHold())
         XCTAssertFalse(g.enterKeyChange())
-        XCTAssertFalse(g.enterPoll())
+        XCTAssertFalse(g.enterRequest())
+        XCTAssertFalse(g.tryHold(), "only one can hold it")
         g.release()
         XCTAssertTrue(g.enterKeyChange())
     }

@@ -132,29 +132,31 @@ struct UpdateError: Error, CustomStringConvertible {
 }
 
 /// Lets an update replace the app only while the desk works on no request: no approval card is
-/// open then, and nothing is being signed or answered. It also waits for a key change, because a
-/// restart in the middle can leave a key on the YubiKey that keys.json does not name. Requests and
-/// key changes can run side by side. The desk, the key changes, and the updater share it.
-/// Thread-safe.
+/// open then, and nothing is being signed or answered. A poll or a key sync can still run: a
+/// restart does no harm to those. The gate also waits for a key change, because a restart in the
+/// middle can leave a key on the YubiKey that keys.json does not name. Requests and key changes
+/// can run side by side. The desk, the key changes, and the updater share it. Thread-safe.
 final class PollGate: @unchecked Sendable {
     static let shared = PollGate()
     private let lock = NSLock()
-    private var polling = false
+    private var working = false
     private var keyChanges = 0
     private var held = false
 
-    /// Before the desk starts its polls or its work on requests. False: the updater holds the gate,
+    /// Before the first look at a request, when the desk works on no other. The desk also asks before
+    /// it starts polls, and leaves as soon as they have started. False: the updater holds the gate,
     /// so start nothing.
-    func enterPoll() -> Bool {
+    func enterRequest() -> Bool {
         lock.lock(); defer { lock.unlock() }
         if held { return false }
-        polling = true
+        working = true
         return true
     }
 
-    func leavePoll() {
+    /// After the answer to the last request.
+    func leaveRequest() {
         lock.lock(); defer { lock.unlock() }
-        polling = false
+        working = false
     }
 
     /// Before a key change. False: the updater holds the gate, refuse the key change.
@@ -170,10 +172,11 @@ final class PollGate: @unchecked Sendable {
         keyChanges -= 1
     }
 
-    /// For the updater. False: the desk works on a request, or a key change is running.
+    /// For the updater. False: the desk works on a request, a key change is running, or the gate is
+    /// held already.
     func tryHold() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        if polling || keyChanges > 0 { return false }
+        if held || working || keyChanges > 0 { return false }
         held = true
         return true
     }
@@ -1380,7 +1383,7 @@ final class Updater: ObservableObject {
         return nil
     }
 
-    /// After a rollback at start: the poll gate is held, and the desk restarts with the app
+    /// After a rollback at start: the gate is held, and the desk restarts with the app
     /// that is back in place.
     func restartAfterRollback() {
         installedCommit = source?.commit ?? "previous"
