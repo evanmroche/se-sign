@@ -6,10 +6,13 @@
 #   se-sign-update disable     Turn off automatic updates. The relay stays as it is.
 #   se-sign-update now         Check and update now, then show the log of the run.
 #   se-sign-update status      Show the source, the installed commit, the last check, and the timer.
-#   se-sign-update rollback    Go back to the relay before the last good update. Skip that update.
+#   se-sign-update rollback [--force]
+#       Go back to the relay before the last good update. Skip that update. --force: also when the
+#       paired devices cannot use that relay.
 # A release is a commit with a subject that starts with "SE Sign release: ".
 # The service se-sign-update.service runs the steps of an update:
-#   recover    as root: finish the roll back of an install that was interrupted.
+#   recover    as root: finish the roll back of an install that was interrupted. At boot, "boot" in
+#              se-sign-update-recover.service does this before the relay starts.
 #   fetch      as root: run "check" in a sandbox, and keep a root-owned copy of the checked source.
 #   check      as a dynamic user of its own: fetch the branch, check the newest commit, export it.
 #   build      as a second dynamic user: build the binaries from the root-owned source.
@@ -48,6 +51,8 @@ idle_wait=${SE_SIGN_UPDATE_IDLE_WAIT:-1800}
 answer_wait=${SE_SIGN_UPDATE_ANSWER_WAIT:-30}
 # How long a new relay must keep running after its first answer, in seconds.
 settle=${SE_SIGN_UPDATE_SETTLE:-10}
+# How long pending requests can hold back an update, in seconds. After that a restart fails them.
+busy_limit=86400
 
 log() { echo "update: $*"; }
 die() { echo "update: $*" >&2; exit 1; }
@@ -98,7 +103,7 @@ read_conf() {
   branch=$(conf branch)
   base=$(cat "$etc/commit" 2>/dev/null || true)
   # One commit on each line. The newest is first.
-  failed=$(cat "$etc/failed-commit" 2>/dev/null || true)
+  failed=$(cat "$etc/failed-commit" "$etc/failed-commits" 2>/dev/null | awk '!seen[$0]++')
   [ -n "$repo" ] || die "no repo in $etc/source. Run: se-sign-update enable <commit>"
   case $repo in -* | *[[:space:]]*) die "bad repo in $etc/source" ;; esac
   is_branch "$branch" || die "bad branch in $etc/source"
@@ -113,9 +118,13 @@ write() {
   mv -f "$1.tmp.$$" "$1"
 }
 
-# skip <commit>: checks do not install this commit again.
-skip() { write "$etc/failed-commit" "$1${failed:+
-$failed}"; }
+# skip <commits>: checks do not install these commits again. One on each line, the newest first.
+# The updater of eb6cf25 can come back with a rollback. It reads only failed-commit, compares the
+# whole file with the newest commit, and does not know failed-commits.
+skip() {
+  write "$etc/failed-commits" "$1"
+  write "$etc/failed-commit" "$(echo "$1" | head -n 1)"
+}
 
 # flush: writes the changed files to the disk. Only the file systems of the update, because a sync
 # of every mount can take long.
@@ -153,6 +162,7 @@ deploy/se-sign-update $sbin/se-sign-update 0755
 deploy/se-sign.service $units/se-sign.service 0644
 deploy/se-sign-update.service $units/se-sign-update.service 0644
 deploy/se-sign-update.timer $units/se-sign-update.timer 0644
+deploy/se-sign-update-recover.service $units/se-sign-update-recover.service 0644
 EOF
   # The APNs drop-in only where the relay has one.
   if [ -e "$units/se-sign.service.d/apns.conf" ]; then
@@ -242,14 +252,22 @@ cmd_check() {
     die "refuse $newest: no key in the pinned allowed_signers signed it: $(echo "$out" | tr '\n' ' ')"
   fi
   # A commit after the installed one can revoke a key. The pinned file does not know that yet. So
-  # the signer must also be in each allowed_signers on the way to the newest commit.
-  g -C src.git rev-list --full-history "$base..$newest" -- allowed_signers > changes
+  # the signer must also be in each allowed_signers on the way to the newest commit. Only a commit
+  # that a trusted key signed counts. Otherwise all who can push could stop the updates for good.
+  # A key that such a commit adds can sign the next change, so the oldest commit is first.
+  cp "$etc/allowed_signers" trusted
+  g -C src.git rev-list --reverse --topo-order --full-history "$base..$newest" -- allowed_signers > changes
   while read -r c; do
     [ "$c" != "$newest" ] || continue
+    if ! verify src.git "$c" "$checks/trusted" >/dev/null 2>&1; then
+      log "ignore the allowed_signers of $c: no trusted key signed that commit"
+      continue
+    fi
     g -C src.git cat-file blob "$c:allowed_signers" > signers 2>/dev/null ||
       die "refuse $newest: $c has no allowed_signers"
     verify src.git "$newest" "$checks/signers" >/dev/null 2>&1 ||
       die "refuse $newest: $c revoked the key that signed it"
+    { echo; cat signers; } >> trusted
   done < changes
   if ! is_release src.git "$newest"; then
     log "no update: the newest commit $newest is signed, but it is not a release"
@@ -306,7 +324,7 @@ cmd_fetch() {
   chmod 0755 "$lib"
   # shellcheck disable=SC2016 # sh expands it
   host sh -c 'if [ -d "$1" ]; then cp -RP "$1" "$2"; fi' sh "$checks/export" "$src.new"
-  [ -e "$src.new" ] || return 0
+  if [ ! -e "$src.new" ]; then rm -f "$etc/waits-since"; return 0; fi
   sandbox_clean
   only_files "$src.new" || fail "the checked source holds a file that is not a regular file"
   is_commit "$(cat "$src.new/commit")" || fail "bad commit in the checked source"
@@ -426,6 +444,8 @@ back_up() {
       if [ -e "$dst" ]; then cp -p "$dst" "$backup.new/$(backup_name "$dst")" || exit 1; fi
     done || return 1
   fi
+  # A kill can come after the install pinned the new keys. The roll back needs the old ones.
+  for f in allowed_signers commit; do cp -p "$etc/$f" "$backup.new/pinned-$f" || return 1; done
   : > "$backup.new/complete" && mv "$backup.new" "$backup"
 }
 
@@ -435,17 +455,30 @@ clean_new() {
   [ -e "$etc/installing" ] || rm -rf "$backup" "$backup.new"
 }
 
+# put_back_pins: the pinned keys and the trusted commit from $backup, when they are there.
+put_back_pins() {
+  for f in allowed_signers commit; do
+    [ -e "$backup/pinned-$f" ] || continue
+    cp -p "$backup/pinned-$f" "$etc/$f.new" && mv -f "$etc/$f.new" "$etc/$f" || return 1
+  done
+}
+
 # restore <1 to restart the relay>: puts back $backup. True when the relay then stays up. When it
 # cannot put back a file, $etc/installing stays, and the next check tries again.
 restore() {
   log "roll back to the files in $backup"
-  files | while read -r _ dst _; do
+  if ! files | while read -r _ dst _; do
     b=$backup/$(backup_name "$dst")
     if [ -e "$b" ]; then
       cp -p "$b" "$dst.update-new" || exit 1
       mv -f "$dst.update-new" "$dst" || exit 1
+    else
+      rm -f "$dst.update-new"
     fi
-  done || { log "ERROR: could not put back the files in $backup"; return 1; }
+  done || ! put_back_pins; then
+    log "ERROR: could not put back the files in $backup"
+    return 1
+  fi
   systemctl daemon-reload || log "systemctl daemon-reload failed"
   started=1
   if [ "$1" = 1 ]; then restart_relay || started=0; fi
@@ -459,7 +492,8 @@ restore() {
   return 1
 }
 
-# recover_install: rolls back an install that did not come to its end. False when there is none.
+# recover_install [boot]: rolls back an install that did not come to its end. False when there is
+# none. With "boot" it does not start the relay.
 recover_install() {
   [ -s "$etc/installing" ] || return 1
   # The last step of an install moves $backup away. Without it, the install was good.
@@ -477,7 +511,9 @@ recover_install() {
   fi
   log "the install of $commit was interrupted"
   # The owner can stop or disable the relay after the interruption.
-  if [ "${wanted:-1}" = 1 ] && ! relay_wanted; then
+  if [ "${1:-}" = boot ]; then
+    wanted=0
+  elif [ "${wanted:-1}" = 1 ] && ! relay_wanted; then
     log "the relay unit is not enabled, or you stopped it: no restart"
     wanted=0
   fi
@@ -490,6 +526,26 @@ cmd_recover() {
   rm -rf "$etc/result" "$src" "$src.new" "$state/stage" "$state/failed" "$lib"/stage.??????
   if ! recover_install; then clean_new; return 0; fi
   [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
+}
+
+# --- boot: runs as root at boot, before the relay starts.
+cmd_boot() {
+  need_root
+  recover_install boot || return 0
+  [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
+  write "$etc/last-check" "$(date +%s) failed the install of $commit was interrupted. The next check tries again."
+}
+
+# must_not_wait: true when pending requests held back the updates for longer than $busy_limit.
+# Otherwise one user could hold back every update. $etc/waits-since holds the time of the first wait.
+must_not_wait() {
+  since=$(cat "$etc/waits-since" 2>/dev/null || true)
+  now=$(date +%s)
+  if [ -z "$since" ] || [ "$since" -gt "$now" ]; then
+    since=$now
+    write "$etc/waits-since" "$since"
+  fi
+  [ $((now - since)) -ge "$busy_limit" ]
 }
 
 # --- install: runs as root after a build. Swaps the files in, restarts the relay, checks it.
@@ -526,6 +582,10 @@ cmd_install() {
       st=$(relay_status)
       case $st in "pending 0" | old | down) break ;; esac
       if [ "$waited" -ge "$idle_wait" ]; then
+        if must_not_wait; then
+          log "the relay was busy for too long ($st): install now. The pending requests fail."
+          break
+        fi
         clean_new
         log "the relay is busy ($st) after ${idle_wait}s. The next check tries again."
         write "$etc/result" "$commit waits: the relay was busy ($st). The next check tries again."
@@ -540,6 +600,7 @@ cmd_install() {
   fi
 
   log "install $commit"
+  rm -f "$etc/waits-since"
   write "$etc/installing" "$commit $wanted"
   # The marker must be on the disk before the first swap. This writes one small file.
   sync "$etc/installing" "$etc" 2>/dev/null || sync
@@ -575,7 +636,8 @@ cmd_install() {
     back="Rolled back."
     restore $((again > 0)) || back="The roll back had a problem too."
     if [ "$again" = 2 ] && [ "$answered" = 1 ]; then
-      skip "$commit"
+      skip "$commit${failed:+
+$failed}"
       fail "$problem $back $commit is skipped until a newer release."
     fi
     # The commit is possibly good: systemd had a problem, or the relay was down before the update.
@@ -594,7 +656,10 @@ cmd_install() {
   rm -rf "$prev"
   mv "$backup" "$prev"
   flush
-  rm -f "$etc/installing" "$etc/failed-commit" "$etc/build-failed" "$etc/install-failed"
+  rm -f "$etc/installing" "$etc/failed-commit" "$etc/failed-commits" "$etc/build-failed" "$etc/install-failed"
+  # An older updater does not enable this unit. It works without it, only later after a power loss.
+  systemctl enable --quiet se-sign-update-recover.service ||
+    log "could not enable se-sign-update-recover.service"
   log "installed $commit"
   write "$etc/result" "installed $commit"
 }
@@ -623,7 +688,8 @@ cmd_finish() {
   fi
   t=$(date +%s)
   write "$etc/last-check" "$t $result $text"
-  [ "$result" = failed ] || write "$etc/last-good" "$t"
+  # A check that had to wait for the relay is not a good one, so that "status" warns after a day.
+  [ "$result" = failed ] || [ -e "$etc/waits-since" ] || write "$etc/last-good" "$t"
   rm -rf "$etc/result" "$src" "$src.new" "$state/stage" "$state/failed" "$lib"/stage.??????
   clean_new
   sandbox_clean || true
@@ -675,7 +741,8 @@ cmd_enable() {
   write "$etc/source" "repo=$repo
 branch=$branch"
   write "$etc/commit" "$commit"
-  rm -f "$etc/failed-commit" "$etc/build-failed" "$etc/install-failed" "$etc/last-check"
+  rm -f "$etc/failed-commit" "$etc/failed-commits" "$etc/build-failed" "$etc/install-failed" \
+    "$etc/last-check" "$etc/waits-since"
   write "$etc/last-good" "$(date +%s)"
   systemctl daemon-reload
   systemctl enable --now se-sign-update.timer
@@ -707,22 +774,32 @@ cmd_now() {
 
 cmd_rollback() {
   need_root
+  case $#,${1:-} in 0,) force=0 ;; 1,--force) force=1 ;; *) die "usage: se-sign-update rollback [--force]" ;; esac
   read_conf
   not_now
   [ ! -e "$etc/installing" ] || die "an install was interrupted. Run: se-sign-update now"
   old=$(version_of "$prev/$(backup_name "$bin/se-sign")" || true)
   [ -n "$old" ] || die "there is no earlier relay in $prev"
   [ "$old" != "$(installed_version || true)" ] || die "the relay is already at $old, the only earlier version"
+  # The relay notes "auth": 2 for a device that signs its calls with v2. The device then stops v1.
+  if [ "$force" = 0 ] && grep -Eqs '"auth": *2' "$R/var/lib/se-sign/pairing.json" &&
+    ! grep -q se-sign-phone-v2 "$prev/$(backup_name "$bin/se-sign")"; then
+    die "the relay at $old is too old for the paired devices. Nothing changed.
+After an hour with the newer relay, a device gets only \"unauthorized\" from $old, so you cannot approve.
+The devices work again after an update to a newer relay. Do not pair them again.
+To go back anyway: se-sign-update rollback --force"
+  fi
   wanted=0
   if relay_wanted; then wanted=1; fi
   # The pinned commit and keys stay, so a revoked key stays revoked.
   rm -rf "$backup" "$backup.new"
-  if ! cp -Rp "$prev" "$backup.new" || ! mv "$backup.new" "$backup"; then
+  if ! cp -Rp "$prev" "$backup.new" || ! rm -f "$backup.new"/pinned-* || ! mv "$backup.new" "$backup"; then
     die "could not copy $prev. Nothing changed."
   fi
   flush
   # A newer commit that failed stays skipped too.
-  skip "$base"
+  skip "${failed:+$failed
+}$base"
   write "$etc/installing" "$base $wanted"
   restore "$wanted" || exit 1
   echo "The relay is back at $old. Automatic updates skip $base and wait for a newer release."
@@ -740,7 +817,8 @@ cmd_status() {
     timer=$(systemctl is-enabled se-sign-update.timer 2>/dev/null || true)
     echo "Source: $(conf branch) of $(conf repo)"
     echo "Installed commit: $(cat "$etc/commit" 2>/dev/null || echo unknown)"
-    [ ! -s "$etc/failed-commit" ] || echo "Skipped (failed): $(tr '\n' ' ' < "$etc/failed-commit" | sed 's/ $//')"
+    [ ! -s "$etc/failed-commit" ] ||
+      echo "Skipped (failed): $(cat "$etc/failed-commit" "$etc/failed-commits" 2>/dev/null | awk '!seen[$0]++' | tr '\n' ' ' | sed 's/ $//')"
     show_tries "$etc/build-failed" "Build failed"
     show_tries "$etc/install-failed" "Install failed"
     [ ! -e "$etc/installing" ] || echo "WARNING: an install runs now, or it was interrupted"
@@ -760,11 +838,12 @@ cmd_status() {
   echo "Relay binary: $(installed_version || true)"
 }
 
-[ $# -ge 1 ] || { sed -n 2,10p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n 2,12p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 cmd=$1
 shift
 case $cmd in
   recover) cmd_recover ;;
+  boot) cmd_boot ;;
   fetch) cmd_fetch ;;
   check) cmd_check ;;
   check-enable) cmd_check_enable "$@" ;;
@@ -775,6 +854,6 @@ case $cmd in
   disable) cmd_disable ;;
   now) cmd_now ;;
   status) cmd_status ;;
-  rollback) cmd_rollback ;;
-  *) sed -n 2,10p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  rollback) cmd_rollback "$@" ;;
+  *) sed -n 2,12p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

@@ -96,14 +96,8 @@ address=$(docker port "$PREFIX-build-vm" 7443/tcp | head -n 1)
 echo "up: relay on $address"
 if [ "$mode" = up ]; then keep=1; exit 0; fi
 
-# A relay that knows request auth v2 must get v2 from the phone. A fallback to v1 is a failure.
-auth=1
-if grep -rq --include='*.go' --exclude='*_test.go' 'se-sign-phone-v2' ../relay/internal; then auth=2; fi
-# A session cap that knows ONCE_MAX must apply it to a one-time certificate. MAX_AGE is not enough.
-once_max=0
-if grep -rq 'ONCE_MAX' ../contrib/host; then once_max=1; fi
 export SESIGN_E2E_PREFIX=$PREFIX SESIGN_E2E_SUBNET=$SUBNET SESIGN_E2E_URL=http://$address
-export SESIGN_E2E_USER=$SSH_USER SESIGN_E2E_AUTH=$auth SESIGN_E2E_ONCE_MAX=$once_max
+export SESIGN_E2E_USER=$SSH_USER
 if ! (cd phone && go test -tags e2e -count=1 -v -run '^TestE2E$' .); then
   echo "== the relay's log" >&2; docker logs "$PREFIX-build-vm" >&2 || true
   echo "== sshd's log" >&2; docker exec "$PREFIX-server" cat /var/log/sshd.log >&2 || true

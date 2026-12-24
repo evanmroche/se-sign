@@ -2,7 +2,8 @@
 # Installs or updates the SE Sign relay on a Linux server. Run as root, from the folder that build.sh made.
 #   install.sh <relay name> <phone URL> <allowed source IP> <user to allow>
 #   install.sh build-vm https://signer.example.com 10.0.0.2 agent
-#   install.sh --rollback             Put back the files from before the last install.sh run.
+#   install.sh --rollback [--force]   Put back the files from before the last install.sh run.
+#                                     --force: also when the paired devices cannot use that relay.
 #   install.sh --uninstall [--purge]  Remove the relay and the updater. Keep the config, the relay's
 #                                     key, and the pairing. --purge deletes them too. Files of
 #                                     other SE Sign tools in /etc/se-sign stay.
@@ -10,7 +11,7 @@
 # When the new relay does not answer, it puts back the old files.
 # It installs the updater too (se-sign-update and its units), but does not turn it on.
 set -eu
-usage() { sed -n 3,8p "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n 3,9p "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "$*" >&2; exit 1; }
 
 # SE_SIGN_INSTALL_ROOT puts every path below another folder. The tests use it.
@@ -27,15 +28,18 @@ idle_wait=${SE_SIGN_INSTALL_IDLE_WAIT:-120}
 answer_wait=${SE_SIGN_INSTALL_ANSWER_WAIT:-30}
 settle=${SE_SIGN_INSTALL_SETTLE:-3}
 
-# put <mode> <file> <target file>: installs a root-owned file.
+# put <mode> <file> <target file>: installs a root-owned file with a rename. So a program that runs
+# keeps its old file, and an interrupted run leaves no half file.
 put() {
-  if [ -z "$R" ]; then install -m "$1" -o root -g root "$2" "$3"; else install -m "$1" "$2" "$3"; fi
+  if [ -z "$R" ]; then install -m "$1" -o root -g root "$2" "$3.new"; else install -m "$1" "$2" "$3.new"; fi &&
+    mv -f "$3.new" "$3"
 }
 
 # The files that an install replaces.
 installed_files() {
   for f in "$bin/se-sign" "$bin/se-sign-git" "$bin/se-sign-git-setup" "$sbin/se-sign-update" \
     "$units/se-sign.service" "$units/se-sign-update.service" "$units/se-sign-update.timer" \
+    "$units/se-sign-update-recover.service" \
     "$units/se-sign.service.d/apns.conf"; do
     echo "$f"
   done
@@ -76,6 +80,18 @@ forget_updates() {
   rm -rf "$lib/backup" "$lib/previous"
 }
 
+# interrupted: true when an earlier run was interrupted and each installed file is from $prev or from
+# the build of that run. The installed files can then be a mix, and $prev is the good copy. $prev.keep
+# holds the checksums of that build. After a later update, $prev is too old to go back to.
+interrupted() {
+  [ -e "$prev.keep" ] || return 1
+  installed_files | while read -r f; do
+    [ -e "$f" ] || continue
+    cmp -s "$f" "$prev/$(echo "$f" | tr / _)" ||
+      grep -q "^$(sha256sum < "$f" | cut -d' ' -f1) " "$prev.keep" || exit 1
+  done
+}
+
 # put_back: installs the files in $prev again.
 put_back() {
   installed_files | while read -r f; do
@@ -102,7 +118,16 @@ no_update_now() {
 
 rollback() {
   no_update_now
-  [ -e "$prev/$(echo "$bin/se-sign" | tr / _)" ] || die "there are no earlier files in $prev"
+  old=$prev/$(echo "$bin/se-sign" | tr / _)
+  [ -e "$old" ] || die "there are no earlier files in $prev"
+  # The relay notes "auth": 2 for a device that signs its calls with v2. The device then stops v1.
+  if [ "$1" = 0 ] && grep -Eqs '"auth": *2' "$R/var/lib/se-sign/pairing.json" &&
+    ! grep -q se-sign-phone-v2 "$old"; then
+    die "The earlier relay is too old for the paired devices. Nothing changed.
+After an hour with the newer relay, a device gets only \"unauthorized\" from it, so you cannot approve.
+The devices work again after an update to a newer relay. Do not pair them again.
+To go back anyway: install.sh --rollback --force"
+  fi
   put_back || die "could not put back the files in $prev"
   start_relay old || die "the earlier relay does not answer. Look at: journalctl -u se-sign"
   forget_updates
@@ -113,7 +138,7 @@ rollback() {
 
 uninstall() {
   no_update_now
-  for u in se-sign-update.timer se-sign.service; do
+  for u in se-sign-update.timer se-sign-update-recover.service se-sign.service; do
     if [ -e "$units/$u" ]; then systemctl disable --now "$u"; fi
   done
   installed_files | while read -r f; do rm -f "$f" "$f.new" "$f.update-new"; done
@@ -142,7 +167,13 @@ uninstall() {
 
 [ -n "$R" ] || [ "$(id -u)" = 0 ] || die "run as root"
 case "${1:-}" in
-  --rollback) [ $# = 1 ] || usage; rollback; exit 0 ;;
+  --rollback)
+    case "$#,${2:-}" in
+      1,) rollback 0 ;;
+      2,--force) rollback 1 ;;
+      *) usage ;;
+    esac
+    exit 0 ;;
   --uninstall)
     case "$#,${2:-}" in
       1,) uninstall keep ;;
@@ -154,6 +185,18 @@ case "${1:-}" in
 esac
 [ $# = 4 ] || usage
 name=$1 url=$2 allow=$3 user=$4
+# fits <value> <pattern>: true when the pattern matches the whole value, as one line.
+fits() { printf '%s' "$1" | tr '\n' ' ' | LC_ALL=C grep -Eqx "$2"; }
+# A wrong value in a new config.json would stay there. The relay and the app have the same rules.
+if [ ! -e "$etc/config.json" ]; then
+  fits "$name" '[a-z0-9-]{1,32}' ||
+    die "the relay name must be 1 to 32 of a-z, 0-9, and -, not '$name'"
+  fits "$url" 'https://([A-Za-z0-9._-]+|\[[0-9a-fA-F:.]+\])(:[0-9]{1,5})?/?' ||
+    die "the phone URL must be https://<host> or https://<host>:<port>, with no path, not '$url'"
+  byte='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  fits "$allow" "$byte(\.$byte){3}|[0-9a-fA-F:]*:[0-9a-fA-F:.]*" ||
+    die "the allowed source must be one IP address, not '$allow'"
+fi
 cd "$(dirname "$0")"
 [ -e SHA256SUMS ] || die "no SHA256SUMS here. Run build.sh, copy its folder to this server, and run install.sh from it."
 # Refuse files that do not match the build, and files that the build does not list.
@@ -162,7 +205,7 @@ files="se-sign se-sign-git se-sign-git-setup se-sign.service se-sign-apns.conf"
 updater=0
 if [ -e se-sign-update ]; then
   updater=1
-  files="$files se-sign-update se-sign-update.service se-sign-update.timer"
+  files="$files se-sign-update se-sign-update.service se-sign-update.timer se-sign-update-recover.service"
 fi
 for f in $files; do
   grep -q "^[0-9a-f]\{64\} [ *]$f\$" SHA256SUMS || die "SHA256SUMS does not list $f. Build the folder again with build.sh."
@@ -186,37 +229,35 @@ getent group se-sign >/dev/null || groupadd --system se-sign
 id se-sign >/dev/null 2>&1 || useradd --system --gid se-sign --home-dir /var/lib/se-sign --no-create-home --shell /usr/sbin/nologin se-sign
 usermod -aG se-sign "$user"
 
-# Keep the installed files for a rollback. When an earlier run was interrupted, $prev.keep exists.
-# The installed files can then be a mix, and $prev is the good copy.
+# Keep the installed files for a rollback.
 had=0
 if [ -e "$bin/se-sign" ]; then
   had=1
-  if [ ! -e "$prev.keep" ]; then
-    rm -rf "$prev.new"
+  if ! interrupted; then
+    rm -rf "$prev.keep" "$prev.new"
     install -d -m 0755 "$lib" "$prev.new"
     installed_files | while read -r f; do
       if [ -e "$f" ]; then cp -p "$f" "$prev.new/$(echo "$f" | tr / _)" || exit 1; fi
     done
     rm -rf "$prev"
     mv "$prev.new" "$prev"
-    : > "$prev.keep"
   fi
+  cat SHA256SUMS >> "$prev.keep"
 fi
 
 # put_new: installs the files of the build.
 put_new() {
   install -d -m 0755 "$bin" "$sbin" "$units" || return 1
   for f in se-sign se-sign-git se-sign-git-setup; do
-    # A rename, so a program that runs keeps its old file.
-    put 0755 "$f" "$bin/$f.new" && mv -f "$bin/$f.new" "$bin/$f" || return 1
+    put 0755 "$f" "$bin/$f" || return 1
   done
   put 0644 se-sign.service "$units/se-sign.service" || return 1
   # The updater. Its timer stays off until: se-sign-update enable <commit>
   if [ "$updater" = 1 ]; then
-    put 0755 se-sign-update "$sbin/se-sign-update.new" &&
-      mv -f "$sbin/se-sign-update.new" "$sbin/se-sign-update" &&
+    put 0755 se-sign-update "$sbin/se-sign-update" &&
       put 0644 se-sign-update.service "$units/se-sign-update.service" &&
-      put 0644 se-sign-update.timer "$units/se-sign-update.timer" || return 1
+      put 0644 se-sign-update.timer "$units/se-sign-update.timer" &&
+      put 0644 se-sign-update-recover.service "$units/se-sign-update-recover.service" || return 1
   fi
   # The APNs key, if this VM has one: root-only on disk, handed to the relay by systemd.
   if [ -e "$etc/apns.p8" ]; then
@@ -229,6 +270,7 @@ put_new() {
 }
 
 install -d -m 0755 "$etc"
+wrote=0
 if [ ! -e "$etc/config.json" ]; then
   cat > "$etc/config.json" <<CFG
 {
@@ -242,14 +284,28 @@ if [ ! -e "$etc/config.json" ]; then
 }
 CFG
   chmod 0644 "$etc/config.json"
+  wrote=1
   echo "wrote $etc/config.json"
 else
   echo "kept $etc/config.json"
+  config=$(tr -d '[:space:]' < "$etc/config.json")
+  for v in "\"name\":\"$name\"" "\"url\":\"$url\"" "\"$allow\""; do
+    case $config in
+      *"$v"*) ;;
+      *) echo "It does not have $v, so that argument has no effect. Edit the file, then: systemctl restart se-sign" ;;
+    esac
+  done
 fi
 
 if ! put_new || ! start_relay; then
   echo "the new relay does not answer. Look at: journalctl -u se-sign" >&2
-  [ "$had" = 1 ] || die "This server had no earlier relay to go back to."
+  # The next run must be able to write a config from other arguments.
+  if [ "$wrote" = 1 ]; then rm -f "$etc/config.json"; echo "Removed the new $etc/config.json." >&2; fi
+  if [ "$wrote" = 1 ] || [ "$had" = 0 ]; then
+    # Without this, systemd starts the relay again and again.
+    systemctl disable --now se-sign || true
+    die "There is no earlier relay to go back to, so the relay is off now. Run install.sh again after the repair."
+  fi
   put_back || die "could not put back the files in $prev"
   start_relay old || die "Put back the earlier files, but that relay does not answer either."
   rm -f "$prev.keep"
@@ -257,6 +313,9 @@ if ! put_new || ! start_relay; then
 fi
 rm -f "$prev.keep"
 forget_updates
+if [ "$updater" = 1 ]; then
+  systemctl enable --quiet se-sign-update-recover.service || echo "could not enable se-sign-update-recover.service" >&2
+fi
 "$bin/se-sign" version
 [ "$had" = 0 ] || echo "To go back to the earlier files: install.sh --rollback"
 note_updates

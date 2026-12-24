@@ -177,6 +177,24 @@ jobs:
       - name: The same with a normal user on the server
         run: SESIGN_E2E_USER=deploy e2e/run.sh test
 
+  containers:
+    # The shell tests that need root, systemd, or a real sshd. They skip in the job "shell".
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the test updates from the updater of an earlier commit
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: The updater, the units, and install.sh under systemd
+        run: SE_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh
+      - name: The session cap and the unlock helper with two versions of OpenSSH
+        run: contrib/tests/containers.sh
+
   macos:
     runs-on: macos-15
     timeout-minutes: 45
@@ -229,7 +247,7 @@ jobs:
 
   check:
     if: always()
-    needs: [go, vulnerabilities, fuzz, shell, bundle, e2e, macos]
+    needs: [go, vulnerabilities, fuzz, shell, bundle, e2e, containers, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

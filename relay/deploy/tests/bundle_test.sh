@@ -22,12 +22,14 @@ for arch in amd64 arm64; do
   GOARCH=$arch SE_SIGN_GO=$gov SE_SIGN_VERSION=test-1 "$deploy/build.sh" "$out" >/dev/null
   (cd "$out" && sha -c SHA256SUMS >/dev/null) || fail "$arch: SHA256SUMS does not match"
   got=$(cd "$out" && echo *)
-  [ "$got" = "SHA256SUMS VERSION install.sh se-sign se-sign-apns.conf se-sign-git se-sign-git-setup se-sign-update se-sign-update.service se-sign-update.timer se-sign.service" ] ||
+  [ "$got" = "SHA256SUMS VERSION install.sh se-sign se-sign-apns.conf se-sign-git se-sign-git-setup se-sign-update se-sign-update-recover.service se-sign-update.service se-sign-update.timer se-sign.service" ] ||
     fail "$arch: the bundle holds: $got"
-  [ "$(wc -l < "$out/SHA256SUMS")" -eq 10 ] || fail "$arch: SHA256SUMS does not list every file"
+  [ "$(wc -l < "$out/SHA256SUMS")" -eq 11 ] || fail "$arch: SHA256SUMS does not list every file"
   for f in se-sign se-sign-git se-sign-git-setup se-sign-update install.sh; do
     [ -x "$out/$f" ] || fail "$arch: $f is not executable"
   done
+  # The rollback commands look for this text in a relay.
+  grep -q se-sign-phone-v2 "$out/se-sign" || fail "$arch: no text of request auth v2 in se-sign"
   if [ "$arch" = "$native" ] && [ "$(uname)" = Linux ]; then
     [ "$("$out/se-sign" version)" = "se-sign test-1" ] || fail "se-sign version"
   fi

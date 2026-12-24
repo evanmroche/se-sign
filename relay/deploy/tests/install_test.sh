@@ -5,7 +5,8 @@
 # shellcheck disable=SC2016,SC2317,SC2329
 set -euo pipefail
 deploy=$(cd "$(dirname "$0")/.." && pwd)
-command -v sha256sum >/dev/null || { echo "SKIP: install.sh needs sha256sum (Linux)"; exit 0; }
+# macOS 15 has sha256sum too, but no GNU stat and sed.
+[ "$(uname)" = Linux ] || { echo "SKIP: install.sh is for Linux"; exit 0; }
 umask 022
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
@@ -40,7 +41,7 @@ has() { grep -qF -- "$1" "$T/out" || fail "the output has no '$1'"; }
 bundle() {
   local d=$T/$1 f
   mkdir "$d"
-  for f in install.sh se-sign.service se-sign-apns.conf se-sign-git-setup se-sign-update se-sign-update.service se-sign-update.timer; do
+  for f in install.sh se-sign.service se-sign-apns.conf se-sign-git-setup se-sign-update se-sign-update.service se-sign-update.timer se-sign-update-recover.service; do
     cp "$deploy/$f" "$d/"
   done
   echo "# $1" >> "$d/se-sign.service"
@@ -74,12 +75,50 @@ test_first_install() {
   local f
   [ "$(version)" = v1 ] || fail version
   for f in usr/local/bin/se-sign-git usr/local/bin/se-sign-git-setup usr/local/sbin/se-sign-update \
-    etc/systemd/system/se-sign.service etc/systemd/system/se-sign-update.service etc/systemd/system/se-sign-update.timer; do
+    etc/systemd/system/se-sign.service etc/systemd/system/se-sign-update.service etc/systemd/system/se-sign-update.timer \
+    etc/systemd/system/se-sign-update-recover.service; do
     [ -e "$R/$f" ] || fail "no $f"
   done
   grep -q '"timeout_seconds": 60' "$R/etc/se-sign/config.json" || fail config
   has "se-sign-update enable <commit>"
   if grep -q "^enable .*timer" "$T/log"; then fail "it turned the timer on"; fi
+  grep -q "^enable .*se-sign-update-recover.service" "$T/log" || fail "it did not enable the unit for the boot"
+}
+# A wrong argument of the first run must not stay in the config.
+test_first_run_with_wrong_arguments() {
+  local c=$R/etc/se-sign/config.json
+  bad() {
+    if "$T/v1/install.sh" "$@" > "$T/out" 2>&1; then fail "it took: $*"; fi
+    [ ! -e "$c" ] || fail "it wrote the config for: $*"
+    has "$text"
+  }
+  rm "$c"
+  text="the relay name must be"
+  for a in "Build VM" Build_VM "" 'a"b' "$(printf '%033d' 1)" $'vm\nvm'; do bad "$a" https://x.example 10.0.0.2 agent; done
+  text="the phone URL must be"
+  for a in x.example http://x.example https:// https://x.example/a https://u@x.example "https://x.example?a" https://x.example:port; do
+    bad vm "$a" 10.0.0.2 agent
+  done
+  text="the allowed source must be"
+  for a in host 10.0.0 10.0.0.256 10.0.0.0/8 ""; do bad vm https://x.example "$a" agent; done
+  "$T/v1/install.sh" vm 'https://[fd00::1]:8443/' fd00::2 agent > "$T/out" 2>&1 || fail "it refused good values"
+  # A kept config names the arguments that have no effect.
+  "$T/v1/install.sh" other 'https://[fd00::1]:8443/' fd00::3 agent > "$T/out" 2>&1 || fail "the second run"
+  has '"name":"other"'; has '"fd00::3"'; has "no effect"
+  if grep -q '"url":' "$T/out"; then fail "it names an argument that is in the config"; fi
+}
+test_first_run_with_a_bad_relay() {
+  "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail purge
+  bundle v2 1
+  # The second run finds the files of the first one.
+  for _ in 1 2; do
+    : > "$T/log"
+    if run v2; then fail "a relay that does not answer passed"; fi
+    [ ! -e "$R/etc/se-sign/config.json" ] || fail "the config of the failed run stays"
+    [ "$(tail -n 1 "$T/log")" = "disable --now se-sign" ] || fail "the relay starts again and again"
+  done
+  "$T/v1/install.sh" vm https://y.example 10.0.0.2 agent > "$T/out" 2>&1 || fail "the next run"
+  grep -q https://y.example "$R/etc/se-sign/config.json" || fail "the next run has an old config"
 }
 test_upgrade_and_rollback() {
   echo mine > "$R/etc/se-sign/config.json"
@@ -98,9 +137,31 @@ test_bad_relay_goes_back() {
   has "The earlier relay runs again."
   [ "$(version)" = v1 ] && [ "$(cat "$T/active")" = active ] || fail "no roll back"
   # The backup is still v1 when the run stops before the roll back.
-  cp "$T/v2/se-sign" "$R/usr/local/bin/se-sign"; touch "$R/usr/local/lib/se-sign/previous-manual.keep"
+  cp "$T/v2/se-sign" "$R/usr/local/bin/se-sign"; cp "$T/v2/SHA256SUMS" "$R/usr/local/lib/se-sign/previous-manual.keep"
   if run v2; then fail "a relay that does not answer passed"; fi
   [ "$(version)" = v1 ] || fail "the interrupted run lost the backup"
+}
+# An interrupted run, then an update from the updater: the update is the last good relay.
+test_update_after_an_interrupted_run() {
+  bundle v2 0; bundle v3 1; bundle v9 0
+  "$T/v2/install.sh" vm https://x.example 10.0.0.2 agent > "$T/out" 2>&1 || fail install
+  cp "$T/v2/SHA256SUMS" "$R/usr/local/lib/se-sign/previous-manual.keep"
+  cp "$T/v9/se-sign" "$R/usr/local/bin/se-sign"
+  if run v3; then fail "a relay that does not answer passed"; fi
+  [ "$(version)" = v9 ] || fail "it went back to $(version)"
+}
+# A relay without v2 refuses each device that has stopped v1.
+test_rollback_to_a_relay_that_is_too_old() {
+  bundle v2 0; run v2 || fail "the upgrade"
+  mkdir -p "$R/var/lib/se-sign"
+  printf '{\n  "devices": [\n    {\n      "auth": 2\n    }\n  ]\n}\n' > "$R/var/lib/se-sign/pairing.json"
+  if "$T/v2/install.sh" --rollback > "$T/out" 2>&1; then fail "it went back to a relay without v2"; fi
+  has "too old for the paired devices"; [ "$(version)" = v2 ] || fail version
+  "$T/v2/install.sh" --rollback --force > "$T/out" 2>&1 || fail "--force"
+  [ "$(version)" = v1 ] || fail "version after --force"
+  bundle v3 0; echo "# se-sign-phone-v2" >> "$T/v3/se-sign"; sums "$T/v3"; run v3 || fail v3
+  bundle v4 0; run v4 || fail v4
+  "$T/v4/install.sh" --rollback > "$T/out" 2>&1 || fail "it refused a relay with v2"
 }
 # A relay from before the command "status" prints the usage and exits 2.
 no_status() { sed -i 's/^  status) .*/  *) echo "usage: se-sign serve|pair|version [flags]" >\&2; exit 2 ;;/' "$1"; }
@@ -193,7 +254,7 @@ test_uninstall() {
 }
 test_usage() {
   local a
-  for a in --help "--uninstall --all" "--rollback x" "a b"; do
+  for a in --help "--uninstall --all" "--rollback x" "--rollback --force x" "a b"; do
     # shellcheck disable=SC2086
     if "$T/v1/install.sh" $a > "$T/out" 2>&1; then fail "it took '$a'"; fi
     has "install.sh <relay name>"

@@ -1,0 +1,14 @@
+# SE Sign relay updates: puts back the earlier relay at boot when a power loss stopped an install.
+# Install at /etc/systemd/system/se-sign-update-recover.service. install.sh and the updater enable it.
+# It runs before the relay starts, and only at boot. It does not start the relay: the boot does.
+[Unit]
+Description=SE Sign relay: roll back an update that a power loss interrupted
+Before=se-sign.service
+ConditionPathExists=/etc/se-sign/update/installing
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/se-sign-update boot
+
+[Install]
+WantedBy=multi-user.target
