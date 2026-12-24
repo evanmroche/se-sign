@@ -243,9 +243,14 @@ jobs:
           unzip -q xcodegen.zip
           echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Build the iPhone app for the simulator, unsigned
+        env:
+          # Apple takes uploads from Xcode 26 or later only. The default of this image is 16.4.
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         # No dotfile in CI, so build.sh uses the values in app/build.env.example.
         run: app/build.sh sim | tail -n 60
       - name: Archive the iPhone app as for the App Store, unsigned
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: app/build.sh archive-check | tail -n 80
 
   check:
