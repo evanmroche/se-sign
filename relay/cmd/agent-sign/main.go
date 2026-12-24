@@ -348,6 +348,9 @@ func printDevices(w io.Writer, ds []server.DeviceInfo) {
 		seen := "-"
 		if d.Seen != 0 {
 			seen = minute(d.Seen)
+			if d.SeenSaved {
+				seen += " or later"
+			}
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", strconv.Quote(d.Device), strings.Join(d.Keys, ","), push, minute(d.Paired), cmp.Or(d.Version, "-"), seen, d.TransportFP)
 	}

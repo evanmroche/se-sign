@@ -84,10 +84,10 @@ func TestPrintDevices(t *testing.T) {
 	b.Reset()
 	printDevices(&b, []server.DeviceInfo{
 		{Device: "16 Pro", TransportFP: "SHA256:abc", Keys: []string{"git", "login"}, Push: true, Paired: 1797465600, Version: "1.4.0+dev", Seen: 1797465660},
-		{Device: "desk", TransportFP: "SHA256:def", Keys: []string{"yk-git"}},
+		{Device: "desk", TransportFP: "SHA256:def", Keys: []string{"yk-git"}, Version: "1.4.0+dev", Seen: 1797465720, SeenSaved: true},
 	})
 	out := b.String()
-	for _, want := range []string{"DEVICE", `"16 Pro"`, "git,login", "yes", "1.4.0+dev", "2026-12-17 00:01Z", "SHA256:abc", `"desk"`, "no"} {
+	for _, want := range []string{"DEVICE", `"16 Pro"`, "git,login", "yes", "1.4.0+dev", "2026-12-17 00:01Z  ", "2026-12-17 00:02Z or later", `"desk"`, "no"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}

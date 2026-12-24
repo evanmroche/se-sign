@@ -137,7 +137,30 @@ func TestDeviceVersion(t *testing.T) {
 		authOpts{key: desk.transport, version: "1.2.0+dev", time: now.Unix()})); st != 200 {
 		t.Fatal("keys")
 	}
-	check(newHarnessDir(t, nil, h.s.stateDir), "1.2.0+dev", now, now)
+	last := now
+	now = base.Add(30 * 24 * time.Hour)
+	call("1.2.0+dev", now, 200)
+	check(h, "1.2.0+dev", now, last)
+	if h.s.Devices()[1].SeenSaved {
+		t.Fatal("a call since the start counts as a saved one")
+	}
+	// The file has the time of the version change, not of the last call. The relay says so
+	// until the device calls again.
+	h2 := newHarnessDir(t, nil, h.s.stateDir)
+	h2.s.started = now.Add(time.Minute)
+	check(h2, "1.2.0+dev", last, last)
+	if !h2.s.Devices()[1].SeenSaved {
+		t.Fatal("the time from the file counts as the last call")
+	}
+	h2.s.Now = func() time.Time { return now.Add(2 * time.Minute) }
+	hd := h2.headers("GET", "/v1/requests", nil, authOpts{key: desk.transport, version: "1.2.0+dev", time: now.Unix() + 120})
+	if st, b := h2.raw("GET", "/v1/requests", nil, hd); st != 200 {
+		t.Fatalf("after the restart: %d %s", st, b)
+	}
+	check(h2, "1.2.0+dev", now.Add(2*time.Minute), last)
+	if h2.s.Devices()[1].SeenSaved {
+		t.Fatal("still a saved time after a call")
+	}
 	h.mustPair(desk)
 	if i := h.s.Devices()[1]; i.Device != "desk" || i.Version != "" || i.Seen != 0 {
 		t.Fatalf("after a new pairing: %+v", i)

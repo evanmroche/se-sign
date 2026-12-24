@@ -26,7 +26,7 @@ import (
 //	pair:    {"ok":true,"link":"agentsign://pair?...","rk":"<16 hex characters>"}
 //	unpair:  {"ok":true}
 //	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...,
-//	          "version":"1.4.0+<commit>","seen":...,"push_ok":false,"push_at":...,"push_error":"<text>"}]}
+//	          "version":"1.4.0+<commit>","seen":...,"seen_saved":true,"push_ok":false,"push_at":...,"push_error":"<text>"}]}
 //	status:  {"ok":true,"pending":0,"version":"1.4.0+<commit>","update":{"mode":"on","state":"idle",...}}
 //	health:  {"ok":true,"problems":["<text>",...]}
 //	error:   {"ok":false,"error":"<text>"}
@@ -57,7 +57,10 @@ type DeviceInfo struct {
 	Push        bool     `json:"push"`
 	Paired      int64    `json:"paired"`
 	Version     string   `json:"version"` // "" before its first call
-	Seen        int64    `json:"seen"`    // its last call, or 0
+	Seen        int64    `json:"seen"`    // its last call, or 0 before its first call
+	// SeenSaved says that Seen comes from pairing.json: the device has not called since the
+	// relay started, and its last call can be later than Seen.
+	SeenSaved bool `json:"seen_saved,omitempty"`
 	// The last push to this device since the relay started. Left out when there was none.
 	PushOK    *bool  `json:"push_ok,omitempty"`
 	PushAt    int64  `json:"push_at,omitempty"`
@@ -256,6 +259,7 @@ func (s *Server) Devices() []DeviceInfo {
 			Paired:      d.Paired,
 			Version:     d.Version,
 			Seen:        *d.lastCall,
+			SeenSaved:   *d.lastCall != 0 && *d.lastCall < s.started.Unix(),
 		}
 		if p := s.pushes[d.Device]; p != nil {
 			ok := p.reason == ""

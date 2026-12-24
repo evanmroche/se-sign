@@ -47,7 +47,7 @@ type Device struct {
 	transport *ecdsa.PublicKey
 	tkRaw     []byte      // the 65-byte X9.63 point
 	keys      []pairedKey // sorted by name
-	lastCall  *int64      // when the last good call came. Copies share it. Guard it with Server.mu.
+	lastCall  *int64      // when the last good call came, or Seen after a restart. Copies share it. Guard it with Server.mu.
 }
 
 // appliedCall is one call that changed the device's entry.
