@@ -419,8 +419,7 @@ final class RelayClientTests: XCTestCase {
         var r = f.relay
         r.localURL = local.url
         let c = client(r, useLocal: true)
-        var once = true
-        f.handler = { _ in defer { once = false }; return once ? .hangUp : nil }
+        f.handler = { $0.connection == 1 ? .hangUp : nil }
         _ = try await c.pending()
         // On a Mac, URLSession sends a GET again by itself, with the used nonce. The relay refuses
         // that copy, so only calls with a fresh nonce count.
@@ -436,8 +435,7 @@ final class RelayClientTests: XCTestCase {
             let f = try fake()
             let r = SignRequest(id: "abc", relay: "vm", rk: f.relay.rk, state: "approved", created: 0, expires: 0, key: "git", publicKey: "", data: "")
             let body = String(decoding: try JSONEncoder().encode(r), as: UTF8.self)
-            var first = true
-            f.handler = { _ in defer { first = false }; return first ? .hangUp : .json(409, body) }
+            f.handler = { $0.connection == 1 ? .hangUp : .json(409, body) }
             return f
         }
         let after = try await client(try relay().relay).answer("abc", approve: true, signature: Data("s".utf8))
