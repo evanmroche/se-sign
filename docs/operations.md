@@ -598,8 +598,8 @@ Other lines to know:
 | `push id=...` | A push failed, with the reason |
 | `agent: left out N more lines for uid=U` | One user caused too many lines |
 
-On a Mac, the install scripts cut a log over 5 MB to its last 1 MB. Nothing cuts it between
-installs.
+On a Mac, the install scripts cut a log over 5 MB to its last 1 MB. The relay and the desk do the same at
+each start. Nothing cuts a log while its program runs.
 
 ## Troubleshooting
 
