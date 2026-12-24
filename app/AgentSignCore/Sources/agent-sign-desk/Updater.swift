@@ -232,15 +232,15 @@ enum UpdateWorker {
     static let outputTooLong: Int32 = -2
 
     /// Runs a tool with no input. After `timeout`, it stops the tool and its children: SIGTERM, so
-    /// that git can delete its lock files, and SIGKILL 10 s later. `echo`: copy the output to the
+    /// that git can delete its lock files, and SIGKILL `termGrace` seconds later. `echo`: copy the output to the
     /// log as it comes, and return only its tail. `stdoutOnly`: stderr goes to /dev/null, and `raw`
     /// holds all of stdout as it came, not trimmed. More than `ToolRunner.outputLimit` bytes give
     /// the status `outputTooLong` and no `raw`: a caller that parses the output never gets a part
     /// of it.
     static func spawn(_ path: String, _ args: [String], env: [String: String], cwd: String? = nil,
-                      timeout: TimeInterval, echo: Bool = false,
+                      timeout: TimeInterval, termGrace: TimeInterval = 10, echo: Bool = false,
                       stdoutOnly: Bool = false) -> (status: Int32, output: String, timedOut: Bool, raw: Data) {
-        let r = ToolRunner.run(path, args, env: env, cwd: cwd, timeout: timeout, termGrace: 10, stderr: !stdoutOnly,
+        let r = ToolRunner.run(path, args, env: env, cwd: cwd, timeout: timeout, termGrace: termGrace, stderr: !stdoutOnly,
                                limit: echo ? 8192 : ToolRunner.outputLimit, echo: echo)
         if let why = r.startError { return (-1, why, false, Data()) }
         let text = String(decoding: r.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1344,9 +1344,9 @@ final class Updater: ObservableObject {
     }
 
     /// Checks the commit again, builds it from a clean extract, swaps, and restarts. Any failure
-    /// leaves the installed app as it was.
+    /// leaves the installed app as it was. `began`: a step starts.
     @discardableResult
-    func installDesk(_ commit: String) async -> Outcome {
+    func installDesk(_ commit: String, began: (FleetPlan.Reason) -> Void = { _ in }) async -> Outcome {
         guard !busy else { return .failed }
         guard installedCommit == nil else {
             log("commit \(installedCommit ?? "?") is installed and waits for a restart: no new install")
@@ -1378,11 +1378,13 @@ final class Updater: ObservableObject {
                 app = staged.app
             } else {
                 phase = .installing("extracting commit \(short)")
+                began(.unpacking)
                 try await Task.detached {
                     try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
                     try UpdateWorker.extract(src, commit: commit, into: tree)
                 }.value
                 phase = .installing("building commit \(short), this takes minutes")
+                began(.building)
                 let target = stage
                 app = try await Task.detached { () throws -> URL in
                     let app = try UpdateWorker.build(tree: tree, stage: target, commit: commit)
@@ -1401,6 +1403,7 @@ final class Updater: ObservableObject {
                 return .deferred
             }
             phase = .installing("replacing the app")
+            began(.installing)
             do {
                 let proven = sawGoodPoll
                 try await Task.detached {

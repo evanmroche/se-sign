@@ -9,6 +9,10 @@ protocol FleetWorker: AnyObject {
     var now: Date { get }
     /// "Install updates automatically".
     var automatic: Bool { get }
+    /// How the iPhone gets a new version.
+    var delivery: PhoneDelivery { get }
+    /// When the first of the certificate and the profiles for TestFlight ends. nil: not known.
+    func signingEnds() async -> Date?
     /// The newest release that the desk has verified.
     var target: FleetPlan.Target? { get }
     /// This process has checked the branch, and the last check that ended did not refuse it.
@@ -24,8 +28,8 @@ protocol FleetWorker: AnyObject {
     func standing(_ k: FleetPlan.Kind, commit: String, _ t: FleetPlan.Target) async -> FleetPlan.Standing
     /// Looks for a newer release now.
     func check() async
-    /// Runs one action to its end. `began`: the checks before it passed, and the work starts.
-    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor () -> Void) async -> FleetPlan.Outcome
+    /// Runs one action to its end. `began`: the checks before a step of it passed, and it starts.
+    func run(_ a: FleetPlan.Action, _ t: FleetPlan.Target, began: @escaping @MainActor (FleetPlan.Reason) -> Void) async -> FleetPlan.Outcome
     /// What the command line asked since the last call.
     func requests() -> [FleetPlan.Request]
     func load() -> FleetPlan.Rollout?
@@ -95,6 +99,15 @@ final class FleetState: ObservableObject {
         return found
     }
 
+    /// Sends the kept iPhone app to TestFlight: the owner is there for Touch ID. False: no app waits.
+    @discardableResult
+    func sendPhone() -> Bool {
+        var found = false
+        change { found = FleetPlan.sendPhone(&$0) }
+        if found { Task { await tick() } }
+        return found
+    }
+
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
@@ -121,6 +134,7 @@ final class FleetState: ObservableObject {
         for r in worker.requests() {
             switch r {
             case .all: updateAll()
+            case .upload: if !sendPhone() { worker.log("no iPhone app waits for an upload") }
             case .retry(let part): if !retry(part) { worker.log("no part with the name \(part)") }
             }
         }
@@ -136,7 +150,7 @@ final class FleetState: ObservableObject {
         var actions: [FleetPlan.Action] = []
         change {
             $0.problem = worker.problem
-            actions = FleetPlan.step(&$0, target: worker.target, seen: seen, automatic: worker.automatic, checked: worker.checked,
+            actions = FleetPlan.step(&$0, target: worker.target, seen: seen, automatic: worker.automatic, checked: worker.checked, delivery: worker.delivery,
                                      running: Set(running.keys), now: now)
         }
         for a in actions { run(a) }
@@ -173,7 +187,7 @@ final class FleetState: ObservableObject {
     private func run(_ a: FleetPlan.Action) {
         guard let t = rollout.target, running[a.part] == nil else { return }
         running[a.part] = Task {
-            let o = await worker.run(a, t) { self.change { FleetPlan.began(a, in: &$0) } }
+            let o = await worker.run(a, t) { step in self.change { FleetPlan.began(a, step, in: &$0, now: self.worker.now) } }
             running[a.part] = nil
             results += 1
             change { FleetPlan.apply(o, of: a, for: t, to: &$0, now: worker.now) }
@@ -205,8 +219,12 @@ final class FleetState: ObservableObject {
         let known = relays.compactMap { looks[$0.id]?.status }
         let old = part(FleetPlan.phoneID), phone = FleetPlan.phone(in: known.flatMap(\.devices), old)
         if phone != nil || (old != nil && known.count < relays.count) {
-            await add(.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, version: phone.map { FleetPlan.phoneVersion($0, old, t) } ?? "",
-                            device: phone?.device))
+            var s = FleetPlan.Seen(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, version: phone.map { FleetPlan.phoneVersion($0, old, t) } ?? "",
+                                   device: phone?.device)
+            (s.channel, s.build, s.ends) = (phone?.channel, phone?.build, phone?.ends.flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil })
+            if let u = old?.upload { s.uploaded = await standing(.phone, "\(u.release)+\(u.commit)", t, now) }
+            if worker.delivery.channel == .testflight { s.signingEnds = await worker.signingEnds() }
+            await add(s)
         }
         return out
     }

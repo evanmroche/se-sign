@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 @testable import AgentSignCore
+import CryptoKit
 @testable import agent_sign_desk
 
 /// The header lines of a well formed commit.
@@ -570,9 +571,12 @@ final class UpdateWorkerTests: XCTestCase {
         var phone = "disconnected", locked = false, installed = "1.5.0", pending = "pending 0"
         /// The answers of `phoneHold`, one for each question. Empty: nothing is open.
         var holds: [String?] = []
-        var idle = true, began = 0, has: Set<String> = ["go", "xcodegen"]
+        var graces: [TimeInterval] = []
+        /// The Info.plist in the .ipa.
+        var info: [String: Any] = [:]
+        var idle = true, began = 0, steps: [FleetPlan.Reason] = [], has: Set<String> = ["go", "xcodegen"]
 
-        func spawn(_ path: String, _ args: [String], _ env: [String: String], _ cwd: String?, _ timeout: TimeInterval, _ echo: Bool) -> (status: Int32, output: String) {
+        func spawn(_ path: String, _ args: [String], _ env: [String: String], _ cwd: String?, _ timeout: TimeInterval, _ termGrace: TimeInterval, _ echo: Bool) -> (status: Int32, output: String) {
             if path.hasSuffix("/agent-sign") { return (0, pending + "\nversion 1") }
             if path == "/usr/bin/xcrun" {
                 let json = args.contains("devices") ? #"{"result":{"devices":[{"identifier":"D1","connectionProperties":{"tunnelState":"\#(phone)"}}]}}"#
@@ -581,25 +585,32 @@ final class UpdateWorkerTests: XCTestCase {
                 try? Data(json.utf8).write(to: URL(fileURLWithPath: args.last!))
                 return (0, "")
             }
+            if path == "/usr/bin/unzip" {
+                let file = URL(fileURLWithPath: args.last!).appendingPathComponent(args[2])
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0).write(to: file)
+                return (0, "")
+            }
             if let a = answers[path] { return (failing.contains(path) ? 1 : 0, a) }
             XCTAssertNil(env["SSH_AUTH_SOCK"])
-            let r = UpdateWorker.spawn(path, args, env: env, cwd: cwd, timeout: timeout, echo: echo)
+            graces.append(termGrace)
+            let r = UpdateWorker.spawn(path, args, env: env, cwd: cwd, timeout: timeout, termGrace: termGrace, echo: echo)
             return (r.status, r.output)
         }
     }
 
     private func steps(_ t: Tools, _ s: UpdateLogic.Source, _ commit: String) -> FleetSteps {
-        FleetSteps(source: s, stamped: nil, target: .init(commit: commit, release: "1.5.0"), began: { t.began += 1 }, idle: { t.idle },
+        FleetSteps(source: s, stamped: nil, target: .init(commit: commit, release: "1.5.0"), began: { t.began += 1; t.steps.append($0) }, idle: { t.idle },
                    phoneHold: { t.holds.isEmpty ? nil : t.holds.removeFirst() }, spawn: t.spawn, has: { t.has.contains($0) })
     }
 
     /// The repo with scripts that write what they got to `calls`. A file `fail-<name>`
-    /// holds an exit code, and makes one fail.
+    /// holds an exit code, and makes one fail. A file `hook` runs in place of what they do.
     private func fleetRepo() throws -> [String] {
         let info = #"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>b</string><key>CFBundleShortVersionString</key><string>1.5.0</string><key>CFBundleVersion</key><string>7</string></dict></plist>"#
         return try sh(repoScript + """
         w=$(cd .. && pwd); mkdir -p app relay/deploy/macos
-        s1() { printf '#!/bin/sh\\necho "%s $GOOS $* $AGENT_SIGN_COMMIT $AGENT_SIGN_BUILD_ENV" >> %s/calls\\nf=%s/fail-%s; [ ! -e $f ] || { echo raw; echo "%s: the reason"; exit $(cat $f); }\\n%s\\n' "$2" "$w" "$w" "$2" "$2" "$3" > "$1"; chmod +x "$1"; }
+        s1() { printf '#!/bin/sh\\necho "%s $GOOS $* $AGENT_SIGN_COMMIT $AGENT_SIGN_BUILD_ENV" >> %s/calls\\nf=%s/fail-%s; [ ! -e $f ] || { echo raw; echo "%s: the reason"; exit $(cat $f); }\\n[ ! -e %s/hook ] || { . %s/hook; exit 0; }\\n%s\\n' "$2" "$w" "$w" "$2" "$2" "$w" "$w" "$3" > "$1"; chmod +x "$1"; }
         s1 relay/deploy/build.sh build 'mkdir -p "$1"'
         s1 relay/deploy/macos/install.sh install ''
         s1 app/build.sh app '[ "$1" = deploy ] || { mkdir -p "$2/AgentSign.app"; cp '"$w"'/info "$2/AgentSign.app/Info.plist"; }'
@@ -637,7 +648,8 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertEqual(calls(), [])
 
         XCTAssertEqual(install(s), .done)
-        XCTAssertEqual(t.began, 1)
+        XCTAssertEqual(t.steps, [.checking, .building, .installing])
+        XCTAssertEqual(t.graces, [10, 60], "the installer gets time to put the old relay back")
         XCTAssertEqual(calls().count, 2)
         XCTAssertTrue(calls()[0].hasPrefix("build darwin "), calls()[0])
         XCTAssertTrue(calls()[0].contains(ids[1]))
@@ -653,7 +665,7 @@ final class UpdateWorkerTests: XCTestCase {
         }
         XCTAssertEqual(try code(6), .waiting("Waits for an open request or a key change"))
         for (n, want) in [(3, FleetPlan.State.needsYou), (4, .needsYou), (7, .failed), (8, .needsYou)] {
-            guard case .stopped(let state, let why, _) = try code(n) else { return XCTFail("\(n)") }
+            guard case .stopped(let state, let why, _, _) = try code(n) else { return XCTFail("\(n)") }
             XCTAssertEqual(state, want, "\(n)")
             XCTAssertTrue(why.hasSuffix("install: the reason"), why)
         }
@@ -672,7 +684,7 @@ final class UpdateWorkerTests: XCTestCase {
         }
         while ((try? Data(contentsOf: mark)) ?? Data()).isEmpty { usleep(10_000) }
         let group = try Data(contentsOf: mark)
-        XCTAssertEqual(install(s), .waiting("Waits for a step that ran when the desk stopped"))
+        XCTAssertEqual(install(s), .waiting("Waits for a step that ran when the desk stopped", .queued))
         XCTAssertEqual(calls(), [])
         try fm.setAttributes([.modificationDate: Date() - 2 * 3600], ofItemAtPath: mark.path)
         guard case .failed = install(s) else { return XCTFail("an old mark counts") }
@@ -711,9 +723,9 @@ final class UpdateWorkerTests: XCTestCase {
 
         t.began = 0
         t.phone = "unavailable"
-        XCTAssertEqual(s.installPhone(b), .waiting(FleetPlan.phoneAway))
+        XCTAssertEqual(s.installPhone(b), .waiting(FleetPlan.phoneAway, .away))
         (t.phone, t.locked) = ("connected", true)
-        XCTAssertEqual(s.installPhone(b), .waiting(FleetPlan.phoneAway))
+        XCTAssertEqual(s.installPhone(b), .waiting("Unlock your iPhone", .locked))
         (t.locked, t.idle) = (false, false)
         XCTAssertEqual(s.installPhone(b), .waiting("Waits for an open request or a key change"))
         t.idle = true
@@ -740,6 +752,110 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertTrue(calls().last!.hasPrefix("app  deploy \(b.path)"), calls().last!)
         XCTAssertFalse(fm.fileExists(atPath: b.path))
         XCTAssertEqual(s.installPhone(b), .failed("The built iPhone app is damaged", next: nil), "it is gone")
+    }
+
+    /// The build for TestFlight, and its upload, with a fake script and the real key box.
+    func testArchivesAndSendsTheIPhoneApp() throws {
+        let ids = try fleetRepo(), t = Tools()
+        var s = steps(t, source(ids[0]), ids[1])
+        try pin("k1")
+        let issuer = "57246542-96fe-1a63-e053-0824d011072a", delivery = "0B2F1C54-7D0E-4E0B-9C1D-3C5E6A7B8C9D", key = P256.Signing.PrivateKey()
+        try UploadKey(dir: UpdateWorker.configDir).add(key.pemRepresentation, id: "2X9R4HXF34", issuer: issuer)
+        try ("AGENT_SIGN_TEAM_ID=T\nAGENT_SIGN_BUNDLE_ID=b\n" + PhoneDelivery.settings.map { "\($0)=1\n" }.joined())
+            .write(to: FleetSteps.buildEnvURL, atomically: true, encoding: .utf8)
+        XCTAssertTrue("\(s.archivePhone())".contains("no Apple Distribution certificate"))
+        t.answers["/usr/bin/security"] = "1) AB \"Apple Distribution: A\""
+        t.answers["/usr/bin/xcodebuild"] = "Xcode 16.4"
+        XCTAssertTrue("\(s.archivePhone())".contains("needs Xcode 26"))
+        t.answers["/usr/bin/xcodebuild"] = "Xcode 26.1\nBuild version 1"
+        XCTAssertEqual(calls(), [])
+        try """
+        if [ "$1" = archive ]; then
+          mkdir -p "$2"; echo "ipa $AGENT_SIGN_BUILD" > "$2/AgentSign.ipa"
+          h=$({ sha256sum "$2/AgentSign.ipa" 2>/dev/null || shasum -a 256 "$2/AgentSign.ipa"; } | cut -d' ' -f1)
+          printf '{"version":"1.5.0","build":"%s","commit":"%s","release":"1.5.0","bundle":"b","sha256":"%s","built":1}' "$AGENT_SIGN_BUILD" "$AGENT_SIGN_COMMIT" "$h" > "$2/build.json"
+        else
+          cd "$API_PRIVATE_KEYS_DIR"; ls -ld . >> \(dir.path)/sent; ls >> \(dir.path)/sent; cat *.p8 >> \(dir.path)/sent
+          echo "$2 $AGENT_SIGN_UPLOAD_SHA256 $AGENT_SIGN_ASC_KEY_ID $AGENT_SIGN_ASC_ISSUER" >> \(dir.path)/sent
+          [ ! -e \(dir.path)/code ] || { cat *.p8; echo "bad key for $AGENT_SIGN_ASC_ISSUER"; exit $(cat \(dir.path)/code); }
+          echo '{"delivery_id":"\(delivery)"}'
+        fi
+        """.write(to: dir.appendingPathComponent("hook"), atomically: true, encoding: .utf8)
+        let good: [String: Any] = ["CFBundleIdentifier": "b", "CFBundleShortVersionString": "1.5.0", "CFBundleVersion": "2.0", "AgentSignRelease": "1.5.0", "AgentSignCommit": ids[1]]
+        t.info = good
+        guard case .built(let b) = s.archivePhone() else { return XCTFail("no build") }
+        XCTAssertEqual(b.number, "2.0", "the commits in the clone")
+        XCTAssertEqual(try FleetSteps.hash(URL(fileURLWithPath: b.ipa!)), b.sha256)
+        XCTAssertEqual(t.steps.last, .archiving)
+        s.lastNumber = "2.0"
+        XCTAssertEqual(s.archivePhone(), .failed("The built app has another build number", next: "Look at ~/Library/Logs/agent-sign-desk.log"), "the plist says 2.0")
+        t.info["CFBundleVersion"] = "2.1"
+        t.info["AgentSignCommit"] = a
+        XCTAssertTrue("\(s.archivePhone())".contains("another commit"))
+        XCTAssertTrue(fm.fileExists(atPath: b.ipa!), "the kept app stays")
+        try sh("echo 16 > fail-app")
+        guard case .needsYou(_, _, .signing) = s.archivePhone() else { return XCTFail("16") }
+        try sh("rm fail-app")
+
+        // The upload.
+        var tokens: [String] = []
+        func upload() -> FleetPlan.Outcome { s.uploadPhone(b) { tokens.append($0) } }
+        t.steps = []
+        t.holds = ["Waits for an open request on vm"]
+        XCTAssertEqual(upload(), .waiting("Waits for an open request on vm"))
+        t.holds = [nil, "Waits for an open request on vm"]
+        XCTAssertEqual(upload(), .waiting("Waits for an open request on vm"))
+        XCTAssertEqual(t.steps, [], "nothing is saved as started")
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("sent").path))
+        XCTAssertEqual(upload(), .sent(delivery))
+        XCTAssertEqual(t.steps, [.sending])
+        XCTAssertEqual(tokens.count, 1)
+        let sent = try String(contentsOf: dir.appendingPathComponent("sent"), encoding: .utf8)
+        XCTAssertTrue(sent.hasPrefix("drwx------"), sent)
+        XCTAssertTrue(sent.contains("AuthKey_2X9R4HXF34.p8\n\(key.pemRepresentation)"), sent)
+        XCTAssertTrue(sent.contains("\(b.ipa!) \(b.sha256!) 2X9R4HXF34 \(issuer)"), sent)
+        func leftovers() throws -> [String] { try fm.contentsOfDirectory(atPath: UpdateWorker.configDir.path).filter { $0.contains(".open-") } }
+        XCTAssertEqual(try leftovers(), [])
+        for (code, want) in [(42, FleetPlan.Outcome.taken), (44, .waiting("Cannot reach Apple", .noAnswer))] {
+            try sh("echo \(code) > code")
+            XCTAssertEqual(upload(), want)
+        }
+        try sh("echo 43 > code")
+        let refused = "\(upload())"
+        XCTAssertTrue(refused.contains("bad key for [secret]"), refused)
+        XCTAssertEqual(try leftovers(), [])
+
+        // A key of the mode `ask` never opens without a person, whatever the setting says.
+        var d = PhoneDelivery.load(UpdateWorker.configDir)
+        (d.upload, d.consent) = (.auto, 1)
+        try d.save(UpdateWorker.configDir)
+        t.steps = []
+        guard case .needsYou(_, _, .ready) = upload() else { return XCTFail("it opened") }
+        XCTAssertEqual(t.steps, [])
+        try UploadKey(dir: UpdateWorker.configDir).save(key.pemRepresentation, mode: .auto)
+        try sh("rm code")
+        XCTAssertEqual(upload(), .sent(delivery))
+        try sh("echo x >> '\(b.ipa!)'")
+        XCTAssertEqual(upload(), .failed("The app for TestFlight is damaged", next: nil))
+        try UploadKey(dir: UpdateWorker.configDir).forget()
+        XCTAssertEqual(upload(), PhoneDelivery.noKey)
+    }
+
+    func testSigningEnds() throws {
+        let ids = try fleetRepo(), t = Tools(), s = steps(t, source(ids[0]), ids[1])
+        try pin("k1")
+        XCTAssertNil(s.signingEnds())
+        try "AGENT_SIGN_PROFILE_APP=App\nAGENT_SIGN_PROFILE_SERVICE=Service\n".write(to: FleetSteps.buildEnvURL, atomically: true, encoding: .utf8)
+        let folder = UpdateWorker.home.appendingPathComponent("Library/MobileDevice/Provisioning Profiles"), day = Date(timeIntervalSince1970: 1_731_536_000)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, ends) in [("App", day + 86400), ("Service", day + 2 * 86400), ("Other", day - 86400)] {
+            try PropertyListSerialization.data(fromPropertyList: ["Name": name, "CreationDate": day, "ExpirationDate": ends, "DeveloperCertificates": [Data([1])]] as [String: Any],
+                                               format: .xml, options: 0).write(to: folder.appendingPathComponent("\(name).mobileprovision"))
+        }
+        t.answers["/usr/bin/openssl"] = "no"
+        XCTAssertEqual(s.signingEnds(), day + 86400)
+        t.answers["/usr/bin/openssl"] = "notAfter=Nov 13 22:13:20 2024 GMT"
+        XCTAssertEqual(s.signingEnds(), day, "the certificate ends first")
     }
 
     func testFleetFiles() throws {
@@ -855,13 +971,23 @@ final class UpdateWorkerTests: XCTestCase {
         try Data(ids[1].utf8).write(to: UpdateWorker.failedCommitURL)
         XCTAssertTrue(d.crashed(t))
 
-        let gone = await d.run(.ask("rk"), t) {}
+        // A key that a stopped upload left open goes at the start.
+        let left = store.dir.appendingPathComponent("upload-key.open-1")
+        try fm.createDirectory(at: left, withIntermediateDirectories: false)
+        _ = DeskFleet(store: store, updater: u)
+        XCTAssertFalse(fm.fileExists(atPath: left.path))
+        XCTAssertEqual(d.delivery, PhoneDelivery())
+        // In the mode `ask`, with no token, there is no question to Apple.
+        let up = FleetPlan.Upload(commit: ids[1], release: "1.5.0", number: "2.0", sha256: "", started: Date(), sent: Date())
+        let asked = await d.run(.askApple(up), t) { _ in }
+        XCTAssertEqual(asked, .inTestFlight(nil))
+        let gone = await d.run(.ask("rk"), t) { _ in }
         XCTAssertEqual(gone, .failed("this Mac is no longer paired with it", next: nil))
         // The tree has no install.sh: the build of the desk fails, and the installed app stays.
-        let failed = await d.run(.installDesk, t) {}
+        let failed = await d.run(.installDesk, t) { _ in }
         XCTAssertEqual(failed, .failed("the commit has no install.sh", next: "Look at ~/Library/Logs/agent-sign-desk.log"))
         XCTAssertTrue(isApp(installed, ids[0]))
-        let mac = await d.run(.installMacRelay("rk"), t) {}
+        let mac = await d.run(.installMacRelay("rk"), t) { _ in }
         guard case .needsYou = mac else { return XCTFail("\(mac)") }
 
         var r = FleetPlan.Rollout(target: t)
