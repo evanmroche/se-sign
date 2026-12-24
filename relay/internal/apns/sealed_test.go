@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,27 @@ func TestSealedPush(t *testing.T) {
 			if strings.Contains(p.body+string(all), secret) {
 				t.Errorf("%q goes to Apple: %s %s", secret, p.body, all)
 			}
+		}
+	}
+}
+
+// An app from before the sealed push reads this form. The clear push has a collapse ID of its own:
+// with the ID of the alert, Apple could keep only one of the two.
+func TestOldPush(t *testing.T) {
+	srv, next := recorder(t, 0)
+	c := clientFor(t, srv, "KID")
+	n := Notification{ID: "abcdefghijklmnopqrstuv", RK: "0011223344556677", RelayName: "build-vm", Expires: 1797465660}
+	if err := errors.Join(c.Send(context.Background(), "production", "beef", n), c.Clear(context.Background(), "production", "beef", n)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ kind, collapse, body string }{
+		{"alert", n.ID, `{"aps":{"alert":{"title":"Agent Sign","body":"New request from build-vm"},"sound":"default","mutable-content":1,` +
+			`"interruption-level":"time-sensitive","category":"SIGN_REQUEST","thread-id":"agent-sign"},"rid":"abcdefghijklmnopqrstuv","rk":"0011223344556677","exp":1797465660}`},
+		{"background", n.ID + "-clear", `{"aps":{"content-available":1},"clear":"abcdefghijklmnopqrstuv","rk":"0011223344556677"}`},
+	} {
+		p := next()
+		if p.body != want.body || p.header.Get("apns-collapse-id") != want.collapse || p.header.Get("apns-push-type") != want.kind {
+			t.Errorf("got %s %v\nwant %+v", p.body, p.header, want)
 		}
 	}
 }

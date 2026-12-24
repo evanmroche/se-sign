@@ -20,6 +20,12 @@ func (e ByEnv) client(env string) (*Client, error) {
 	return c, nil
 }
 
+// HasKey is false when the key for env did not load.
+func (e ByEnv) HasKey(env string) bool {
+	_, err := e.client(env)
+	return err == nil
+}
+
 // Send is Client.Send.
 func (e ByEnv) Send(ctx context.Context, env, deviceToken string, n Notification) error {
 	c, err := e.client(env)

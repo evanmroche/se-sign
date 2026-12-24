@@ -451,6 +451,8 @@ func (p *heldPusher) list() string {
 	return strings.Join(p.events, " ")
 }
 
+func (*heldPusher) HasKey(string) bool { return true }
+
 func (p *heldPusher) Send(ctx context.Context, env, token string, n apns.Notification) error {
 	close(p.begun)
 	select {

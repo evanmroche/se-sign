@@ -39,6 +39,8 @@ func newNotePusher() *notePusher {
 	return &notePusher{sent: make(chan apns.Notification, 9), clear: make(chan apns.Notification, 9)}
 }
 
+func (*notePusher) HasKey(string) bool { return true }
+
 func (p *notePusher) Send(ctx context.Context, env, token string, n apns.Notification) error {
 	p.sent <- n
 	return p.err
@@ -206,9 +208,33 @@ func TestPushState(t *testing.T) {
 	h.postToken(phone, 200, sealedBody)
 	state(direct("ok", ""))
 
+	// The older app came back and sent its token. Or an older relay ran in between and removed the
+	// key from the file. The app must send the key again, and the relay still pushes.
+	h.postToken(phone, 200, oldBody)
+	state(direct("no_address", ""))
+	if _, sent, _ := pushOf(h, phone, p); sent.Blob != nil {
+		t.Fatal("sealed with no key")
+	}
+	h.postToken(phone, 200, sealedBody)
+
+	// One of two keys did not load. Only the phones of its environment have no banners.
+	const noKey = "the relay cannot load its APNs key. Run agent-sign health on it"
+	key := &apns.Client{}
+	for env, one := range map[string]apns.ByEnv{"production": {Production: key}, "development": {Development: key}} {
+		for _, e := range []string{"production", "development"} {
+			h.s.Push = one
+			h.postToken(phone, 200, strings.Replace(sealedBody, "production", e, 1))
+			if e == env {
+				state(direct("ok", ""))
+			} else {
+				state(direct("failing", noKey))
+			}
+		}
+	}
+
 	// The path of a key that does not load stays on the relay.
 	h.s.Push, h.s.PushProblem = nil, "push is off: cannot load the APNs key: open /private/apns.p8: no such file"
-	state(direct("failing", "the relay cannot load its APNs key. Run agent-sign health on it"))
+	state(direct("failing", noKey))
 
 	h = newHarness(t, nil)
 	h.mustPair(phone)
@@ -241,19 +267,26 @@ func TestAppReport(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 	// A call with no report changes nothing. A bad report does not cost the owner the banners.
-	h.postToken(phone, 200, oldBody)
 	for _, bad := range []string{
 		`{"channel":"other","build":"1.0","ends":1}`, `{"channel":"xcode","build":"","ends":1}`, `{"channel":"xcode","build":"0.1","ends":1}`,
 		`{"channel":"xcode","build":"1.0\n","ends":1}`, `{"channel":"xcode","build":"1234567890.0","ends":1}`,
-		`{"channel":"xcode","build":"1.12345","ends":1}`, `{"channel":"xcode","build":"1.0","ends":-1}`, `{}`,
+		`{"channel":"xcode","build":"1.12345","ends":1}`, `{"channel":"xcode","build":"1.0","ends":-1}`, `{}`, `null`,
+		// A wrong type.
+		`{"channel":"testflight","build":1234,"ends":1}`, `{"channel":"xcode","build":"1.0","ends":1.5}`, `"x"`, `[]`,
 	} {
+		h.postToken(phone, 200, oldBody)
 		post(bad)
 		if got := device(); got != want {
 			t.Errorf("%s: %s", bad, got)
 		}
+		if d := h.s.devices[0]; d.APNsToken != "beef" || !bytes.Equal(d.notifyKey, notifyKey) {
+			t.Errorf("%s stopped the rest of the call", bad)
+		}
 	}
-	if !bytes.Equal(h.s.devices[0].notifyKey, notifyKey) || !strings.Contains(h.logs.String(), "unknown channel") {
-		t.Error("a bad report stopped the rest of the call, or has no log line")
+	for _, line := range []string{"unknown channel", "wrong type"} {
+		if !strings.Contains(h.logs.String(), line) {
+			t.Errorf("no log line with %q", line)
+		}
 	}
 	// The App Store build has no end, and a build from Xcode can lack the second number.
 	post(`{"channel":"appstore","build":"1234.12","ends":0}`)

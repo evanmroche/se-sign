@@ -8,6 +8,8 @@ import (
 
 type fakePusher struct{ ch chan string }
 
+func (*fakePusher) HasKey(string) bool { return true }
+
 func (f *fakePusher) Send(ctx context.Context, env, token string, n apns.Notification) error {
 	f.ch <- env + " " + token + " " + n.ID + " " + n.RK
 	return nil

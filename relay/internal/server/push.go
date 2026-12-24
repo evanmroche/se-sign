@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -17,7 +18,7 @@ const (
 	pushNone   = "off"    // the config has no apns block. Also the state then.
 
 	pushOK        = "ok"
-	pushNoAddress = "no_address" // no token, or Apple said that it is dead
+	pushNoAddress = "no_address" // no token, Apple said that it is dead, or no notification key
 	pushFailing   = "failing"    // the last push failed
 )
 
@@ -42,16 +43,27 @@ var appChannels = []string{"xcode", "testflight", "appstore"}
 // buildRE also takes a number alone: a build from Xcode can lack the part after the dot.
 var buildRE = regexp.MustCompile(`^[1-9][0-9]{0,8}(\.[0-9]{1,4})?$`)
 
-func (a AppReport) check() error {
+// parseAppReport reads and checks a report. Nil: there is none.
+func parseAppReport(raw json.RawMessage) (*AppReport, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var a *AppReport
+	if json.Unmarshal(raw, &a) != nil {
+		return nil, errors.New("app: a value has the wrong type")
+	}
+	if a == nil {
+		return nil, nil
+	}
 	switch {
 	case !slices.Contains(appChannels, a.Channel):
-		return errors.New("app: unknown channel")
+		return nil, errors.New("app: unknown channel")
 	case !buildRE.MatchString(a.Build):
-		return errors.New("app: bad build number")
+		return nil, errors.New("app: bad build number")
 	case a.Ends < 0:
-		return errors.New("app: bad end")
+		return nil, errors.New("app: bad end")
 	}
-	return nil
+	return a, nil
 }
 
 // parseNotifyKey reads the key that seals the pushes to a device. "" is no key: the app is older
@@ -76,11 +88,13 @@ func (s *Server) pushInfoLocked(d *Device) PushInfo {
 	if p := s.pushes[d.Device]; p != nil && p.reason != "" {
 		info.State, info.Error = pushFailing, p.reason
 	}
-	if s.Push == nil {
+	if s.Push == nil || !s.Push.HasKey(d.APNsEnv) {
 		// PushProblem can hold the path of the key, so the device does not get it.
 		info.State, info.Error = pushFailing, "the relay cannot load its APNs key. Run agent-sign health on it"
 	}
-	if d.APNsToken == "" {
+	// An older relay removes the notification key from pairing.json and keeps the token. After the next
+	// update, this state makes the app send both again. An app that has no key does not read it.
+	if d.APNsToken == "" || d.notifyKey == nil {
 		info.State = pushNoAddress
 	}
 	return info

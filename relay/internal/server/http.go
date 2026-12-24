@@ -444,11 +444,12 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string,
 // tokenBody is how a device wants its banners. No token: it wants none. No notification key: its
 // app is from before the sealed push.
 type tokenBody struct {
-	APNsToken string     `json:"apns_token"`
-	APNsEnv   string     `json:"apns_env"`
-	NotifyKey string     `json:"notify_key"`
-	App       *AppReport `json:"app"` // nil: nothing new
+	APNsToken string          `json:"apns_token"`
+	APNsEnv   string          `json:"apns_env"`
+	NotifyKey string          `json:"notify_key"`
+	App       json.RawMessage `json:"app"`
 	notifyKey []byte
+	app       *AppReport // nil: nothing new
 }
 
 // handleToken updates the push token of the device that signed the call.
@@ -467,12 +468,9 @@ func (s *Server) handleToken(w http.ResponseWriter, path string, from phoneCall,
 		s.fail(w, path, http.StatusBadRequest, err.Error())
 		return
 	}
-	if b.App != nil {
-		if err := b.App.check(); err != nil {
-			// Only the version pages use the report. A later app must not lose its banners over it.
-			s.Log.Printf("token: device=%q: %v. Its report is left out", from.dev.Device, err)
-			b.App = nil
-		}
+	if b.app, err = parseAppReport(b.App); err != nil {
+		// Only the version pages use the report. A later app must not lose its banners over it.
+		s.Log.Printf("token: device=%q: %v. Its report is left out", from.dev.Device, err)
 	}
 	// An app from before the sealed push sends its token to every relay, and shows a refusal.
 	if s.cfg.APNs == nil && b.APNsToken != "" && b.NotifyKey != "" {
@@ -494,8 +492,8 @@ func (s *Server) setToken(from phoneCall, b tokenBody) (int, any) {
 	nd := *cur
 	nd.APNsToken, nd.APNsEnv, nd.NoBanners = b.APNsToken, b.APNsEnv, b.APNsToken == ""
 	nd.NotifyKey, nd.notifyKey = b.NotifyKey, b.notifyKey
-	if b.App != nil {
-		nd.App = b.App
+	if b.app != nil {
+		nd.App = b.app
 	}
 	changed := b.APNsToken != cur.APNsToken || b.APNsEnv != cur.APNsEnv || nd.NoBanners != cur.NoBanners
 	if changed {
