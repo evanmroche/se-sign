@@ -49,7 +49,9 @@ struct UploadKey {
         var err: Unmanaged<CFError>?
         let flags: SecAccessControlCreateFlags = mode == .auto ? [.privateKeyUsage] : [.privateKeyUsage, .userPresence]
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &err) else {
-            throw err!.takeRetainedValue() as Error
+            // The Security framework can fail and set no error.
+            if let err { throw err.takeRetainedValue() as Error }
+            throw UpdateError("the access rule for the upload key was not made")
         }
         let wrap = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: ac)
         for (url, data) in [(sealedURL, try Self.seal(Data(pem.utf8), to: wrap.publicKey)), (wrapURL, wrap.dataRepresentation)] {
