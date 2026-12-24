@@ -1,0 +1,25 @@
+# Agent Sign relay updates: removes the request of a paired device, and starts a check.
+# Install at /etc/systemd/system/agent-sign-update-request.service.
+# The user agent-sign controls the folder of the request, and can put anything there. So the
+# relay's user removes it, with only its own rights. Root never opens, reads, or removes it.
+# The service then runs for 10 more minutes. The path unit starts it again only after its end, so
+# this is the limit for the starts. A StartLimit would leave the path unit failed until a boot.
+[Unit]
+Description=Agent Sign relay update that a paired device asked for
+
+[Service]
+User=agent-sign
+Group=agent-sign
+ExecStartPre=-/bin/rm -rf -- /run/agent-sign/update-request
+ExecStart=+/usr/local/sbin/agent-sign-update request
+
+# None of these apply to the "+" line.
+ProtectSystem=strict
+ReadWritePaths=-/run/agent-sign
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

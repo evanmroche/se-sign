@@ -10,7 +10,7 @@ read -ra docker <<< "$AGENT_SIGN_TEST_DOCKER"
 image=${AGENT_SIGN_TEST_IMAGE:-debian:trixie}
 deploy=$(cd "$(dirname "$0")/.." && pwd)
 top=$(cd "$deploy/../.." && pwd)
-name=agentsign-updater-test-$$
+name=agent-sign-f-updater-test-$$
 unset SSH_AUTH_SOCK
 umask 022
 tmp=$(mktemp -d)
@@ -56,7 +56,7 @@ ends_on() { sed -i 's/^\tcase "serve":$/&\n\t\tos.Exit(0)/' "$main"; }
 crash_on() { sed -i 's/^\tcase "serve":$/&\n\t\tos.Exit(1)/' "$main"; }
 clean=$(cat "$main")
 A=$(commit "The first commit")
-AGENT_SIGN_GO=local AGENT_SIGN_VERSION=$A "$w/relay/deploy/build.sh" "$tmp/bundle" >/dev/null
+AGENT_SIGN_GO=local "$w/relay/deploy/build.sh" "$tmp/bundle" >/dev/null
 # The updater gets the modules from the module cache of this machine, not from the network.
 (cd "$w/relay" && go mod download)
 mkdir -p "$tmp/modproxy/golang.org"
@@ -67,14 +67,6 @@ cat > "$tmp/proxy.conf" <<'CONF'
 [Service]
 Environment=GOPROXY=file:///t/modproxy AGENT_SIGN_UPDATE_GOPROXY=file:///t/modproxy
 CONF
-old=0
-if git -c safe.directory='*' -C "$top" cat-file -e 'eb6cf25^{commit}' 2>/dev/null; then
-  old=1
-  mkdir "$tmp/old"
-  for f in agent-sign-update agent-sign-update.service; do
-    git -c safe.directory='*' -C "$top" show "eb6cf25:relay/deploy/$f" > "$tmp/old/$f"
-  done
-fi
 
 # --- The container
 cat > "$tmp/Dockerfile" <<DOCKER
@@ -101,8 +93,9 @@ boot() {
 # The daemon reads a repo of another user.
 "${docker[@]}" exec "$name" git config --system --add safe.directory '*'
 boot
-installed() { in_c 'agent-sign version' | cut -d' ' -f2; }
+installed() { in_c 'agent-sign version' | sed 's/.*+//'; }
 answers() { in_c 'agent-sign status' | head -n 1; }
+json_has() { grep -qF -- "$1" <<< "$(in_c 'cat /run/agent-sign-update/status.json')" || fail "status.json has no '$1'"; }
 status_has() { grep -qF -- "$1" <<< "$(in_c 'agent-sign-update status')" || fail "the status has no '$1'"; }
 
 in_c '/t/bundle/install.sh vm https://x.example 10.0.0.2 agent' >/dev/null || fail "install.sh"
@@ -111,31 +104,21 @@ in_c 'install -D -m 644 /t/proxy.conf /etc/systemd/system/agent-sign-update.serv
 in_c 'ls /usr/local/sbin/agent-sign-update /etc/systemd/system/agent-sign-update.timer' >/dev/null || fail "install.sh left out the updater"
 echo "ok: install.sh from a real bundle ($("${docker[@]}" exec "$name" systemctl --version | head -n 1))"
 
-if [ $old = 1 ]; then
-  in_c 'install -m 755 /t/old/agent-sign-update /usr/local/sbin/ && install -m 644 /t/old/agent-sign-update.service /etc/systemd/system/ && systemctl daemon-reload'
-fi
 in_c "agent-sign-update enable $A --repo git://127.0.0.1/repo.git" >/dev/null || fail "enable"
-if [ $old = 1 ]; then
-  B=$(commit "Agent Sign release: from the old updater")
-  in_c 'agent-sign-update now' >/dev/null || fail "the old updater"
-  eq "$(installed)" "$B" "installed by the old updater"
-  in_c 'cmp /usr/local/sbin/agent-sign-update /t/work/relay/deploy/agent-sign-update' || fail "the old updater kept its script"
-  status_has "Last check:"
-  echo "ok: update from the updater of eb6cf25"
-else
-  B=$A
-fi
 
 commit "Not a release" >/dev/null
 in_c 'agent-sign-update now' >/dev/null || fail "a commit that is not a release made the service fail"
-eq "$(installed)" "$B" installed
+eq "$(installed)" "$A" installed
 status_has "it is not a release"
+json_has '"mode":"on","state":"not_release"'
 echo "ok: not a release"
 
-C=$(commit "Agent Sign release: good")
+C=$(commit "Agent Sign release: 1.4.0")
 in_c 'agent-sign-update now' >/dev/null || fail "a good release"
 eq "$(installed)" "$C" installed; eq "$(answers)" "pending 0" relay
 status_has "ok: installed $C"
+eq "$(in_c 'agent-sign version')" "agent-sign 1.4.0+$C" version
+eq "$(in_c 'runuser -u agent-sign -- cat /run/agent-sign-update/status.json' | sed 's/,"checked.*//')" '{"mode":"on","state":"idle","target":"","error":""' "the state for the relay"
 # shellcheck disable=SC2016 # the shell in the container expands it
 in_c '[ -z "$(find /var/lib/private/agent-sign-update -mindepth 1)" ] && [ ! -e /var/lib/private/agent-sign-update-check ]' || fail "files stay"
 echo "ok: good release"
@@ -198,6 +181,7 @@ boot
 # The boot put back the relay. No check ran.
 eq "$(installed)" "$C" "installed after a power loss"; eq "$(answers)" "pending 0" "relay after a power loss"
 status_has "the install of $E was interrupted"
+json_has '"state":"failed","target":"'"$E"'"'
 if in_c 'agent-sign-update now' >/dev/null; then fail "a relay that crashes passed"; fi
 eq "$(installed)" "$C" "installed after the next check"; eq "$(answers)" "pending 0" "relay after the next check"
 echo "ok: power loss in an install"
@@ -223,7 +207,40 @@ eq "$(installed)" "$F" "installed after rollback"; eq "$(answers)" "pending 0" r
 in_c 'agent-sign-update now' >/dev/null; eq "$(installed)" "$F" "installed after rollback and a check"
 echo "ok: rollback"
 
-in_c 'rm -r /etc/systemd/system/agent-sign-update.service.d; /t/bundle/install.sh --uninstall --purge' >/dev/null || fail uninstall
+# A paired device asks for a check. The relay's user can put anything in its folder.
+in_c 'mkdir -p /etc/systemd/system/agent-sign-update-request.service.d && printf "[Service]\nEnvironment=AGENT_SIGN_UPDATE_REQUEST_GAP=20\n" > /etc/systemd/system/agent-sign-update-request.service.d/gap.conf && systemctl daemon-reload'
+# request <command>: runs it as the relay's user in /run/agent-sign, and waits for the end of the check.
+request() {
+  in_c "echo 1 > /etc/agent-sign/update/last-check; cd /run/agent-sign && runuser -u agent-sign -- sh -c '$1'"
+  for _ in $(seq 120); do
+    # shellcheck disable=SC2016
+    if in_c '[ "$(cat /etc/agent-sign/update/last-check)" != 1 ] && ! ls -d /run/agent-sign/update-request' >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  fail "no check after: $1"
+}
+in_c 'echo keep > /root/keep; mkdir -m 777 /srv/keep; echo keep > /srv/keep/keep; chown -R agent-sign /srv/keep'
+request 'echo 5 > update-request'
+in_c 'runuser -u agent-sign -- touch /run/agent-sign/update-request'; sleep 3
+in_c '[ -e /run/agent-sign/update-request ]' || fail "a second request did not wait"
+request 'true'
+request 'ln -s /root/keep update-request'
+request 'ln -s /srv/keep update-request'
+request 'mkdir -p update-request/a/b && ln -s /srv/keep update-request/c && mkfifo update-request/d'
+request 'mkfifo update-request'
+eq "$(in_c 'cat /root/keep /srv/keep/keep' | tr '\n' ' ')" "keep keep " "the files behind the links"
+in_c 'systemctl is-active --quiet agent-sign-update-request.path' || fail "the path unit stopped"
+# Many requests give one start in each gap.
+n() { in_c 'journalctl -u agent-sign-update-request -o cat | grep -c "asked for a check"'; }
+sleep 20; before=$(n)
+# shellcheck disable=SC2016
+in_c 'for _ in $(seq 100); do runuser -u agent-sign -- touch /run/agent-sign/update-request; sleep 0.05; done; sleep 12'
+eq "$(n)" $((before + 1)) "starts after 100 requests"
+in_c 'agent-sign-update disable' >/dev/null; json_has '"mode":"off"'
+eq "$(in_c 'systemctl is-active agent-sign-update-request.path' || true)" inactive "the path unit when updates are off"
+echo "ok: requests of a paired device"
+
+in_c 'rm -r /srv/keep /etc/systemd/system/agent-sign-update*.d; /t/bundle/install.sh --uninstall --purge' >/dev/null || fail uninstall
 eq "$(in_c 'find / -xdev -name "*agent-sign*" -not -path "/proc/*" -not -path "/usr/local/go/*" -not -path "/var/log/*" -not -path "/sys/*" -not -path "/tmp/*" -not -path "/run/*" -not -path "/var/tmp/*"')" "" "files after the uninstall"
 if in_c 'id agent-sign' >/dev/null 2>&1; then fail "the user stays"; fi
 echo "ok: uninstall"

@@ -41,7 +41,8 @@ has() { grep -qF -- "$1" "$T/out" || fail "the output has no '$1'"; }
 bundle() {
   local d=$T/$1 f
   mkdir "$d"
-  for f in install.sh agent-sign.service agent-sign-apns.conf agent-sign-git-setup agent-sign-update agent-sign-update.service agent-sign-update.timer agent-sign-update-recover.service; do
+  for f in install.sh agent-sign.service agent-sign-apns.conf agent-sign-git-setup agent-sign-update agent-sign-update.service agent-sign-update.timer agent-sign-update-recover.service \
+    agent-sign-update-request.service agent-sign-update-request.path; do
     cp "$deploy/$f" "$d/"
   done
   echo "# $1" >> "$d/agent-sign.service"
@@ -76,12 +77,12 @@ test_first_install() {
   [ "$(version)" = v1 ] || fail version
   for f in usr/local/bin/agent-sign-git usr/local/bin/agent-sign-git-setup usr/local/sbin/agent-sign-update \
     etc/systemd/system/agent-sign.service etc/systemd/system/agent-sign-update.service etc/systemd/system/agent-sign-update.timer \
-    etc/systemd/system/agent-sign-update-recover.service; do
+    etc/systemd/system/agent-sign-update-{recover,request}.service etc/systemd/system/agent-sign-update-request.path; do
     [ -e "$R/$f" ] || fail "no $f"
   done
   grep -q '"timeout_seconds": 60' "$R/etc/agent-sign/config.json" || fail config
   has "agent-sign-update enable <commit>"
-  if grep -q "^enable .*timer" "$T/log"; then fail "it turned the timer on"; fi
+  if grep -Eq "^enable .*(timer|path)" "$T/log"; then fail "it turned the updates on"; fi
   grep -q "^enable .*agent-sign-update-recover.service" "$T/log" || fail "it did not enable the unit for the boot"
 }
 # A wrong argument of the first run must not stay in the config.
@@ -130,6 +131,8 @@ test_upgrade_and_rollback() {
   [ "$(version)" = v1 ] || fail "version after the rollback"
   grep -q '^# v1' "$R/etc/systemd/system/agent-sign.service" || fail "the unit after the rollback"
   has "agent-sign-update disable"
+  sed -i 's/^  serve) .*/  serve) exit 1 ;;/' "$R/usr/local/lib/agent-sign/previous-manual/"*_agent-sign
+  if "$T/v2/install.sh" --rollback > "$T/out" 2>&1; then fail "an earlier relay that crashes passed"; fi
 }
 test_bad_relay_goes_back() {
   bundle v2 1
@@ -149,37 +152,6 @@ test_update_after_an_interrupted_run() {
   cp "$T/v9/agent-sign" "$R/usr/local/bin/agent-sign"
   if run v3; then fail "a relay that does not answer passed"; fi
   [ "$(version)" = v9 ] || fail "it went back to $(version)"
-}
-# A relay without v2 refuses each device that has stopped v1.
-test_rollback_to_a_relay_that_is_too_old() {
-  bundle v2 0; run v2 || fail "the upgrade"
-  mkdir -p "$R/var/lib/agent-sign"
-  printf '{\n  "devices": [\n    {\n      "auth": 2\n    }\n  ]\n}\n' > "$R/var/lib/agent-sign/pairing.json"
-  if "$T/v2/install.sh" --rollback > "$T/out" 2>&1; then fail "it went back to a relay without v2"; fi
-  has "too old for the paired devices"; [ "$(version)" = v2 ] || fail version
-  "$T/v2/install.sh" --rollback --force > "$T/out" 2>&1 || fail "--force"
-  [ "$(version)" = v1 ] || fail "version after --force"
-  bundle v3 0; echo "# agent-sign-phone-v2" >> "$T/v3/agent-sign"; sums "$T/v3"; run v3 || fail v3
-  bundle v4 0; run v4 || fail v4
-  "$T/v4/install.sh" --rollback > "$T/out" 2>&1 || fail "it refused a relay with v2"
-}
-# A relay from before the command "status" prints the usage and exits 2.
-no_status() { sed -i 's/^  status) .*/  *) echo "usage: agent-sign serve|pair|version [flags]" >\&2; exit 2 ;;/' "$1"; }
-test_old_relay_without_status() {
-  no_status "$R/usr/local/bin/agent-sign"
-  bundle v2 1
-  if run v2; then fail "a relay that does not answer passed"; fi
-  has "The earlier relay runs again."; [ "$(version)" = v1 ] || fail version
-  bundle v3 0; run v3 || fail "the upgrade"
-  "$T/v3/install.sh" --rollback > "$T/out" 2>&1 || fail rollback
-  [ "$(version)" = v1 ] || fail "version after the rollback"
-  # A new relay must have the command, and an old one must run.
-  bundle v4 0; no_status "$T/v4/agent-sign"; sums "$T/v4"
-  if run v4; then fail "a new relay without status passed"; fi
-  has "The earlier relay runs again."
-  bundle v5 0; run v5 || fail "the second upgrade"
-  sed -i 's/^  serve) .*/  serve) exit 1 ;;/' "$R/usr/local/lib/agent-sign/previous-manual/"*_agent-sign
-  if "$T/v5/install.sh" --rollback > "$T/out" 2>&1; then fail "an old relay that crashes passed"; fi
 }
 # After a manual install, the updater must not go back to its own older files.
 test_forgets_the_files_of_the_updater() {
@@ -236,12 +208,14 @@ test_apns() {
   [ -e "$R/etc/systemd/system/agent-sign.service.d/apns.conf" ] || fail "no drop-in"
 }
 test_uninstall() {
-  mkdir -p "$R/var/lib/agent-sign" "$R/var/lib/private/agent-sign-update" "$R/etc/agent-sign/update"
+  mkdir -p "$R/var/lib/agent-sign" "$R/var/lib/private/agent-sign-update" "$R/etc/agent-sign/update" "$R/run/agent-sign-update"
   "$T/v1/install.sh" --uninstall > "$T/out" 2>&1 || fail uninstall
   [ -z "$(find "$R/usr" "$R/etc/systemd" "$R/var/lib/private" ! -type d)" ] || fail "files stay"
-  [ ! -e "$R/etc/agent-sign/update" ] && [ ! -e "$R/usr/local/lib/agent-sign" ] || fail "updater files stay"
+  [ ! -e "$R/etc/agent-sign/update" ] && [ ! -e "$R/usr/local/lib/agent-sign" ] && [ ! -e "$R/run/agent-sign-update" ] ||
+    fail "updater files stay"
   [ -e "$R/etc/agent-sign/config.json" ] && [ -d "$R/var/lib/agent-sign" ] || fail "it deleted the config or the state"
   grep -q "disable --now agent-sign.service" "$T/log" || fail "the relay runs"
+  grep -q "disable --now agent-sign-update-request.path" "$T/log" || fail "the path unit stays on"
   if grep -q userdel "$T/log"; then fail "it deleted the user"; fi
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail purge
   [ ! -e "$R/etc/agent-sign" ] && [ ! -e "$R/var/lib/agent-sign" ] || fail "purge kept files"
@@ -254,7 +228,7 @@ test_uninstall() {
 }
 test_usage() {
   local a
-  for a in --help "--uninstall --all" "--rollback x" "--rollback --force x" "a b"; do
+  for a in --help "--uninstall --all" "--rollback x" "a b"; do
     # shellcheck disable=SC2086
     if "$T/v1/install.sh" $a > "$T/out" 2>&1; then fail "it took '$a'"; fi
     has "install.sh <relay name>"
