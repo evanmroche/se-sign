@@ -110,6 +110,7 @@ case "$CA_KEY" in
   *,*) echo "Approve on any device that got the request. The first approval wins." ;;
   *) echo "Approve on the device that holds $CA_KEY: pick how long, then approve." ;;
 esac
+echo "The request shows this key: $(ssh-keygen -lf "$dir/key.pub" | awk '{print $2}')"
 "$SE_SIGN" cert -key "$CA_KEY" -in "$dir/key.pub" -out "$dir/key-cert.pub" -sock "$SOCK"
 # The signer writes the end time into the key ID: "se-sign <relay> req=<id> until=<unix>",
 # with " once" after it for a one-time certificate.
