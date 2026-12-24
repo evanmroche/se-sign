@@ -525,6 +525,7 @@ final class DeskTests: XCTestCase {
         try store.saveRelays([relay])
         try store.saveKeys([k, .init(name: "yk-git", line: absent, source: .agent)])
         let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: Auto(approve: true), transport: t)
+        desk.yubiKeyPlugged = { false } // a real YubiKey in this Mac would bring up the PIN card
 
         func commit(_ keyLine: String, _ msg: String) throws -> (Process, Pipe) {
             let repo = dir.appendingPathComponent("r-\(UUID().uuidString.prefix(4))").path
