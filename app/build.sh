@@ -138,6 +138,13 @@ if [ "$cmd" = check ]; then
   exit 0
 fi
 
+# --- Preconditions, the same for each command that needs them.
+case "$(xcode-select -p 2>/dev/null || true)" in
+  ''|*CommandLineTools*) die 10 "no full Xcode is selected. Install Xcode, then run: sudo xcode-select -s /Applications/Xcode.app" ;;
+esac
+xcode=$(xcodebuild -version 2>/dev/null) || die 10 "xcodebuild does not run. Open Xcode one time"
+xcode=$(sed -n -e '1s/^Xcode //p' -e 's/^Build version \(.*\)/(\1)/p' <<<"$xcode" | tr '\n' ' ' | sed 's/ $//')
+
 if [ "$cmd" = upload ]; then
   key_id=${AGENT_SIGN_ASC_KEY_ID:-} issuer=${AGENT_SIGN_ASC_ISSUER:-} want=${AGENT_SIGN_UPLOAD_SHA256:-}
   [ -n "$want" ] || { [ -t 0 ] && [ -t 2 ]; } || die 40 "no consent. Run the upload at a terminal, or from Agent Sign Desk"
@@ -169,7 +176,7 @@ print(d["version"], d["build"], d["commit"])' "$info")
     --api-key "$key_id" --api-issuer "$issuer" --output-format json </dev/null >"$tmp/altool" 2>&1 || true
   # altool can exit with 0 after a failure, so only its JSON counts. The first line of the result is
   # the exit code. The second is the delivery ID or the reason, without the key, its folder, or the issuer.
-  python3 -I - "$tmp/altool" "$API_PRIVATE_KEYS_DIR" "$key_id" "$issuer" >"$tmp/result" <<'PY'
+  python3 -I - "$tmp/altool" "$API_PRIVATE_KEYS_DIR" "$key_id" "$issuer" >"$tmp/result" <<'PY' || printf '43\naltool gave no answer that build.sh can read\n' >"$tmp/result"
 import json, re, sys
 path, folder, key_id, issuer = sys.argv[1:]
 text = open(path, errors="replace").read()
@@ -181,29 +188,42 @@ for m in re.finditer(r"^\{", text, re.M):  # log lines can stand before the JSON
         continue
     if "product-errors" in d or "success-message" in d:
         answer = d
-errors = answer.get("product-errors")
-if answer and not errors:
+# Apple does not document the shapes, so each value can be of another type.
+errors = answer.get("product-errors") or []
+if not isinstance(errors, list):
+    errors = [errors]
+if answer.get("success-message") and not errors:
+    details = answer.get("details")
+    delivery = details.get("delivery-uuid") if isinstance(details, dict) else details
     print(0)
-    print((answer.get("details") or {}).get("delivery-uuid", ""))
+    print(delivery if isinstance(delivery, str) and re.fullmatch(r"[0-9A-Za-z-]+", delivery) else "")
     sys.exit()
 
-def flat(e):
+def fields(e):
+    if not isinstance(e, dict):
+        e = {"message": e}
     info = e.get("user-info") or e.get("userInfo") or {}
-    own = [str(e.get("code")), e.get("message"), info.get("NSLocalizedFailureReason"), info.get("NSUnderlyingError")]
+    return e, info if isinstance(info, dict) else {"NSLocalizedFailureReason": info}
+
+def flat(e):
+    e, info = fields(e)
+    own = ["code=%s" % e.get("code"), e.get("message"), info.get("NSLocalizedFailureReason"), info.get("NSUnderlyingError")]
     own += ["%s=%s" % (k, info.get(k)) for k in ("code", "iris-code", "status")]
-    return " ".join(str(s) for s in own if s) + " " + " ".join(flat(u) for u in e.get("underlying-errors") or [])
+    below = e.get("underlying-errors") or []
+    return " ".join([str(s) for s in own if s] + [flat(u) for u in (below if isinstance(below, list) else [below])])
 
 rules = [
     (45, r"AGREEMENTS_MISSING|CONTRACT_NOT_VALID|required contracts"),
     (42, r"ATTRIBUTE\.INVALID\.DUPLICATE.*bundle version|bundle version.*ATTRIBUTE\.INVALID\.DUPLICATE|Redundant Binary Upload"),
-    (41, r"-19209\b|[Uu]nable to authenticate|NOT_AUTHORIZED|status=40[13]\b|FORBIDDEN|private key|AuthKey"),
-    (44, r"NSURLErrorDomain|^-(1001|1003|1004|1005|1009)\b|^5\d\d\b|status code: 5\d\d|status=5\d\d\b|timed out|offline|connection was lost"),
+    (41, r"-19209\b|[Uu]nable to authenticate|NOT_AUTHORIZED|status=40[13]\b|FORBIDDEN"
+         r"|Failed to load AuthKey|Could not locate the private key file|AuthKey_\w+\.p8\W+(could not be found|has no authentication key)"),
+    (44, r"NSURLErrorDomain|code=-(1001|1003|1004|1005|1009|1200)\b|(code=|status=|status code: )(429|5\d\d)\b"
+         r"|timed out|appears to be offline|connection was lost|[Cc]ould not connect to the server|SSL error"),
 ]
-whole = " ".join((" ".join(flat(e) for e in errors or []) or text).split())
+whole = " ".join((" ".join(flat(e) for e in errors) or text).split())
 print(next((code for code, rule in rules if re.search(rule, whole)), 43))
-first = (errors or [{"message": "altool gave no result"}])[0]
-info = first.get("user-info") or first.get("userInfo") or {}
-reason = " ".join(("%s. %s" % (first.get("message"), info.get("NSLocalizedFailureReason") or "")).split())
+first, info = fields((errors or ["altool gave no answer"])[0])
+reason = " ".join(("%s. %s" % (first.get("message") or "No message", info.get("NSLocalizedFailureReason") or "")).split())
 try:
     secrets = open("%s/AuthKey_%s.p8" % (folder, key_id)).read().split("\n")
 except OSError:
@@ -220,16 +240,12 @@ PY
     42) die 42 "Apple already has the build number $build: $text" ;;
     44) die 44 "Apple could not be reached. Try again with the same file: $text" ;;
     45) die 45 "an agreement in App Store Connect waits for the owner: $text" ;;
-    *) die 43 "Apple refused the package: $text" ;;
+    *)
+      case "$text" in "altool gave no answer"*) die 43 "$text" ;; esac
+      die 43 "Apple refused the package: $text" ;;
   esac
 fi
 
-# --- Preconditions, the same for each command that needs them.
-case "$(xcode-select -p 2>/dev/null || true)" in
-  ''|*CommandLineTools*) die 10 "no full Xcode is selected. Install Xcode, then run: sudo xcode-select -s /Applications/Xcode.app" ;;
-esac
-xcode=$(xcodebuild -version 2>/dev/null) || die 10 "xcodebuild does not run. Open Xcode one time"
-xcode=$(sed -n -e '1s/^Xcode //p' -e 's/^Build version \(.*\)/(\1)/p' <<<"$xcode" | tr '\n' ' ' | sed 's/ $//')
 case "$cmd" in
   archive|archive-check)
     echo "build.sh: Xcode $xcode"

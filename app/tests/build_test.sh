@@ -310,6 +310,10 @@ want 40 "not the one that has consent" "a changed package" upload "$T/changed.ip
 want 22 "cannot read" "no package" upload "$T/none.ipa"
 rm -rf "$T/dev.app"; fake_app "$T/dev.app"; touch "$T/dev.app/bad"; pack "$T/dev.app" "$T/dev.ipa"
 AGENT_SIGN_UPLOAD_SHA256=$(shasum -a 256 "$T/dev.ipa" | cut -d ' ' -f 1) want 22 "no good signature" "a package that fails its check" upload "$T/dev.ipa"; not_sent "a bad package"
+echo /Library/Developer/CommandLineTools > "$T/ctl/xcode"
+want 10 "no full Xcode" "no Xcode: upload" upload "$ipa"; not_sent "no Xcode"
+CI=true want 40 "no upload in CI" "in CI with no Xcode" upload "$ipa"
+store
 AGENT_SIGN_ASC_KEY_ID="" want 40 "no upload key" "no key ID" upload "$ipa"
 AGENT_SIGN_ASC_KEY_ID=../x want 40 "no upload key" "a key ID with a path" upload "$ipa"
 AGENT_SIGN_ASC_ISSUER="" want 40 "no upload key" "no issuer" upload "$ipa"
@@ -332,9 +336,51 @@ refused -1009 "The Internet connection appears to be offline." "" ''
 want 44 "Try again with the same file" "44: no network" upload "$ipa"
 refused 403 "You do not have required contracts to perform an operation" "" '"code": "FORBIDDEN_ERROR.CONTRACT_NOT_VALID", "status": "403"'
 want 45 "waits for the owner" "45: an agreement" upload "$ipa"
-: > "$T/ctl/altool"; want 43 "altool gave no result" "43: no answer from altool" upload "$ipa"
-refused 1 "No key in $keys/AuthKey_KEY123.p8 for $issuer: SECRETKEYTEXT" "" ''
-want 41 "Apple refused the key: No key in .../AuthKey_....p8 for ...: ..." "the key, its folder, and the issuer are not in the output" upload "$ipa"
+refused -1011 "Unable to upload archive." "Failed to load AuthKey file. The file 'AuthKey_KEY123.p8' could not be found in any of these locations: './private_keys'." ''
+want 41 "Apple refused the key" "41: no key file" upload "$ipa"
+refused -18000 "Could not locate the private key file: AuthKey_KEY123.p8" "" ''
+want 41 "Apple refused the key" "41: no key file, in an older Xcode" upload "$ipa"
+refused -18000 "Invalid value: the file AuthKey is used by another" "It has a private key." ''
+want 43 "Apple refused the package: Invalid value" "43: a package with the word AuthKey" upload "$ipa"
+refused -1 "Upload failed." "" '"code": "-1004"'
+want 44 "Try again with the same file" "44: a network code in the details" upload "$ipa"
+apple_says '{"product-errors": [{"code": -1, "message": "Upload failed.", "underlying-errors": [{"code": -1004, "message": "No."}]}]}'
+want 44 "Try again with the same file" "44: a network code in an error below" upload "$ipa"
+refused -1 "Upload failed." "Could not connect to the server." ''
+want 44 "Try again with the same file" "44: no connection" upload "$ipa"
+refused -1200 "An error has occurred" "" ''
+want 44 "Try again with the same file" "44: a TLS code" upload "$ipa"
+refused -1 "An SSL error has occurred" "" ''
+want 44 "Try again with the same file" "44: a TLS text" upload "$ipa"
+refused 429 "Rate limit exceeded" "" ''
+want 44 "Try again with the same file" "44: too many requests" upload "$ipa"
+refused 409 "The value 5000 is too high" "Code 1004 is offline content." '"status": "409"'
+want 43 "Apple refused the package" "43: numbers and words that look like a network error" upload "$ipa"
+
+# Answers with another shape, or with none.
+no_answer() { want 43 "build.sh: altool gave no answer" "43: $1" upload "$ipa"; }
+: > "$T/ctl/altool"; no_answer "no answer from altool"
+echo 'xcrun: error: unable to find utility "altool", not a developer tool or in PATH' > "$T/ctl/altool"; no_answer "no altool"
+apple_says '{"product-errors": []}'; no_answer "no errors and no success"
+python3 -c 'print("{\"product-errors\": [" + "{\"underlying-errors\": [" * 100000 + "]}" * 100000 + "]}")' > "$T/ctl/altool"; want 43 "build.sh: altool gave no answer that build.sh can read" "43: an answer that stops the parser" upload "$ipa"
+for e in '["text"]' '"text"' '{"message": "text"}' '[{"message": "text", "user-info": "more"}]' '[{"message": "text", "user-info": ["more"]}]' \
+  '[{"message": "text", "underlying-errors": ["more"]}]' '[{"message": "text", "underlying-errors": "more"}]' '[{"message": "text", "underlying-errors": [null, 7]}]'; do
+  apple_says '{"product-errors": '"$e"'}'
+  want 43 "build.sh: Apple refused the package: text." "43: the errors $e" upload "$ipa"
+done
+apple_says '{"product-errors": [{}]}'
+want 43 "Apple refused the package: No message." "43: an error with no message" upload "$ipa"
+apple_says '{"product-errors": [{"message": "text", "underlying-errors": ["The request timed out."]}]}'
+want 44 "Try again with the same file" "44: a text as the error below" upload "$ipa"
+apple_says '{"details": "3d0e58d4-3054", "success-message": "No errors"}'
+want 0 '{"delivery_id":"3d0e58d4-3054"}' "a success with a text as details" upload "$ipa"
+for d in null 7.5 '["x"]' '{"delivery-uuid": null}' '{"delivery-uuid": {"a": "b"}}' '"a \"quote\""'; do
+  apple_says '{"details": '"$d"', "success-message": "No errors"}'
+  want 0 '{"delivery_id":""}' "a success with the details $d" upload "$ipa"
+done
+
+refused 1 "Failed to load AuthKey file $keys/AuthKey_KEY123.p8 for $issuer: SECRETKEYTEXT" "" ''
+want 41 "Apple refused the key: Failed to load AuthKey file .../AuthKey_....p8 for ...: ..." "the key, its folder, and the issuer are not in the output" upload "$ipa"
 if grep -E "SECRETKEYTEXT|my keys|$issuer" "$T/out"; then bad "secrets in the output"; else ok "no secrets in the output"; fi
 no_files_left "a refused upload"
 
