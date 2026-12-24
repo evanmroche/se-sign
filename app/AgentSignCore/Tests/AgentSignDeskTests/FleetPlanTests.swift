@@ -192,24 +192,41 @@ final class FleetPlanTests: XCTestCase {
         check("rk1", .waiting, "The desk on that Mac", "agent-sign-desk local vm")
     }
 
+    /// What relay/deploy/agent-sign-update writes for a release that it skips from then on.
+    var skipped: String { "the relay at \(new) did not stay up. Rolled back. \(new) is skipped until a newer release." }
+
     func testRolledBackRelayIsNotAskedAgain() {
         step(relay())
-        let u = update("failed", target: new, error: "the new relay did not answer", checked: 2)
+        let u = update("failed", target: new, error: skipped, checked: 2)
         step(relay(.behind, u))
-        check("rk1", .failed, "did not keep the update: the new relay did not answer", "sudo agent-sign-update enable \(new)")
+        check("rk1", .failed, "vm did not keep the update: the relay at 1.5.0 did not stay up. Rolled back. 1.5.0 is skipped until a newer release",
+              "sudo agent-sign-update enable \(new)")
+        XCTAssertFalse(Plan.words(part()).contains(".."))
+        XCTAssertEqual(part().reason, .wentBack)
         XCTAssertNil(part().nextTry)
         XCTAssertEqual(step(relay(.behind, u), after: 86400), [])
         XCTAssertEqual(part().failures, 1, "the same failure counts once")
-        step(relay(.behind, update("building", target: new)))
+        // The updater looks at it again at each check, and that is no news.
+        step(relay(.behind, update("checking", checked: 2)))
         check("rk1", .failed, "did not keep")
         // The owner says so. The old answer is no news at first.
         XCTAssertTrue(Plan.retry("VM", in: &r))
         XCTAssertEqual(step(relay(.behind, u)), [.ask("rk1")])
         XCTAssertEqual(step(relay(.behind, u)), [])
         check("rk1", .updating, "Asked")
-        step(relay(.behind, u), after: 120)
+        // The relay starts its updater at most once in 10 minutes, so the old answer stays old.
+        XCTAssertEqual(step(relay(.behind, u), after: 640), [])
+        check("rk1", .updating, "Asked")
+        XCTAssertEqual(step(relay(.behind, u), after: 15), [.ask("rk1")])
+        step(relay(.behind, update("failed", target: new, error: skipped, checked: 3)))
         check("rk1", .failed, "did not keep")
-        // Root on the server allowed it again.
+        // Root on the server allowed it again, and its updater works.
+        for (state, want) in [("building", "Building"), ("installing", "Installing")] {
+            step(relay(.behind, update(state, target: new, checked: 3)))
+            check("rk1", .updating, want)
+        }
+        step(relay(.behind, update("failed", target: new, error: skipped, checked: 4)))
+        check("rk1", .failed, "did not keep")
         XCTAssertEqual(step(relay(.behind, update("idle", checked: 2))), [.ask("rk1")])
         step(relay(.behind, u))
         check("rk1", .failed, "did not keep")
@@ -221,8 +238,93 @@ final class FleetPlanTests: XCTestCase {
         XCTAssertEqual(step(relay(.behind, u), target: .init(commit: String(repeating: "c", count: 40), release: "1.6.0")), [.ask("rk1")])
     }
 
+    /// The updater skips or refuses these at each check. The words are in relay/deploy/agent-sign-update.
+    func testOnlyASkippedReleaseStops() {
+        for (text, want) in [(skipped, "1.5.0 is skipped"), ("skip \(new): it failed before, or you rolled it back", "you rolled it back"),
+                             ("skip \(new): you rolled it back", "you rolled it back"),
+                             ("refuse \(new): the installed commit \(old) is not in main of the source", "the installed commit aaaaaaa is not in main")] {
+            r = .init()
+            step(relay(.behind, update("failed", target: new, error: text)))
+            check("rk1", .failed, want, "sudo agent-sign-update enable \(new)")
+            XCTAssertNil(part().nextTry)
+        }
+        for (text, want) in [("could not get the Go toolchain or the modules for \(new). The next check tries again.", "could not get the Go toolchain or the modules for 1.5.0"),
+                             ("the build of \(new) failed.", "the build of 1.5.0 failed"), ("could not write the files of \(new). Nothing changed.", "could not write the files of 1.5.0. Nothing changed"),
+                             ("the install of \(new) was interrupted. The next check tries again.", "the install of 1.5.0 was interrupted"),
+                             ("skip \(new) for now: its build failed 3 times. The next try is after one day.", "skip 1.5.0 for now: its build failed 3 times. The next try is after one day"),
+                             ("the relay at \(new) did not stay up. It was down before too. Rolled back.", "the relay at 1.5.0 did not stay up. It was down before too. Rolled back")] {
+            r = .init()
+            step(relay())
+            let u = update("failed", target: new, error: text, checked: 2)
+            step(relay(.behind, u))
+            XCTAssertEqual(part().detail, "The update on vm failed: \(want)")
+            XCTAssertNil(part().next)
+            XCTAssertEqual(part().nextTry, now + 300)
+            Plan.updateAll(&r)
+            XCTAssertEqual(step(relay(.behind, u)), [.ask("rk1")], "Update everything tries it")
+        }
+        // The relay's own timer: the desk waits after that failure too.
+        r = .init()
+        step(relay(.behind, update("building", target: new)))
+        XCTAssertEqual(step(relay(.behind, update("failed", target: new, error: "the build of \(new) failed.", checked: 2))), [])
+        check("rk1", .failed, "the build of 1.5.0 failed")
+    }
+
+    /// The desk knows a release that the updater skips only by these words.
+    func testTheWordsOfTheUpdater() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../..").standardizedFileURL
+        guard let text = try? String(contentsOf: root.appendingPathComponent("relay/deploy/agent-sign-update"), encoding: .utf8) else { throw XCTSkip("not in a checkout") }
+        for words in ["$commit is skipped until a newer release.", "skip $newest: it failed before", "skip $base: you rolled it back", "die \"refuse $newest: ", "did not stay up."] {
+            XCTAssertTrue(text.contains(words), words)
+        }
+    }
+
+    /// The updater waited 30 minutes for the end of the requests, and ended. Nothing runs there.
+    func testABusyRelayIsAskedAgain() {
+        step(relay())
+        step(relay(.behind, update("waiting", target: new)), after: 1800)
+        check("rk1", .waiting, "when no request is open")
+        let u = update("waiting", target: new, error: "\(new) waits: the relay was busy (pending 1). The next check tries again.", checked: 2)
+        step(relay(.behind, u))
+        check("rk1", .failed, "vm was busy with requests")
+        XCTAssertEqual(step(relay(.behind, u), after: 299), [])
+        XCTAssertEqual(step(relay(.behind, u), after: 1), [.ask("rk1")])
+        // Another desk process sees only the end.
+        r = .init()
+        XCTAssertEqual(step(relay(.behind, u)), [.ask("rk1")])
+        automatic = false
+        r = .init()
+        XCTAssertEqual(step(relay(.behind, u)), [])
+        check("rk1", .needsYou, "is available")
+    }
+
+    func testARelayWithAnUnknownCommitIsNoFailure() {
+        var s = relay(.unknown)
+        s.looking = true
+        for auto in [true, false] {
+            automatic = auto
+            XCTAssertEqual(step(s, after: 3600), [])
+            check("rk1", .waiting, "Checking for a newer release")
+        }
+        // It installed the newer release after the desk asked for the older one.
+        automatic = true
+        r = .init()
+        step(relay())
+        XCTAssertEqual(step(s, after: 130), [])
+        check("rk1", .waiting, "Checking for a newer release")
+        XCTAssertEqual(step(s, desk()), [.installDesk], "it does not hold up the others")
+        // The desk looked, and still does not know the commit.
+        s.looking = false
+        XCTAssertEqual(step(s), [.ask("rk1")])
+        // Its updater works: that says more.
+        s.looking = true
+        s.update = update("building")
+        step(s)
+        check("rk1", .updating, "Building")
+    }
+
     func testRelayFailuresTryAgainLater() {
-        for (u, want) in [(update("failed", error: "git fetch failed", checked: 2), "git fetch failed"), (update("failed", checked: 2), "the check on vm failed"),
+        for (u, want) in [(update("failed", error: "git fetch failed", checked: 2), "git fetch failed"), (update("failed", checked: 2), "The check on vm failed"),
                           (update("not_release", checked: 2), "not a release"), (update("idle", checked: 2), "found no newer release")] {
             r = .init()
             step(relay())
@@ -673,6 +775,18 @@ final class FleetPlanTests: XCTestCase {
         """)
         step(relay(.behind, update("idle", mode: "off")), relay(.behind, update("idle", mode: "off"), id: "rk2"))
         XCTAssertEqual(Plan.overall(r, automatic: true), "Update 1.5.0: 0 of 2 done, 2 need you")
+        // A part that tries again by itself says when. Its line in the log does not.
+        r = .init()
+        step(relay())
+        step(relay(.behind, update("failed", error: "git fetch failed", checked: 2)))
+        let row = "The update on vm failed: git fetch failed", time = DeskState.Recent.timeFormat.string(from: now + 300)
+        XCTAssertTrue(Plan.report(r, automatic: true, now: now).hasSuffix("\(row). The next try is at \(time)"))
+        XCTAssertTrue(Plan.report(r, automatic: true, now: now + 300).hasSuffix(row))
+        XCTAssertTrue(Plan.report(r, automatic: false, now: now).hasSuffix(row), "no try starts by itself")
+        XCTAssertTrue(Plan.words(part()).hasSuffix(row))
+        automatic = false
+        step(relay(.behind, update("failed", error: "git fetch failed", checked: 2)), after: 300)
+        check("rk1", .failed, "git fetch failed", "Update everything")
         XCTAssertEqual(Plan.clean("a\r\n\n"), "a")
         XCTAssertEqual(Plan.clean(""), "")
         XCTAssertEqual(Plan.clean(String(repeating: "x", count: 500)).count, 200)

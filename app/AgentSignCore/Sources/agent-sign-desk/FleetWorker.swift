@@ -441,7 +441,12 @@ final class DeskFleet: FleetWorker {
         return await Task.detached { UpdateWorker.standing(src, k, commit: commit, target: t.commit) }.value
     }
 
-    func check() async { await updater.check() }
+    /// `Updater.check` does nothing while another check runs, and that one can be older than a release
+    /// that the owner asks for.
+    func check() async {
+        while updater.phase == .checking { try? await Task.sleep(nanoseconds: 200_000_000) }
+        await updater.check()
+    }
 
     /// Asks every relay at the same time.
     func phoneHold() async -> String? {
@@ -531,7 +536,7 @@ final class DeskFleet: FleetWorker {
             appleToken = nil
             let set = delivery
             guard set.auto, let key = try? P256.Signing.PrivateKey(pemRepresentation: UploadKey(dir: store.dir).open(nil)),
-                  let t = try? AppleConnect.token(key, id: set.keyID, issuer: set.issuer, paths: paths, now: now) else { return .inTestFlight(nil) }
+                  let t = try? AppleConnect.token(key, id: set.keyID, issuer: set.issuer, paths: paths, now: now) else { return .cannotAsk }
             return await AppleConnect().ask(paths, token: t)
         }
         return await AppleConnect().ask(paths, token: appleToken?.text ?? "")
