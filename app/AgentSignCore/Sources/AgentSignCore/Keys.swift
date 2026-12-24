@@ -29,6 +29,9 @@ public enum Keys {
 
     /// For tests: replace the keychain calls that can fail.
     static var copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
+    static var addItem: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemAdd
+    static var updateItem: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate
+    static var deleteItem: (CFDictionary) -> OSStatus = SecItemDelete
     static var createRandomKey: (CFDictionary, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> SecKey? = SecKeyCreateRandomKey
 
     /// Makes a new key. It replaces any key with the same name, or refuses to when `replacing`

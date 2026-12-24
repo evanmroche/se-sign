@@ -32,6 +32,11 @@ final class AppModel: ObservableObject {
     /// When stale relays were last sent the key set from `refresh`, so a relay that is down is
     /// tried once a minute, not on every refresh.
     private var lastStaleSync = Date.distantPast
+    private var lastTokenSync = Date.distantPast
+    private var tokenSyncRuns = false
+    /// Something changed while `syncTokens` ran.
+    private var tokenSyncAgain = false
+    private var asksChannel = false
     @Published var transportReady = Keys.exists(.transport)
     /// True when the transport key and at least one signing key exist, so the phone can pair.
     var keysReady: Bool { transportReady && !keys.isEmpty }
@@ -223,18 +228,40 @@ final class AppModel: ObservableObject {
         if ok { UIApplication.shared.registerForRemoteNotifications() }
     }
 
-    /// Sends the push token to each relay that does not have the current one.
+    private var bundleID: String { Bundle.main.bundleIdentifier ?? "" }
+
+    /// Sends the push token, the notification key, and the build to each relay that does not have
+    /// the current ones. One run at a time, so that a relay never keeps the older of two tokens.
     func syncTokens() async {
-        guard let token = Store.apnsToken else { return }
-        for r in Store.relays where Store.tokenSent[r.rk] != token {
-            do {
-                try await RelayClient(relay: r).sendToken(token, env: Store.apnsEnv)
-                var sent = Store.tokenSent
-                sent[r.rk] = token
-                Store.tokenSent = sent
-            } catch {
-                relayErrors[r.rk] = "Push token not sent: \(error)"
+        guard !tokenSyncRuns else {
+            tokenSyncAgain = true
+            return
+        }
+        tokenSyncRuns = true
+        defer { tokenSyncRuns = false }
+        repeat {
+            tokenSyncAgain = false
+            lastTokenSync = Date()
+            for r in Store.relays {
+                do {
+                    try await RelayClient(relay: r).syncPush(app: AppBuild.current, topic: bundleID)
+                } catch {
+                    relayErrors[r.rk] = "Push token not sent: \(error)"
+                }
             }
+        } while tokenSyncAgain
+        askChannel()
+    }
+
+    /// Asks Apple for the channel of this build when it is not known. Nothing waits for this: the
+    /// push token and the pairing must work without the answer.
+    private func askChannel() {
+        guard !asksChannel, !Store.relays.isEmpty, UIApplication.shared.applicationState == .active else { return }
+        asksChannel = true
+        Task {
+            let new = await AppBuild.askChannel()
+            asksChannel = false
+            if new { await syncTokens() }
         }
     }
 
@@ -262,7 +289,7 @@ final class AppModel: ObservableObject {
         }
         do {
             let res = try await RelayClient(relay: relay).pair(code: link.code, device: UIDevice.current.name,
-                                                               apnsToken: Store.apnsToken ?? "", apnsEnv: Store.apnsEnv,
+                                                               apnsToken: "", apnsEnv: Store.apnsEnv,
                                                                keys: keys, transportKey: transport)
             // The relay must say the same rk that the link's key gives.
             guard res.rk == relay.rk else { return "The relay answered with another identity (\(res.rk))." }
@@ -270,14 +297,13 @@ final class AppModel: ObservableObject {
             // A key change while the pairing waited went to the other relays only. Send this
             // relay the newest set on the next refresh.
             if keyLines() != keys { Store.setKeysStale(true, rk: relay.rk) }
-            if let t = Store.apnsToken {
-                var sent = Store.tokenSent
-                sent[relay.rk] = t
-                Store.tokenSent = sent
-            }
+            RelayClient.forgetPush(relay.rk)
             Store.log("Paired \(relay.name)")
-            if let notice = res.updateNotice { Store.log(notice) }
+            for notice in [res.updateNotice, RelayStatus.Push.notice(res.push, relay: relay.name, app: bundleID)] {
+                if let notice { Store.log(notice) }
+            }
             reload()
+            await syncTokens()
             await refresh()
             return nil
         } catch {
@@ -287,6 +313,7 @@ final class AppModel: ObservableObject {
 
     func forget(_ r: Relay) {
         Store.forget(r)
+        RelayClient.forgetPush(r.rk)
         Store.log("Forgot \(r.name)")
         reload()
     }
@@ -313,6 +340,8 @@ final class AppModel: ObservableObject {
         }
         pending = all.sorted { $0.request.created < $1.request.created }
         history = Store.history
+        // A relay can drop the token, or start to take a notification key, while the app is open.
+        if Date().timeIntervalSince(lastTokenSync) >= 60 { await syncTokens() }
     }
 
     func open(_ p: Pending) {

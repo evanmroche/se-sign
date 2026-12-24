@@ -49,12 +49,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// also sweep expired banners whenever they run.
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        guard let rid = userInfo["clear"] as? String, let rk = userInfo["rk"] as? String,
-              Store.relay(rk: rk) != nil else {
+        guard case .ended(let relay, let rid) = PushWire.open(userInfo) else {
             completionHandler(.noData)
             return
         }
-        Banners.remove(rid: rid, rk: rk) {
+        Banners.remove(rid: rid, rk: relay.rk) {
             Banners.sweepExpired { completionHandler(.newData) }
         }
     }
@@ -68,9 +67,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// A tap on the banner opens the request in the app.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let info = response.notification.request.content.userInfo
-        if let rid = info["rid"] as? String, let rk = info["rk"] as? String {
-            Task { @MainActor in AppModel.shared.open(rid: rid, rk: rk) }
+        if case .request(let relay, let rid, _) = PushWire.open(response.notification.request.content.userInfo) {
+            Task { @MainActor in AppModel.shared.open(rid: rid, rk: relay.rk) }
         }
         completionHandler()
     }
