@@ -315,7 +315,16 @@ final class AppModel: ObservableObject {
         Store.forget(r)
         RelayClient.forgetPush(r.rk)
         Store.log("Forgot \(r.name)")
+        dropForgotten()
         reload()
+    }
+
+    /// Removes the requests and the errors of relays that are no longer paired. A call that was
+    /// under way can bring one back after the owner forgot the relay.
+    private func dropForgotten() {
+        let paired = Set(Store.relays.map(\.rk))
+        pending.removeAll { !paired.contains($0.relay.rk) }
+        for rk in relayErrors.keys where !paired.contains(rk) { relayErrors[rk] = nil }
     }
 
     // MARK: Requests
@@ -339,6 +348,7 @@ final class AppModel: ObservableObject {
             }
         }
         pending = all.sorted { $0.request.created < $1.request.created }
+        dropForgotten()
         history = Store.history
         // A relay can drop the token, or start to take a notification key, while the app is open.
         if Date().timeIntervalSince(lastTokenSync) >= 60 { await syncTokens() }
