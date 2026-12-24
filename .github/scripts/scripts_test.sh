@@ -8,6 +8,7 @@ done
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 unset SSH_AUTH_SOCK
+home=$HOME
 export HOME=$T GIT_CONFIG_GLOBAL=$T/gitconfig GIT_CONFIG_NOSYSTEM=1
 git config --global user.name Test
 git config --global user.email test@example.com
@@ -50,12 +51,15 @@ chmod -x a_test.sh
 want 1 "not executable" "shell-tests.sh refuses a test that it cannot run" "$here/shell-tests.sh"
 
 if command -v go >/dev/null; then
+  # Go gets the real HOME. In a new one it downloads modules in the background, also after the test
+  # ends. Those files are read-only, so the rm at the end fails.
   repo
-  want 1 "found no Fuzz tests" "fuzz.sh fails with no tests" "$here/fuzz.sh" 1x
+  HOME=$home want 1 "found no Fuzz tests" "fuzz.sh fails with no tests" "$here/fuzz.sh" 1x
   mkdir m
-  printf 'module example.com/m\n\ngo 1.24\n' > m/go.mod
+  # Each Go takes this old version. For a newer one, Go can download a toolchain.
+  printf 'module example.com/m\n\ngo 1.18\n' > m/go.mod
   printf 'package m\nimport "testing"\nfunc FuzzOne(f *testing.F) { f.Fuzz(func(t *testing.T, b []byte) {}) }\nfunc FuzzOneMore(f *testing.F) { f.Fuzz(func(t *testing.T, b []byte) { t.Fatal("found") }) }\n' > m/m_test.go
-  want 1 "FAIL: FuzzOneMore." "fuzz.sh runs each test and names the one that fails" "$here/fuzz.sh" 1x
+  HOME=$home want 1 "FAIL: FuzzOneMore." "fuzz.sh runs each test and names the one that fails" "$here/fuzz.sh" 1x
 fi
 
 repo
