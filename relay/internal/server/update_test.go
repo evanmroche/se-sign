@@ -69,17 +69,17 @@ func TestStatus(t *testing.T) {
 
 func TestUpdateInfo(t *testing.T) {
 	h, phone, _ := updaterSetup(t, "")
-	unreadable := UpdateInfo{Mode: "off", State: "idle", Error: "the relay cannot read the state of the updater"}
+	unreadable := UpdateInfo{Mode: "off", State: "idle", Error: badUpdateState}
 	for text, want := range map[string]UpdateInfo{
 		`{"mode":"off","state":"idle"}`: {Mode: "off", State: "idle"},
 		`{"mode":"on","state":"failed","error":"the build\nfailed","checked":5,"later":1}`: {Mode: "on", State: "failed", Error: "the build failed", Checked: 5},
 		`{"mode":"on","state":"failed","error":"` + strings.Repeat("x", 300) + `"}`:        {Mode: "on", State: "failed", Error: strings.Repeat("x", 200) + "..."},
-		``:                                unreadable,
-		`{"mode":"on","state":"id`:        unreadable,
-		`{"mode":"on"}`:                   unreadable,
-		`{"mode":"on","state":"dancing"}`: unreadable,
-		`{"mode":"yes","state":"idle"}`:   unreadable,
-		`{"mode":"local","state":"idle"}`: unreadable,
+		``:                         unreadable,
+		`{"mode":"on","state":"id`: unreadable,
+		`{"mode":"on"}`:            unreadable,
+		`{"mode":"on","state":"dancing","error":"x"}`:   {Mode: "on", State: "checking", Error: "x"},
+		`{"mode":"yes","state":"idle"}`:                 unreadable,
+		`{"mode":"local","state":"idle"}`:               unreadable,
 		`{"mode":"on","state":"idle","checked":"soon"}`: unreadable,
 	} {
 		setState(t, h, text)
@@ -151,6 +151,12 @@ func TestUpdateStartsTheUpdater(t *testing.T) {
 	if !ask(200) {
 		t.Fatal("no start after a failed one")
 	}
+	// A state that this relay does not know does not turn updates off.
+	now = now.Add(updateEvery)
+	setState(t, h, `{"mode":"on","state":"rolling_back"}`)
+	if !ask(200) {
+		t.Fatal("no start with an unknown state")
+	}
 }
 
 func TestUpdateRefusals(t *testing.T) {
@@ -170,13 +176,20 @@ func TestUpdateRefusals(t *testing.T) {
 	setState(t, h, `{"mode":"off","state":"idle"}`)
 	st, b = h.doAs(desk, "POST", "/v1/update", nil)
 	refused("off", 409, "agent-sign-update enable", st, b)
+	setState(t, h, `{"mode":"off","state":"failed","error":"the build failed"}`)
+	st, b = h.doAs(desk, "POST", "/v1/update", nil)
+	refused("off after a failure", 409, "agent-sign-update enable", st, b)
+	// A file that the relay cannot use does not say that updates are off.
+	setState(t, h, `{"mode":"on","sta`)
+	st, b = h.doAs(desk, "POST", "/v1/update", nil)
+	refused("a broken file", 500, badUpdateState+". Run on the server: sudo agent-sign-update now", st, b)
 	h.s.UpdateState = ""
 	st, b = h.doAs(desk, "POST", "/v1/update", nil)
 	refused("local", 409, "Desk", st, b)
 	if _, err := os.Stat(h.s.UpdateRequest); err == nil {
 		t.Fatal("a refused call started the updater")
 	}
-	if n := strings.Count(h.logs.String(), `update refused: device="desk"`); n != 2 {
+	if n := strings.Count(h.logs.String(), `update refused: device="desk"`); n != 4 {
 		t.Fatalf("%d journal lines", n)
 	}
 }

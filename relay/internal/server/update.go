@@ -23,6 +23,9 @@ const (
 // updateStates are the states that the updater can report.
 var updateStates = []string{"idle", "checking", "building", "waiting", "installing", "failed", "not_release"}
 
+// badUpdateState is UpdateInfo.Error when the state file is there, but the relay cannot use it.
+const badUpdateState = "the relay cannot read the state of the updater"
+
 // updateEvery is the least time between two starts of the updater.
 const updateEvery = 10 * time.Minute
 
@@ -46,7 +49,8 @@ type Status struct {
 	Devices  []DeviceVersion `json:"devices"`
 }
 
-// DeviceVersion is what a paired device said it runs, and when it last called.
+// DeviceVersion is what a paired device said it runs, and when it last called. A Seen before
+// Status.Started comes from pairing.json: the device can have called later than that.
 type DeviceVersion struct {
 	Device  string `json:"device"`
 	Version string `json:"version"`
@@ -64,8 +68,8 @@ func (s *Server) status() Status {
 	return st
 }
 
-// updateInfo reads the updater's state. No file means that updates are off. A bad file counts as
-// off too, with the reason in Error: the relay must work without the updater.
+// updateInfo reads the updater's state. No file means that updates are off. A bad file gives the
+// same mode, with badUpdateState in Error: the relay must work without the updater.
 func (s *Server) updateInfo() UpdateInfo {
 	if s.UpdateState == "" {
 		return UpdateInfo{Mode: updateLocal, State: "idle"}
@@ -79,9 +83,13 @@ func (s *Server) updateInfo() UpdateInfo {
 	if err == nil {
 		err = json.Unmarshal(b, &u)
 	}
-	if err != nil || (u.Mode != updateOn && u.Mode != updateOff) || !slices.Contains(updateStates, u.State) {
-		off.Error = "the relay cannot read the state of the updater"
+	if err != nil || (u.Mode != updateOn && u.Mode != updateOff) || u.State == "" {
+		off.Error = badUpdateState
 		return off
+	}
+	if !slices.Contains(updateStates, u.State) {
+		// A later updater can have more states. The devices know only these.
+		u.State = "checking"
 	}
 	u.Target, u.Error = clip(u.Target, 64), oneLine(u.Error)
 	return u
@@ -94,16 +102,19 @@ func (s *Server) handleUpdate(w http.ResponseWriter, path string, dev *Device, b
 		s.fail(w, path, http.StatusBadRequest, "the body must be empty")
 		return
 	}
-	why := ""
-	switch s.updateInfo().Mode {
-	case updateLocal:
+	why, code := "", http.StatusConflict
+	switch u := s.updateInfo(); {
+	case u.Mode == updateLocal:
 		why = "Agent Sign Desk on this Mac updates this relay"
-	case updateOff:
+	case u.Error == badUpdateState:
+		// Updates can be on, so this is not the refusal below. A check writes the file again.
+		why, code = badUpdateState+". Run on the server: sudo agent-sign-update now", http.StatusInternalServerError
+	case u.Mode == updateOff:
 		why = "automatic updates are off on this server. Turn them on there: sudo agent-sign-update enable <commit>"
 	}
 	if why != "" {
 		s.Log.Printf("update refused: device=%q: %s", dev.Device, why)
-		s.fail(w, path, http.StatusConflict, why)
+		s.fail(w, path, code, why)
 		return
 	}
 	if err := s.startUpdate(dev); err != nil {
