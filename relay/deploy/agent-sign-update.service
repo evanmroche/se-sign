@@ -11,11 +11,15 @@
 #             restarts the relay, and rolls back if the relay does not stay up.
 #   finish    always runs, also after a failure or a stop. It rolls back an interrupted install and
 #             records the result for "agent-sign-update status".
+# A kill of this service can also kill "finish". Some Linux kernels (6.14 to 7.1, for example) kill each
+# new process of a service after "systemctl kill -s KILL". So OnFailure= starts
+# agent-sign-update-recover.service, which rolls back in a service of its own.
 [Unit]
 Description=Agent Sign relay update from signed commits
-After=network-online.target
+After=network-online.target agent-sign-update-recover.service
 Wants=network-online.target
 ConditionPathExists=/etc/agent-sign/update/source
+OnFailure=agent-sign-update-recover.service
 
 [Service]
 Type=oneshot

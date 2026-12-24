@@ -17,6 +17,8 @@ tmp=$(mktemp -d)
 cleanup() {
   "${docker[@]}" rm -f "$name" >/dev/null 2>&1 || true
   "${docker[@]}" rmi "$name" >/dev/null 2>&1 || true
+  # The files in a Go module cache are read-only.
+  chmod -R u+w "$tmp" 2>/dev/null || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -170,15 +172,26 @@ echo "ok: relay stopped in the check"
 
 crash_on
 E=$(commit "Agent Sign release: crashes, and the updater is killed")
-wait_for_swap
-in_c 'systemctl kill -s KILL agent-sign-update'
-for _ in $(seq 60); do
-  [ "$(in_c 'systemctl show -p ActiveState --value agent-sign-update')" != failed ] || break
-  sleep 1
+# Some kernels kill "finish" too. The second round does that on each kernel.
+# shellcheck disable=SC2016 # the shell in the container expands it
+kill_finish='[Service]\nExecStopPost=\nExecStopPost=+/bin/sh -c "kill -KILL $$$$"\n'
+for round in "killed install" "killed install, and a killed finish"; do
+  in_c 'rm /etc/agent-sign/update/last-check'
+  wait_for_swap
+  in_c 'systemctl kill -s KILL agent-sign-update'
+  # "finish" or agent-sign-update-recover.service rolls back, and then the relay starts.
+  for _ in $(seq 60); do
+    if [ "$(in_c 'systemctl show -p ActiveState --value agent-sign-update')" = failed ] &&
+      in_c "grep -qs 'the install of $E was interrupted' /etc/agent-sign/update/last-check" &&
+      [ "$(answers)" = "pending 0" ]; then break; fi
+    sleep 1
+  done
+  eq "$(installed)" "$C" "$round: installed"; eq "$(answers)" "pending 0" "$round: relay"
+  status_has "the install of $E was interrupted"
+  echo "ok: $round"
+  in_c "printf '$kill_finish' > /etc/systemd/system/agent-sign-update.service.d/kill.conf && systemctl daemon-reload"
 done
-eq "$(installed)" "$C" "installed after a kill"; eq "$(answers)" "pending 0" "relay after a kill"
-status_has "the install of $E was interrupted"
-echo "ok: killed install"
+in_c 'rm /etc/systemd/system/agent-sign-update.service.d/kill.conf && systemctl daemon-reload'
 
 wait_for_swap
 "${docker[@]}" kill "$name" >/dev/null
