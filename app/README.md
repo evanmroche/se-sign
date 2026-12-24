@@ -2,7 +2,7 @@
 
 The app holds the Secure Enclave keys, pairs with relays, and shows each request in the long-press
 view of its notification. Agent Sign Desk does the same on a Mac, with a YubiKey or the Mac's Secure
-Enclave. The contract with the relay is [../docs/design.md](../docs/design.md). Upgrades, lost
+Enclave. The contract with the relay is [../docs/design.md](../docs/design.md). Updates, TestFlight, lost
 devices, and troubleshooting are in [../docs/operations.md](../docs/operations.md).
 
 ## Layout
@@ -13,9 +13,10 @@ devices, and troubleshooting are in [../docs/operations.md](../docs/operations.m
 | `AgentSignCore/Sources/AgentSignCore/Methods/` | One `RequestCheck` per method (`login`, `git`, `ssh-ca`). See "Adding a method" in the design. |
 | `AgentSignCore/Sources/agent-sign-desk/` | Agent Sign Desk: the menu bar app, its command line, and its updater. |
 | `App/` | The app: waiting requests, relays, keys, trusted hosts, history. |
-| `Service/` | Notification service extension: fetches and checks the request, writes the banner. |
+| `Service/` | Notification service extension: opens the sealed push, fetches and checks the request, writes the banner. |
 | `Content/` | Notification content extension: the card, Approve with Face ID, Deny. |
 | `desk/` | The scripts and files that bundle and install Agent Sign Desk. |
+| `build.sh`, `check-app.sh` | Build, install, check, and upload the iPhone app. |
 
 ## Build and install (on the Mac)
 
@@ -29,7 +30,11 @@ Each developer's settings live in one file, `~/.config/agent-sign/build.env` (or
 | `AGENT_SIGN_APP_GROUP` | no | `group.<AGENT_SIGN_BUNDLE_ID>` | The App Group of the app and its extensions |
 | `AGENT_SIGN_KEY_PREFIX` | no | `<AGENT_SIGN_BUNDLE_ID>` | The first part of the Secure Enclave key tags (`<prefix>.login`, `.git`, `.ssh-ca`, `.transport`). Do not change it after you make keys on a phone. |
 | `AGENT_SIGN_URL_SCHEME` | no | `agentsign` | Another scheme for pairing links. The app takes links with this scheme and with `agentsign`. The relay writes `agentsign://` links. |
-| `AGENT_SIGN_DEVICE` | no | | Your iPhone's UDID, for `install` (`xcrun devicectl list devices`) |
+| `AGENT_SIGN_DEVICE` | no | | Your iPhone's UDID, for an install from Xcode (`xcrun devicectl list devices`) |
+| `AGENT_SIGN_PROFILE_APP`, `AGENT_SIGN_PROFILE_SERVICE`, `AGENT_SIGN_PROFILE_CONTENT` | for TestFlight | | The name or UUID of the App Store profile of the app and of each extension |
+| `AGENT_SIGN_APPLE_ID` | for TestFlight | | The number of the app in App Store Connect (App Information, Apple ID) |
+
+None of these is a secret. Never put a key, an issuer ID, or a password in this file.
 
 ```bash
 mkdir -p ~/.config/agent-sign
@@ -37,21 +42,47 @@ cp app/build.env.example ~/.config/agent-sign/build.env   # then put in your own
 ./install.sh --phone    # from the repo root: checks the tools, builds, and installs on AGENT_SIGN_DEVICE
 ```
 
-`./install.sh --phone` runs `app/build.sh install`. For other builds, call `build.sh` directly:
+`./install.sh --phone` runs `app/build.sh install`. All commands of `build.sh`:
 
-```bash
-app/build.sh            # signed build for a generic iOS device
-app/build.sh sim        # unsigned simulator build (CI; uses build.env.example with no dotfile)
-```
+| Command | What it does |
+|---------|--------------|
+| `app/build.sh` | Signed build for a generic iOS device |
+| `app/build.sh install` | Signed build, then the install on `AGENT_SIGN_DEVICE` |
+| `app/build.sh sim` | Unsigned simulator build. With no settings file, it uses `build.env.example`. |
+| `app/build.sh package <dir>` | Signed build at low priority. Writes `<dir>/AgentSign.app`. The desk uses it. |
+| `app/build.sh deploy <app>` | Installs a built app on `AGENT_SIGN_DEVICE` |
+| `app/build.sh archive <dir>` | Build for the App Store. Writes `<dir>/AgentSign.ipa` and `<dir>/build.json`. It sends nothing. |
+| `app/build.sh archive-check` | The same build, unsigned, with `build.env.example` |
+| `app/build.sh check <app or ipa> [--unsigned]` | Runs `check-app.sh` with your settings |
+| `app/build.sh upload <ipa>` | Checks the package, then sends it to App Store Connect. It always stops in CI. |
 
-`build.sh` needs XcodeGen (`brew install xcodegen`). It exports the values, runs
-`xcodegen generate`, and builds with `-allowProvisioningUpdates`. Extra arguments go to
-`xcodebuild`, for example `app/build.sh build -configuration Release`. The first signed build
-registers the App Group and the bundle IDs with your team. Debug builds use the development
-APNs server. Release builds (TestFlight) use production.
+`app/build.sh --help` lists the exit codes. The last line on stderr after a failure is the reason.
 
-An app from Xcode stops when its provisioning profile ends, one year with a paid account. Install it
-again before that. The keys stay on the phone.
+- The script needs XcodeGen (`brew install xcodegen`). Extra arguments of `build`, `install`, `sim`, and
+  `package` go to `xcodebuild`, for example `app/build.sh build -configuration Release`.
+- The first signed build registers the App Group and the bundle IDs with your team.
+- Debug and Release use Apple's sandbox for push. Only the configuration `Store`, which `archive` uses,
+  has production push.
+- The app is for the iPhone only, not for the iPad or the Mac.
+- An app from Xcode stops when its provisioning profile ends, one year with a paid account. Install it
+  again before that. The keys stay on the phone.
+
+### For TestFlight
+
+Agent Sign Desk does these steps for you
+([../docs/operations.md](../docs/operations.md#the-iphone-app-through-testflight)). By hand:
+
+- `archive` needs Xcode 26, an Apple Distribution identity, and three App Store profiles that work for
+  more than 7 days. It also needs a commit with a release version and a clean checkout with its whole
+  history.
+- The build number is `<commits>.<rebuild>`. `AGENT_SIGN_REBUILD` sets the part after the period. For a
+  tree with no history, `AGENT_SIGN_BUILD` sets the whole number.
+- `upload` needs `AGENT_SIGN_ASC_KEY_ID`, `AGENT_SIGN_ASC_ISSUER`, and `API_PRIVATE_KEYS_DIR`, the absolute
+  path of the folder with `AuthKey_<key ID>.p8`. At a terminal, you type the build number to agree.
+  `AGENT_SIGN_UPLOAD_SHA256` with the hash of the file does the same for a program.
+- After exit code 44, try again with the same file. After 43 with `altool gave no answer`, the result is
+  not known: look in App Store Connect first.
+- Exit code 0 with an empty `delivery_id` means that the upload worked, but Apple's tool gave no ID.
 
 ## On the iPhone
 
@@ -65,6 +96,8 @@ again before that. The keys stay on the phone.
 - **Send keys again** (hold a relay) sends the key set to all relays.
 - **Forget** (swipe a relay) removes the relay from the phone only. Run `agent-sign unpair` on the
   relay too.
+- After an install of a new version, open the app once. Each relay then gets the version, the push
+  address, and the notification key.
 
 ## Tests
 
@@ -73,7 +106,7 @@ cd app/AgentSignCore
 swift test
 ```
 
-This runs `AgentSignCoreTests` and `AgentSignDeskTests` (the updater). `app/desk/check.sh` runs them,
+This runs `AgentSignCoreTests` and `AgentSignDeskTests` (the updates). `app/desk/check.sh` runs them,
 renders the desk's cards to PNG files, and builds the app for the simulator.
 
 The end-to-end test runs against the real relay when both binaries are built:
@@ -270,34 +303,36 @@ runs it at login. It never shows in the Dock. It lives in the menu bar, like Tai
 
 ### Updates
 
-The desk updates from its source. There are no release downloads.
+[../docs/operations.md](../docs/operations.md#update) says how to update every part with the desk, and
+which commits count as a release. This section says how the desk works. It builds everything from
+source. There are no release downloads.
 
-- **Install updates automatically** is off by default. Turn it on in Settings or in the menu.
-- When it is on, the desk checks 60 seconds after it starts, then every 6 hours. After a failed
-  check it tries again after 5 minutes, then twice as long each time, up to 6 hours.
+- The desk checks 60 seconds after it starts, then every 6 hours. After a failed check it tries again
+  after 5 minutes, then twice as long each time, up to 6 hours.
+- **Install updates automatically** is off by default. Turn it on in Settings or in the menu. When it is
+  off, the desk checks and shows what is behind, but installs nothing by itself.
 - **Check for updates** works with the setting on or off. It offers **Install and restart** when a
-  newer release passes the checks.
+  release changes the desk. That button updates every part, the relays first.
+- After its start, the desk installs nothing on this Mac before one good check.
 - Updates need an install with `./install.sh --mac`. It writes the clone, the branch, and the
   installed commit to `source.json`, and copies `allowed_signers` of HEAD next to it. This copy is
-  the pinned file. Both are in `~/.config/agent-sign/desk/`.
+  the pinned file.
 - The clone needs a remote that git can read with no Agent Sign approval. The updater never uses a
   relay's agent socket. With `agent-sign-mac on`, use an https remote.
 
-#### What the desk installs
+These files are in `~/.config/agent-sign/desk/`:
 
-A check runs `git fetch` in the clone and looks at the newest commit of the branch only. The desk
-installs it when all of these are true:
+| File | What |
+|------|------|
+| `source.json`, `allowed_signers` | The source, and the pinned keys |
+| `rollout.json` | The state of each part. An update goes on after a restart. |
+| `update-requests` | What the command line asked. The desk takes it and removes it. |
+| `update-script` | It exists only while a script of an update runs |
+| `iphone/` | A built iPhone app that waits |
+| `phone-delivery.json` | How the iPhone gets a new version |
+| `upload-key.sealed`, `upload-key.wrap` | The sealed upload key. Only this Mac can open it. |
 
-- Its subject starts with `Agent Sign release: ` and has text after it. Any other signed commit shows
-  `The newest commit abc1234 is not a release`. That is no error.
-- It follows the installed commit. When somebody rewrote the branch, the desk refuses the update.
-- A key in the pinned `allowed_signers` signed it with SSH. The desk never uses the file in the
-  clone for this check.
-- The commit object is at most 1 MiB.
-
-So a normal commit on top of a release hides that release until the next one.
-
-#### How it installs
+#### How it installs itself
 
 1. It builds the commit from a clean extract (`git archive`), not from your working tree.
 2. It checks the bundle ID, the commit in the app, and the code signature. It starts the new app
@@ -318,30 +353,24 @@ The new app can crash 3 times in a row before that, with less than 5 minutes bet
 Then the next start puts the previous app back. A start after **Quit** or a logout does not count.
 
 Automatic checks then skip that commit, and Settings shows `Skipped <commit>: it crashed at launch`.
-**Check for updates** offers it again, with a warning. A newer release or `./install.sh --mac`
-clears the mark.
+**Check for updates** offers it again, with a warning. So does `agent-sign-desk update retry desk`. A newer
+release or `./install.sh --mac` clears the mark.
 
 #### Messages in Settings
 
 | Message | What to do |
 |---------|------------|
 | `Installed app and source.json disagree` | Nothing. The desk checks against the commit of the installed app. |
-| `iPhone app: rebuild with ./install.sh --phone` | The iPhone app's files changed after the last phone build. Build it again. |
+| `iPhone app: ...` | The state of the iPhone row, and the next step. `agent-sign-desk update` shows all rows. |
 | `This version has a new LaunchAgent` | Run `./install.sh --mac` in the clone |
 | `The trusted signing keys are not the ones in this version's allowed_signers` | Sign the next release with a key that is in both files |
 | the same, `and they do not verify this version` | Run `./install.sh --mac --repin`, but only if you trust that version |
 
 `~/Library/Logs/agent-sign-desk.log` has one `update:` line for each step.
 
-#### Signing keys and releases
-
-- [../CONTRIBUTING.md](../CONTRIBUTING.md) has the steps to make a release.
-- "Replace a key" in [../docs/operations.md](../docs/operations.md) says how to add or revoke a key
-  in `allowed_signers`.
-- When `./install.sh --mac` finds a pinned file that does not verify HEAD, that file stays, and the
-  script shows a warning. `--repin` pins the `allowed_signers` of a HEAD that you trust.
-- The signature does not bind a commit to `main`. Whoever controls the remote can offer any newer
-  release that you signed, and can hold updates back. Protect `main`, or keep the setting off.
+When `./install.sh --mac` finds a pinned file that does not verify HEAD, that file stays, and the script
+shows a warning. `--repin` pins the `allowed_signers` of a HEAD that you trust. "Replace a key" in
+[../docs/operations.md](../docs/operations.md#replace-a-key) says how to add or revoke a key.
 
 ### The YubiKey as a certificate authority
 
@@ -369,6 +398,9 @@ line of `/etc/agent-sign/ca.fp`. On the relay's machine, `AGENT_SIGN_CA_KEY=yk-c
 ~/.local/bin/agent-sign-desk list
 ~/.local/bin/agent-sign-desk try               # opens the approval window with a sample, signs nothing
 ~/.local/bin/agent-sign-desk show              # shows the window of the running desk
+~/.local/bin/agent-sign-desk trust SHA256:<fp> <name>    # names a host key
+~/.local/bin/agent-sign-desk update            # the version and the state of every part
+~/.local/bin/agent-sign-desk phone             # how the iPhone gets a new version
 # on the relay's machine, to sign every commit with the YubiKey and never the phone:
 git config user.signingkey "key::$(SSH_AUTH_SOCK=/run/agent-sign/agent.sock ssh-add -L | grep ' yubikey-yk-git$')"
 git config --unset agent-sign.prefer
@@ -378,9 +410,8 @@ git config --unset agent-sign.prefer
 each git request.
 
 The desk keeps its state (paired relays, keys, host pins, the transport key, the device name, the
-icons) in `~/.config/agent-sign/desk`, mode `0700`. On its first run it moves the state of an older
-install from `~/Library/Application Support/Agent Sign Desk` there. `$AGENT_SIGN_DESK_HOME` sets another
-folder for tests. The keys in it work only on this Mac.
+icons) in `~/.config/agent-sign/desk`, mode `0700`. `$AGENT_SIGN_DESK_HOME` sets another folder for tests.
+The keys in it work only on this Mac.
 
 `DeskTests` runs against a real `ssh-agent` with a software key, and against the real relay with
 `AGENT_SIGN_RELAY_BIN` and `AGENT_SIGN_GIT_BIN` set.

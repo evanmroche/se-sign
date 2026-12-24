@@ -15,8 +15,9 @@ healthy, and recover after a loss. The examples use these names. Replace them wi
 Contents:
 
 - [First install](#first-install)
-- [Upgrade from the version before](#upgrade-from-the-version-before)
-- [Going back to an earlier version](#going-back-to-an-earlier-version)
+- [Update](#update)
+- [The iPhone app through TestFlight](#the-iphone-app-through-testflight)
+- [Go back to an earlier release](#go-back-to-an-earlier-release)
 - [Backup and restore](#backup-and-restore)
 - [A second way in](#a-second-way-in)
 - [Where each key is trusted](#where-each-key-is-trusted)
@@ -43,7 +44,7 @@ Do the parts in this order. Each part links to its full steps.
 
    ```sh
    relay/deploy/build.sh
-   scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:
+   scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:     # keep only one build in relay/dist
    # on the server, in that folder:
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
@@ -54,11 +55,10 @@ Do the parts in this order. Each part links to its full steps.
    curl -s https://signer.example.com/v1/requests
    ```
 
-   `{"error":"unauthorized"}` is the right answer. "Troubleshooting" explains the others.
+   `{"error":"unauthorized","protocol":1}` is the right answer. "Troubleshooting" explains the others.
 7. **Push.** Do the steps in [relay/README.md](../relay/README.md#push).
 8. **Pair the phone.** Run `sudo agent-sign pair` on the server and open the link in Agent Sign. Compare
-   the relay's name, URL, and `rk` before you tap **Pair**. The journal has the `rk` in the line
-   that the relay writes at its start.
+   the relay's name, URL, and `rk` before you tap **Pair**. `pair` prints the `rk` under the link.
 9. **Mac, optional.** Run `./install.sh --mac`, then pair it with a new link:
    `~/.local/bin/agent-sign-desk pair '<link>'`.
 10. **Install the public keys.** Tap a key in the app to copy its line. "Where each key is trusted"
@@ -78,129 +78,168 @@ Do the parts in this order. Each part links to its full steps.
     "A second way in".
 14. **Backup and monitoring.** Set up both. See the sections below.
 
-## Upgrade from the version before
+## Update
 
-This is the upgrade from a version with no `agent-sign health` command (public commit `eb6cf25` or
-older). You do not have to pair again. All stored files load as they are.
+The relays go first, then the desk, then the iPhone. A new relay works with the apps of the release
+before it. Read [CHANGELOG.md](../CHANGELOG.md) before each update.
 
-The order is: **relays first, then the desk, then the phone.** A new relay accepts the old apps. The
-session cap and the unlock helper are separate scripts, and you install them after the relays.
+### Everything, from the desk
 
-### Before you start
-
-1. Make a backup of each relay. See "Backup and restore". An older relay has the same files.
-2. Look at `timeout_seconds` in each relay's config. It must be from 10 to 70, or absent. With
-   another value, the new relay does not start:
-
-   ```sh
-   grep timeout_seconds /etc/agent-sign/config.json
-   ```
-
-3. Look at `name` and `url`. The name must be 1 to 32 of `a-z`, `0-9`, and `-`. The URL must be
-   `https` with no path. Other values load, but you cannot pair a device with them. Do not change
-   the name now, because then each device must pair again.
-4. If you run `agent-sign serve` with a unit of your own, run it as the user that owns the state
-   folder. As root on a folder of another user, it now stops.
-5. Make sure that you have a second way in to your servers.
-
-**With automatic updates on, do these steps before you push the release to `main`.** The relays and
-the desk take it at their next check. The steps to make a release are in
-[CONTRIBUTING.md](../CONTRIBUTING.md#make-a-release).
-
-### 1. The relays
-
-**A Linux relay with a new bundle.** On your Mac or build machine, build the bundle from the release
-commit. Copy it to the server, then:
+Agent Sign Desk keeps each relay, itself, and the iPhone app on the same release:
 
 ```sh
-sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
+agent-sign-desk update                 # one line for the system, and one row for each part
+agent-sign-desk update now             # look for a release, and update every part
+agent-sign-desk update retry <part>    # try one part again: a relay's name, desk, or iphone
 ```
 
-It keeps the config, the relay's key, and the pairing. When the new relay does not answer, it puts
-the old files back.
+- The desk must run. When it does not, it takes the request at its next start.
+- With **Install updates automatically** on, the desk does this by itself. The setting is off by
+  default. When it is off, the desk still looks for a release each 6 hours and shows what is behind.
+- **Install and restart** in the window does the same as `update now`. Where a text says **Update
+  everything** or **Retry**, use `update now` or `update retry <part>`.
+- An open request, an open card, or a key change goes first.
 
-**A Linux relay with automatic updates on.** It installs the release by itself. Check these things
-first, because the earlier updater gives a failed build no second try:
+What each part needs once:
 
-1. The server needs Go 1.26.12, or a Go from 1.21 that can download it. Test it:
+| Part | What it needs |
+|------|---------------|
+| Linux relay | Automatic updates on: `sudo agent-sign-update enable <commit>` on that server ([relay/README.md](../relay/README.md#automatic-updates-linux)). The desk shows the command. |
+| Relay on this Mac | Go, the LaunchAgent, and a local URL: `agent-sign-desk local <relay> http://127.0.0.1:7443` |
+| Desk | An install with `./install.sh --mac` |
+| iPhone, from Xcode | Xcode, XcodeGen, an Apple Development identity, and `AGENT_SIGN_DEVICE` in `build.env`. The iPhone must be connected and unlocked. |
+| iPhone, from TestFlight | See "The iPhone app through TestFlight" |
 
-   ```sh
-   PATH=/usr/local/go/bin:$PATH go version
-   go env GOTOOLCHAIN      # "local" cannot download a newer Go
-   ```
+How it goes on after a problem:
 
-2. Update: `sudo agent-sign-update now`.
-3. If the build failed, fix Go. Then clear the mark and try again:
+| What you see | What happens next |
+|--------------|-------------------|
+| A part is away, or a step failed | The desk tries again after 5 minutes, then twice as long each time, up to 6 hours |
+| A relay did not keep the release, or refused it | The desk does not ask again for that release. Read the reason, then run `enable` with the commit on that server. |
+| The relay on this Mac went back | It stays on the old release until you use `update retry`, or until a newer release |
+| `Asked to check for the update` after a retry | A relay starts its updater at most once in 10 minutes. The row can stay for up to 11 minutes. |
+| `Checking for a newer release` | The relay runs a commit that the desk does not know yet |
+| `has a development build` | The desk does not replace a build that you made by hand. `update retry` replaces it. |
+| `cannot read the state of its updater` | Run `sudo agent-sign-update now` on that server. The check writes the state again. |
+| `The battery is at N%` | The desk builds no iPhone app on battery below 30% |
 
-   ```sh
-   sudo rm -f /var/lib/private/agent-sign-update/build-failed
-   sudo agent-sign-update now
-   ```
+The iPhone app from Xcode stops when its provisioning profile ends. The desk builds it again 14 days
+before that. For a profile of a free account, it does so after half of its life. The built app waits in
+`~/.config/agent-sign/desk/iphone` until the iPhone is there.
 
-**A relay on a Mac.** In the clone, on a clean `main`:
+### By hand
+
+| Part | How |
+|------|-----|
+| Linux relay | Build the bundle from the release commit, copy it, and run the same `install.sh` command as before. It keeps the config, the relay's key, and the pairing. |
+| Linux relay with automatic updates on | `sudo agent-sign-update now` |
+| Mac relay | `git pull --ff-only && ./install.sh --relay` in the clone |
+| Desk | `git pull --ff-only && ./install.sh --mac` in the clone |
+| iPhone app | `git pull --ff-only && ./install.sh --phone` in the clone |
+
+Check each relay (with no `sudo` on a Mac):
 
 ```sh
-git pull --ff-only
-./install.sh --relay
-```
-
-It needs Go 1.26.12 or later (`brew upgrade go`).
-
-**Check each relay** (with no `sudo` on a Mac):
-
-```sh
-agent-sign version            # the new commit
+agent-sign version            # the new release and commit
 sudo agent-sign health        # ok
 sudo agent-sign devices       # the same devices and keys as before
-sudo agent-sign-update status # Linux with automatic updates: "Last check: ..., ok"
 ```
 
-Then make one login or one signed commit, and approve it with the old app.
+Then lock the phone and make a request. The notification must come, and **Approve** must work.
 
-### 2. The session cap and the unlock helper
+### What gets installed
 
-Skip this part when you do not use certificates. A **One time** approval now gives a session of 15
-minutes at most, not 4 hours. Set the same `ONCE_MAX` in both files.
+The updaters look only at the newest commit of the branch. All of these must be true:
+
+- Its subject starts with `Agent Sign release: ` and has text after it.
+- It follows the installed commit. When the branch was rewritten, the check fails.
+- A key in the pinned `allowed_signers` signed it with SSH. The updaters never use the file of the
+  clone for this.
+- No later commit removed that key. So a revoked key cannot sign a release.
+
+A signed newest commit with another subject is `not a release`. That is no error. It hides an older
+release below it, so keep the release as the newest commit until every part has it. An unsigned newest
+commit is a failed check.
+
+After an install, the `allowed_signers` of the release becomes the pinned file. So the keys change only
+through a release that a trusted key signed, or by your hand (see "Replace a key").
+
+Whoever controls the remote can hold updates back, and can offer any newer release that you signed.
+Protect `main` against force pushes. [CONTRIBUTING.md](../CONTRIBUTING.md#make-a-release) has the steps
+to make a release.
+
+### The session cap and the unlock helper
+
+No updater touches these scripts. Install them again after a release that changes `contrib/`.
 
 1. On each SSH server, from the `contrib` folder of the release:
 
    ```sh
    sudo install -m 0755 host/agent-sign-session-cap /usr/local/sbin/
    sudo install -m 0644 host/agent-sign-session-cap.service host/agent-sign-session-cap.timer /etc/systemd/system/
-   echo ONCE_MAX=900 | sudo tee -a /etc/agent-sign/session-cap.conf
    sudo systemctl daemon-reload
    sudo agent-sign-session-cap --dry-run
    ```
 
    The last command must exit with 0 and print no warning.
-2. On the relay machine, install `vm/agent-sign-unlock` and `vm/50-agent-sign.conf` again. Keep your own
-   `HostName`, `User`, and `Port` in the stanza.
-3. When `/etc/agent-sign/unlock.conf` has `ONCE_MAX=14700`, change it to `900`. Else the helper prints
-   an end time that the server does not give.
-4. Test: `agent-sign-unlock`, then `ssh server true`, then `agent-sign-lock`.
+2. On the relay machine, install `vm/agent-sign-unlock`, `vm/agent-sign-lock`, and
+   `vm/50-agent-sign.conf` again. Keep your own `HostName`, `User`, and `Port` in the stanza.
+3. Test: `agent-sign-unlock`, then `ssh server true`, then `agent-sign-lock`.
 
-### 3. The desk
+## The iPhone app through TestFlight
 
-1. In the clone on the Mac: `git pull --ff-only`, then `./install.sh --mac`. Or use **Check for
-   updates** in the desk's settings.
-2. Check that the menu says **Watching** with all your relays.
-3. Run `~/.local/bin/agent-sign-desk list`. It must show the same relays and keys as before.
-4. Make a signed commit and approve it on the desk.
+The desk can send the app to TestFlight in place of an install with a cable. The upload is always yours:
+it needs your key, and Touch ID for each upload. No command submits the app to the App Store.
 
-From this version on, the desk installs only a commit with the subject `Agent Sign release: ...`.
+### Set it up
 
-### 4. The phone
+1. On the Mac, install Xcode 26 or later. Make an Apple Distribution certificate, three App Store
+   provisioning profiles (the app, `.service`, and `.content`), and an app record in App Store Connect.
+2. Put the three profiles and the app's number in `~/.config/agent-sign/build.env`. The keys are in
+   [app/README.md](../app/README.md#build-and-install-on-the-mac).
+3. Make an API key in App Store Connect and download the `.p8` file. At a terminal, run:
 
-1. Run `./install.sh --phone` on the Mac.
-2. Open the app. Each relay must show no error.
-3. Lock the phone and make a request. The notification must come, and Approve must work.
+   ```sh
+   agent-sign-desk phone key AuthKey_ABC123DEFG.p8    # asks for the issuer ID
+   agent-sign-desk phone channel testflight
+   ```
 
-### 5. An hour later
+   The desk seals the key with the Mac's Secure Enclave. Then delete the `.p8` file.
+4. Check that the relay can use Apple's production push. See "Push" in
+   [relay/README.md](../relay/README.md#push).
 
-Open the app once more, and make one request. The devices then mark the relay as one that uses the
-new request signatures. Read the next section before you go back to an earlier version.
+### Send a release
 
-## Going back to an earlier version
+1. Run `agent-sign-desk update now`. The desk builds and checks the app, and keeps it. This sends
+   nothing. The clone needs its whole history, because the number of commits is the build number.
+2. When the iPhone row says that the build is ready, run `agent-sign-desk phone upload` and confirm with
+   Touch ID. The desk must run.
+3. When the row says that the build is in TestFlight, open TestFlight on the iPhone and tap **Update**.
+4. Open Agent Sign once. Each relay then gets the new push address and the notification key. The first
+   time, no banner comes before that.
+
+**The first time, install over the app from Xcode. Never delete that app.** Its pairings and trusted hosts
+go with it, and its keys can go too.
+
+`agent-sign-desk phone` shows the channel, the key, and the state. `phone channel xcode` goes back to the
+install with a cable.
+
+### Know this
+
+- A TestFlight build works for 90 days. The desk builds the same release again with a new number 14 days
+  before the end. You then send it as above.
+- After an upload, iOS picks the time of the install, also while a request is open.
+- The desk can ask Apple about a build for 20 minutes after the upload. After that, the row says `was sent
+  to Apple`. Open TestFlight to see the build.
+- **A lost or old upload key:** run `agent-sign-desk phone key --remove`, and revoke the key in App Store
+  Connect. Then add a new one.
+- The setting is in `~/.config/agent-sign/desk/phone-delivery.json`. When the desk cannot read the file, no
+  iPhone step starts. Correct it, or delete it to go back to Xcode.
+- The desk warns 30 days before the certificate or a profile ends. Renew it, and install it on the Mac.
+- After `Apple did not finish its check in 24 hours`, `update retry iphone` asks Apple once more. Then the
+  desk builds the release again with the next number.
+
+## Go back to an earlier release
 
 | Part | How |
 |------|-----|
@@ -208,17 +247,17 @@ new request signatures. Read the next section before you go back to an earlier v
 | Linux relay, after an automatic update | `sudo agent-sign-update rollback`. It skips that release and waits for a newer one. |
 | Mac relay | Check out the earlier commit and run `./install.sh --relay` |
 | Desk | Check out the earlier commit and run `./install.sh --mac`. After an update that the desk installed itself, it goes back alone when the new app crashes 3 times at its start. |
-| Phone | Check out the earlier commit and run `./install.sh --phone` |
+| iPhone app | Check out the earlier commit and run `./install.sh --phone`. In TestFlight, install the earlier build. Then open the app once. |
 
 - With automatic updates on, the next check can install the newest release again after a manual
   rollback. Run `sudo agent-sign-update disable` first.
 - `agent-sign-update rollback` can go back only when the last update was an automatic one. After
   `install.sh`, use `install.sh --rollback`.
-- **A relay from before request signatures version 2:** it works with a new device in the first hour
-  after the update. Later, the device gets `unauthorized`. Update the relay again, or pair the
-  device again.
-- **An app or a desk from before version 2:** the new relay answers `unauthorized` as soon as the
-  newer app has made one call. Update the app again, or pair the device again.
+- A relay stops with `unknown field` when its config has a field that is newer than the relay. So add a
+  new field only after the new relay runs well, and take it out before you go back.
+- When an update fails for that reason, the updater's own rollback fails too, and `agent-sign-update
+  status` says `The roll back had a problem too.` Remove the field. Then run
+  `sudo systemctl reset-failed agent-sign && sudo systemctl restart agent-sign`.
 
 ## Backup and restore
 
@@ -228,10 +267,11 @@ new request signatures. Read the next section before you go back to an earlier v
 |------|-------|-------|
 | The relay's identity and devices | `/var/lib/agent-sign/relay.key` and `pairing.json`, always together | the same files in `~/.local/state/agent-sign/` |
 | The config | `/etc/agent-sign/` | `~/.config/agent-sign/config.json` |
-| The APNs key | `/etc/agent-sign/apns.p8` | `~/.config/agent-sign/apns.p8` |
+| The APNs key | `/etc/agent-sign/apns.p8`, and `apns-sandbox.p8` if you have it | `~/.config/agent-sign/apns.p8` |
 
 **The backup is a secret.** Whoever has `relay.key` can act as your relay. Whoever has `apns.p8` can
-send notifications to your app. Neither can sign a login or a commit.
+send notifications to your app. `pairing.json` holds the keys that seal the notifications. None of them
+can sign a login or a commit.
 
 You cannot back up the signing keys. They exist only in the iPhone, the Mac, or the YubiKey. That is
 why you need a second device or a second way in.
@@ -433,7 +473,8 @@ sudo agent-sign-update enable <commit>      # each Linux relay
 ### The APNs key
 
 Make a new key in your Apple account, put it in place of `apns.p8`, change `key_id` in the config,
-and restart the relay. When push works, revoke the old key.
+and restart the relay. When push works, revoke the old key. A new key can cover the sandbox or
+production only: see "Push" in [relay/README.md](../relay/README.md#push).
 
 ### The relay's name
 
@@ -469,8 +510,11 @@ with no root rights where you can.
 these problems:
 
 - The relay does not run.
-- The APNs key does not load.
+- An APNs key does not load: `push is off`, `push is off for builds from Xcode`, or `push is off for
+  builds from TestFlight and the App Store`.
 - The last push to a device failed, or Apple refused its token.
+- `no banners for "<device>": the app has not sent its address`. Open the app, and allow notifications.
+- `"<device>" runs a build from Xcode, and this relay has no sandbox key`.
 - `pairing.json` does not hold the last change.
 - The relay was renamed after a device paired.
 - A config value that the app refuses.
@@ -519,9 +563,8 @@ requests and for push that fails. Set `NTFY_URL` in `session-cap.conf` for the s
 
 1. `sudo agent-sign-update status` on each relay: a warning, a skipped commit, or an old last check.
 2. `sudo agent-sign devices`: only devices that you know.
-3. The iPhone app: it stops when its signing ends. An app from Xcode lasts as long as its
-   provisioning profile, one year with a paid account. A TestFlight build lasts 90 days. Run
-   `./install.sh --phone` before that.
+3. `agent-sign-desk update` on the Mac: every part is up to date, and the iPhone app does not stop soon.
+   An app from Xcode lasts one year with a paid account. A TestFlight build lasts 90 days.
 4. The clocks. The relay refuses a device whose clock differs by more than 2 minutes. Run
    `timedatectl` on the server.
 5. The backup: it is newer than your last pairing.
@@ -582,7 +625,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 
 | Answer | Meaning |
 |--------|---------|
-| `{"error":"unauthorized"}` | All is well |
+| `{"error":"unauthorized","protocol":1}` | All is well |
 | `{"error":"source address not allowed"}` | `allow_from` does not have the proxy's address. The journal shows the address in `from=`. |
 | `{"error":"not found"}` | The proxy changes the path |
 | A redirect, a web page, or `502` | The proxy does not reach the relay, or it adds its own page |
@@ -596,6 +639,8 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | `device name ... is taken by another device` | An older device has that name. Run `sudo agent-sign unpair <name>`, then use the same link. On a Mac, you can also give another name: `--device mac-2`. |
 | `key name ... is held by another device` | Two devices have a key with one name. Delete it on one of them, or use a label. |
 | `the relay holds 4 devices already` | Unpair one |
+| `did not confirm the keys that this device sent` | Something between the device and the relay changed the keys. Run `sudo agent-sign unpair`, which removes every device. Find the cause, then pair each device again. |
+| `is newer than this app` | Update the app on this device |
 | `A different relay named ... is already paired` | Forget the old relay on the device first |
 | `answered without a valid relay signature` | Something between the device and the relay changed the answer, for example a login page or a redirect |
 
@@ -604,8 +649,11 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | Symptom | Cause and fix |
 |---------|---------------|
 | `apns: off, no apns block in the config` | Do the "Push" steps in `relay/README.md` |
-| `BadDeviceToken` in health or the journal | The app and the APNs key do not match: a Debug build needs the sandbox, a Release build needs production, and `topic` must be the bundle ID. Fix it, then pair the device again. |
+| `BadDeviceToken` in health or the journal | The token is not for that environment, or `topic` is not the app's bundle ID. Check `topic`, then open the app. |
+| `BadEnvironmentKeyIdInToken`, `BadEnvironmentKeyInToken`, `has no sandbox key` | The APNs key covers the other environment. A build from Xcode needs the sandbox. TestFlight and the App Store need production. See "Push" in `relay/README.md`. |
 | `push to device ... is off since ...` | Open the app. When the line stays, check the `apns` block, then pair the device again. |
+| `Cannot reach <relay>`, and the relay is on your Wi-Fi | On the iPhone: Settings, Agent Sign, Local Network |
+| The banner says only `A request is waiting. Open Agent Sign.` | The iPhone was not unlocked since its restart. Unlock it once. |
 | Push times out | A firewall blocks the APNs hosts on port 443 |
 | `health` is `ok`, but the phone is quiet | Check notifications and Focus on the phone. When you are at the Mac, the phone waits 15 seconds on purpose. |
 | The request is in the app, but no banner came | Push is off or late. Approve it in the app. |
@@ -616,7 +664,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | Symptom | Cause and fix |
 |---------|---------------|
 | `unauthorized: the clocks ... differ by more than 2 minutes` | Set the clock of the device and of the relay to automatic |
-| `unauthorized` | The relay does not know this device: it was unpaired, or one side went back to an earlier version. Pair again. |
+| `unauthorized` | The relay does not know this device: it was unpaired, or the relay has another pairing now. Pair again. |
 | `result=refused(rate limit for uid)` | One user made more than half of `rate.max` requests in the window. Look for an agent in a loop. Wait, or raise `rate.max`. |
 | `result=refused(no candidate key can sign now)` | No paired device can sign now: the YubiKey is out, or the Mac is locked |
 | `Approve` fails on the iPhone with a system error | Your Face ID enrolment changed. See "Replace a key". |
@@ -658,7 +706,9 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | `the installed commit ... is not in main` | The branch was rewritten. Repair it, or run `enable` with a commit of the branch. |
 | `Build failed`, `could not get the Go toolchain` | Install Go 1.26.12 in `/usr/local/go`, or let the server reach the Go proxy. Then run `agent-sign-update now`. |
 | `Skipped (failed)` | The new relay did not stay up. Read the journal, and wait for a newer release. |
-| Desk: `Skipped ...: it crashed at launch` | The desk went back by itself. **Check for updates** offers the commit again. |
+| `the relay was busy ... at each check for more than a day` | Requests came at each check, and an update never fails a request. Find out who sends them: `sudo journalctl -u agent-sign`. |
+| `cannot read the state of the updater` | Run `sudo agent-sign-update now` |
+| Desk: `Skipped ...: it crashed at launch` | The desk went back by itself. Wait for the next release, or run `agent-sign-desk update retry desk`. |
 | Desk: `Update failed: git fetch failed` with `Permission denied` | Use an https remote for the clone. The updater does not ask Agent Sign for a login. |
 
 ### The YubiKey on the desk
@@ -684,7 +734,7 @@ sudo ./install.sh --uninstall --purge    # deletes them too, and the user agent-
 ```
 
 `--purge` cannot be undone. It keeps `unlock.conf`, `session-cap.conf`, and `ca.fp`, and it lists
-them. The line `userdel: group agent-sign not removed because it has other members` is harmless. The
+them. It also removes the sandbox key and its drop-in. The line `userdel: group agent-sign not removed because it has other members` is harmless. The
 script then removes the group. Also remove the units of the health example, if you made them.
 
 **The unlock helper**, on the relay machine:
@@ -700,6 +750,10 @@ sudo systemctl disable --now agent-sign-session-cap.timer
 sudo rm -f /usr/local/sbin/agent-sign-session-cap /etc/systemd/system/agent-sign-session-cap.service /etc/systemd/system/agent-sign-session-cap.timer /etc/agent-sign/session-cap.conf /etc/agent-sign/ca.fp
 sudo systemctl daemon-reload
 ```
+
+When you made a normal user with `60-agent-sign.conf`, also remove
+`/etc/ssh/sshd_config.d/60-agent-sign.conf` and `/etc/ssh/agent-sign_authorized_keys`. Run `sshd -t`, then
+reload sshd.
 
 **Mac relay.** Keep this order. Else `SSH_AUTH_SOCK` and git still point at a relay that is gone:
 
@@ -721,7 +775,8 @@ agent-sign-desk forget <relay>
 app/desk/install.sh --remove
 ```
 
-The desk's keys stay in `~/.config/agent-sign/desk`. Delete that folder to destroy the Mac's keys.
+The desk's keys stay in `~/.config/agent-sign/desk`. Delete that folder to destroy the Mac's keys. With an
+upload key, first run `agent-sign-desk phone key --remove`, and revoke the key in App Store Connect.
 
 **iPhone.** Forget each relay and delete the app. iOS can keep the keys of a deleted app in the
 keychain, so delete the keys in the app first. The app does not delete its last signing key while a

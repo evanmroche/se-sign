@@ -13,6 +13,7 @@ your setup.
 | `host/agent-sign-session-cap` | server, `/usr/local/sbin/` | Ends connections at the certificate's end time |
 | `host/agent-sign-session-cap.service`, `.timer` | server, `/etc/systemd/system/` | Runs the cap every minute |
 | `host/session-cap.conf.example` | server, `/etc/agent-sign/session-cap.conf` | Settings for the cap |
+| `host/60-agent-sign.conf` | server, `/etc/ssh/sshd_config.d/` | sshd settings for a normal target user, which is safer than `root` |
 
 The examples use these names. Replace them with yours:
 
@@ -26,8 +27,8 @@ The examples use these names. Replace them with yours:
 
 The example logs in as `root`. A session with root rights can stop the session cap or give itself
 lasting access, so no time limit is certain for it. Use a target user with fewer rights where you
-can. Change the user in three places: the `authorized_keys` line, `User` in `50-agent-sign.conf`, and
-`USER` in `session-cap.conf`.
+can: `host/60-agent-sign.conf` has the five steps. It also moves the user's `authorized_keys` to a file of
+root. With the normal file, a session could add a key of its own and log in later without an approval.
 
 ## How the pieces fit
 
@@ -87,6 +88,7 @@ card.
 
    The key is the phone's `ssh-ca` public key. On the relay machine, after pairing:
    `SSH_AUTH_SOCK=/run/agent-sign/agent.sock ssh-add -L | grep ' iphone-agent-sign-ca$'`.
+   Compare its fingerprint with the one of the `ssh-ca` key on the phone before the server trusts it.
 
 2. Pin the CA fingerprint for the cap:
 
@@ -152,7 +154,7 @@ Its `authorized_keys` line is
 
 The updaters of Agent Sign do not touch these scripts. Install them again by hand after a release that
 changes them. See "The session cap and the unlock helper" in
-[../docs/operations.md](../docs/operations.md#2-the-session-cap-and-the-unlock-helper).
+[../docs/operations.md](../docs/operations.md#the-session-cap-and-the-unlock-helper).
 
 ## Tests
 

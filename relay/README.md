@@ -13,17 +13,21 @@ troubleshooting are in [../docs/operations.md](../docs/operations.md).
 | Command | What it does |
 |---------|--------------|
 | `agent-sign serve` | The daemon (systemd unit in `deploy/agent-sign.service`, LaunchAgent in `deploy/macos/`) |
-| `agent-sign pair` | Prints a one-time `agentsign://pair` link, and a QR code if `qrencode` is installed. The link works once, for 10 minutes. |
+| `agent-sign pair` | Prints a one-time `agentsign://pair` link, the relay's `rk`, and a QR code if `qrencode` is installed. The link works once, for 10 minutes. |
 | `agent-sign unpair [device]` | Removes one device, or every device with no argument. Its pending requests fail. |
-| `agent-sign devices` | Lists the paired devices: key names, push, pairing time, transport key fingerprint, and the last push error |
-| `agent-sign status` | Prints `pending N`, the number of requests that wait for a device |
+| `agent-sign devices` | Lists the paired devices: key names, push, pairing time, version, last call, transport key fingerprint, and the last push error. After a restart, the last call shows `<time> or later` until the device calls again. |
+| `agent-sign status` | Prints 3 lines: `pending N` (the requests that wait for a device), the version, and the state of the updates |
 | `agent-sign health` | Prints `ok` and exits 0. With a known problem, it prints one line for each problem and exits 1. |
 | `agent-sign cert -key <name> -in <key.pub> -out <key-cert.pub> [-sock <path>]` | Asks a device for an OpenSSH user certificate for `key.pub` |
-| `agent-sign version` | Prints the version: the commit of the build |
+| `agent-sign version` | Prints `agent-sign <release>+<commit>` |
 | `agent-sign-git` | git's `gpg.ssh.program`. Sends the commit to the relay, then gets the signature. |
 
 On Linux, run `pair`, `unpair`, `devices`, `status`, and `health` with `sudo`. Only root and the
 user `agent-sign` can use the control socket.
+
+`agent-sign serve` takes `-config`, `-state`, `-run`, `-agent-mode` (`0600` or `0660`), and `-update-state`,
+the file with the state of the updater. An empty `-update-state` means that the desk on the same Mac
+installs this relay. That is the default on macOS.
 
 `agent-sign cert` uses `$SSH_AUTH_SOCK` unless `-sock` is given. It waits at most 75 seconds and
 writes the certificate with mode `0600`. It needs no root and reads no config. On a denial or a
@@ -38,12 +42,14 @@ You need Go 1.26.12. An older Go, from 1.21, downloads that version by itself.
 ```sh
 cd relay
 go vet ./... && go test -race ./...
-deploy/build.sh                  # dist/agent-sign-<version>-linux-amd64/
+deploy/build.sh                  # dist/agent-sign-<release>-<commit>-linux-amd64/
 GOARCH=arm64 deploy/build.sh     # for an ARM server
 ```
 
-`deploy/build.sh` stamps the version from `git describe` and refuses a tree with changes. The bundle
-holds the binaries, the units, the updater, `install.sh`, `VERSION`, and `SHA256SUMS`.
+`deploy/build.sh` refuses a tree with changes, unless `AGENT_SIGN_ALLOW_DIRTY=1`. The release is the
+version in the subject of the newest release commit, or `dev`. `AGENT_SIGN_RELEASE` and
+`AGENT_SIGN_COMMIT` set the two by hand. `GOOS=darwin` makes a folder for a Mac. The Linux bundle holds the
+binaries, the units, the updater, `install.sh`, `VERSION`, and `SHA256SUMS`.
 
 ## Install on a Linux server
 
@@ -103,7 +109,9 @@ device gets the request, and the first approval wins.
 Without push the relay works, but a request waits in the app until you open it.
 
 1. In your Apple Developer account, make an APNs key (Certificates, Identifiers & Profiles, Keys).
-   Let it cover the sandbox and production. Apple lets you download the `.p8` file once.
+   Apple lets you download the `.p8` file once. The key must cover the environment of your app:
+   production for TestFlight and the App Store, the sandbox for a build from Xcode (Debug or Release).
+   When one key cannot cover both and you need both, see "A second key for the sandbox".
 2. Put it on the server, then run the install command again. The script adds a systemd drop-in that
    hands the key to the relay as a credential:
 
@@ -133,8 +141,37 @@ Without push the relay works, but a request waits in the app until you open it.
 journal then has `apns: off, no apns block in the config`. An unknown field or a syntax error in the
 config stops the relay, and the journal names it.
 
-The relay must reach `api.push.apple.com` (Release builds of the app) or
-`api.sandbox.push.apple.com` (Debug builds) on port 443.
+The relay must reach `api.push.apple.com` (TestFlight and the App Store) or
+`api.sandbox.push.apple.com` (builds from Xcode) on port 443.
+
+### A second key for the sandbox
+
+The main key serves both environments, unless the config has `apns.sandbox`. Then the sandbox key serves
+the builds from Xcode, and the main key serves TestFlight and the App Store. On Linux:
+
+1. Put the key on the server:
+
+   ```sh
+   sudo install -o root -g root -m 0600 AuthKey_DEF456GHIJ.p8 /etc/agent-sign/apns-sandbox.p8
+   ```
+
+2. Make `/etc/systemd/system/agent-sign.service.d/apns-sandbox.conf`. Use this name, because
+   `--uninstall --purge` removes it:
+
+   ```ini
+   [Service]
+   LoadCredential=apns-sandbox.p8:/etc/agent-sign/apns-sandbox.p8
+   ```
+
+3. In the `apns` block of the config, add:
+
+   ```json
+   "sandbox": {"key_file": "/run/credentials/agent-sign.service/apns-sandbox.p8", "key_id": "DEF456GHIJ"}
+   ```
+
+4. Run `sudo systemctl daemon-reload && sudo systemctl restart agent-sign`, then `sudo agent-sign health`.
+
+When you remove the key file, remove the drop-in too. Else the relay does not start.
 
 ## The config
 
@@ -149,6 +186,7 @@ after a change.
 | `allow_from` | any | The source IP addresses that the listener accepts. Behind a proxy, this is the proxy's address. |
 | `local_url` | none | macOS only. The loopback address in `listen`, for the desk on the same Mac. |
 | `apns` | none | `key_file`, `key_id`, `team_id`, and `topic`. All must be set. |
+| `apns.sandbox` | none | `key_file` and `key_id` of a key for builds from Xcode. Both must be set. |
 | `ntfy_url` | none | An ntfy topic for alerts. Treat the URL as a password. |
 | `timeout_seconds` | 60 | How long a request waits for an answer. It must be from 10 to 70, because the clients stop after 75 seconds. With another value the relay does not start. |
 | `rate.max`, `rate.window_seconds` | 20, 600 | The most requests in a window. One user gets half. |
@@ -171,7 +209,7 @@ need Go in `/usr/local/go`, or in another folder of the default `PATH`, that all
 
 1. On your Mac, get the commit that you trust: `git rev-parse origin/main`.
 2. On the server: `sudo agent-sign-update enable <commit>`. It prints the keys that may sign updates.
-   Make sure that they are yours.
+   Make sure that they are yours. A key in the `allowed_signers` of the commit must have signed it.
 3. Check now: `sudo agent-sign-update now`.
 
 | Command | What it does |
@@ -190,24 +228,11 @@ with a password or a token. Use a repo that needs no secret.
 
 The timer checks 15 minutes after boot, and then every 6 hours.
 
-### What is installed
+[../docs/operations.md](../docs/operations.md#what-gets-installed) says which commits it installs.
 
-Only the newest commit of the branch counts. All of these must be true:
-
-- The first line of its message starts with `Agent Sign release: ` and has text after it.
-- It follows the installed commit. When the branch was rewritten, the check fails.
-- A key in the pinned `/etc/agent-sign/update/allowed_signers` signed it with SSH. The updater never
-  uses the `allowed_signers` of the clone for this.
-- That key is also in the `allowed_signers` of every commit between the installed one and the
-  newest. So a key that a later commit revoked cannot sign a release.
-
-A signed newest commit without the release subject is not an error. `status` then says
-`it is not a release`. An older release below it is not installed, so keep the release as the newest
-commit until your servers have it. An unsigned newest commit is a failed check.
-
-To make a release, see [../CONTRIBUTING.md](../CONTRIBUTING.md). Whoever controls the remote can
-hold updates back, and can offer any newer release that you signed. Protect `main` against force
-pushes.
+A paired device can ask for a check, for example with `agent-sign-desk update now`. `enable` turns this on
+together with the timer. The updater starts at most once in 10 minutes this way. A device cannot clear
+the tries of a failed release. Only `agent-sign-update now` on the server does that.
 
 ### The steps of a check
 
@@ -216,7 +241,7 @@ pushes.
    source.
 3. Build the relay from that copy, as a second user with no rights.
 4. Write the new files next to the old ones, then wait until no request is pending, for 30 minutes
-   at most.
+   at most. Then the next check tries again. An update never fails a request.
 5. Swap the files and restart the relay. It must answer within 30 seconds and then keep running for
    10 seconds. If not, the old files go back.
 6. Pin the `allowed_signers` of the new commit.
@@ -265,7 +290,10 @@ deploy/macos/install.sh https://my-mac.example-tailnet.ts.net:8443
 ```
 
 - `AGENT_SIGN_NAME` sets the relay's name (default `mac`), and `AGENT_SIGN_PORT` its port.
-- `--from DIR` copies built binaries that match `DIR/SHA256SUMS`.
+- `--from DIR` installs a folder that `GOOS=darwin deploy/build.sh DIR` made. The script checks its
+  `SHA256SUMS`.
+- `--update --from DIR` replaces the installed relay, and asks nothing. The desk uses it. The exit codes
+  are in the head of the script.
 - The script waits for the relay. When the relay does not start, the script exits 1. On an update it
   first puts back the files of the last install, from `~/.local/state/agent-sign/previous`.
 - It adds an `apns` block with `SET-ME` values only when it makes the config and
@@ -326,7 +354,7 @@ must not set `SSH_AUTH_SOCK` to a fixed path.
 |-------|-------|------|------|
 | `/usr/local/bin/agent-sign`, `agent-sign-git`, `agent-sign-git-setup` | `~/.local/bin/`, plus `agent-sign-mac` | `0755` | The programs |
 | `/etc/agent-sign/config.json` | `~/.config/agent-sign/config.json` | `0644`, `0600` on macOS | The config |
-| `/etc/agent-sign/apns.p8` | `~/.config/agent-sign/apns.p8` | `0600` | The APNs key, optional. Root owns it on Linux. |
+| `/etc/agent-sign/apns.p8`, `apns-sandbox.p8` | `~/.config/agent-sign/apns.p8` | `0600` | The APNs keys, optional. Root owns them on Linux. |
 | `/var/lib/agent-sign/relay.key` | `~/.local/state/agent-sign/relay.key` | `0600` | The relay's identity, a secret. The first start makes it. |
 | `/var/lib/agent-sign/pairing.json` | `~/.local/state/agent-sign/pairing.json` | `0600` | The paired devices |
 | `/run/agent-sign/agent.sock` | `~/.local/state/agent-sign/run/agent.sock` | `0660`, `0600` on macOS | The agent socket |
@@ -341,6 +369,10 @@ Linux only:
 |------|------|
 | `/etc/systemd/system/agent-sign.service`, `agent-sign.service.d/apns.conf` | The unit, and the drop-in for the APNs key |
 | `/usr/local/sbin/agent-sign-update`, `/etc/systemd/system/agent-sign-update.{service,timer}` | The updater |
+| `/etc/systemd/system/agent-sign-update-request.{path,service}` | They start the updater when a paired device asks |
+| `/etc/systemd/system/agent-sign-update-recover.service` | At boot: rolls back an install that a power loss interrupted, and writes the state |
+| `/run/agent-sign/update-request` | The request of a paired device |
+| `/run/agent-sign-update/status.json` | The state of the updater, for the relay |
 | `/etc/agent-sign/update/` | The updater's source, installed commit, pinned `allowed_signers`, and the results of its checks |
 | `/usr/local/lib/agent-sign/previous/` | The relay before the last good automatic update |
 | `/usr/local/lib/agent-sign/previous-manual/` | The files before the last `install.sh` run |
