@@ -599,6 +599,10 @@ case "trust":
         }
     } catch { die("\(error)") }
     print("trusted \(args[1]) as \(args[2])")
+    // One host can have several keys. A second host under this name looks the same on a card.
+    for (fp, name) in store.pins where name.lowercased() == args[2].lowercased() && fp != args[1] {
+        print("note: \(fp) has the name \(name) too. If that is another host, give one of them another name.")
+    }
 default:
     print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
     exit(args.isEmpty ? 0 : 1)

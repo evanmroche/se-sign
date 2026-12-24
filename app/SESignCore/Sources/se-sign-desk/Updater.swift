@@ -131,10 +131,11 @@ struct UpdateError: Error, CustomStringConvertible {
     static func text(_ e: Error) -> String { (e as? UpdateError)?.description ?? e.localizedDescription }
 }
 
-/// Lets an update replace the app only between two polls: no approval card is open then, and
-/// nothing is being signed. It also waits for a key change, because a restart in the middle can
-/// leave a key on the YubiKey that keys.json does not name. Polls and key changes can run side by
-/// side. The poll loop, the key changes, and the updater share it. Thread-safe.
+/// Lets an update replace the app only while the desk works on no request: no approval card is
+/// open then, and nothing is being signed or answered. It also waits for a key change, because a
+/// restart in the middle can leave a key on the YubiKey that keys.json does not name. Requests and
+/// key changes can run side by side. The desk, the key changes, and the updater share it.
+/// Thread-safe.
 final class PollGate: @unchecked Sendable {
     static let shared = PollGate()
     private let lock = NSLock()
@@ -142,7 +143,8 @@ final class PollGate: @unchecked Sendable {
     private var keyChanges = 0
     private var held = false
 
-    /// Before a poll. False: the updater holds the gate, skip this poll.
+    /// Before the desk starts its polls or its work on requests. False: the updater holds the gate,
+    /// so start nothing.
     func enterPoll() -> Bool {
         lock.lock(); defer { lock.unlock() }
         if held { return false }
@@ -168,7 +170,7 @@ final class PollGate: @unchecked Sendable {
         keyChanges -= 1
     }
 
-    /// For the updater. False: a poll (maybe with an approval card) or a key change is running.
+    /// For the updater. False: the desk works on a request, or a key change is running.
     func tryHold() -> Bool {
         lock.lock(); defer { lock.unlock() }
         if polling || keyChanges > 0 { return false }
@@ -1484,8 +1486,7 @@ final class Updater: ObservableObject {
         }
     }
 
-    /// Waits up to 30 s for the poll loop to be between two polls with no key change, then holds
-    /// it there.
+    /// Waits up to 30 s until no request and no key change is in progress, then holds the gate.
     private func holdGate() async -> Bool {
         for _ in 0..<60 {
             if PollGate.shared.tryHold() { return true }
