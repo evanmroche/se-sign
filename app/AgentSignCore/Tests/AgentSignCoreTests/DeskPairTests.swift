@@ -105,6 +105,7 @@ final class DeskPairTests: XCTestCase {
     /// The Mac keys that the refused run made go away. A key file from before the run stays.
     func testPairingWithSwappedKeysDestroysOnlyItsNewKeys() throws {
         guard SecureEnclave.isAvailable else { throw XCTSkip("no Secure Enclave") }
+        try DeskTests().skipIfScreenLocked()
         let store = DeskStore(dir: dir)
         let old = try store.makeEnclaveKey("mac-git", userCheck: false)
         try store.saveKeys(store.keys + [old])
