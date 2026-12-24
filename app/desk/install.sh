@@ -13,8 +13,7 @@
 #                                  --commit sets the app's commit (AgentSignCommit). Without it,
 #                                  bundle.sh reads the commit from git.
 # The root ./install.sh --mac calls this script. Use that one.
-# The desk keeps its pairing state in ~/.config/agent-sign/desk. On its first run it moves the
-# state of an older install from ~/Library/Application Support/Agent Sign Desk there.
+# The desk keeps its pairing state in ~/.config/agent-sign/desk.
 # Pairing is separate: on the relay host run `sudo agent-sign pair`, then here
 #   ~/.local/bin/agent-sign-desk pair '<link>'
 set -eu
