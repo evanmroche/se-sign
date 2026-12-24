@@ -155,7 +155,10 @@ public final class YubiKeyPINTries: @unchecked Sendable {
 
     /// Failed tries since the last success.
     public var failed: Int { locked { failures } }
-    /// True while one more PIN cannot lock the YubiKey.
+    /// True when the last tries failed, so that SE Sign takes no more PINs. A load that still
+    /// runs does not count: its PIN can be right.
+    var exhausted: Bool { locked { failures >= YubiKeyLoader.maxTries } }
+    /// True while one more PIN cannot lock the YubiKey, even if the loads that run now fail.
     public var mayTry: Bool { locked { failures + running < YubiKeyLoader.maxTries } }
 
     /// Why SE Sign takes no more PINs.
@@ -172,7 +175,9 @@ public final class YubiKeyPINTries: @unchecked Sendable {
             loads += 1
             return true
         }
-        guard ok else { return YubiKeyLoader.notTried + Self.limitText }
+        guard ok else {
+            return YubiKeyLoader.notTried + (exhausted ? Self.limitText : "another PIN try still runs")
+        }
         let err = load()
         locked {
             running -= 1
@@ -529,6 +534,14 @@ public enum DeskKeys {
 }
 
 extension DeskStore {
+    /// After a pairing that could not be stored: asks the relay to remove this device again, but
+    /// only when relays.json surely has no record of the relay. An older record still works after
+    /// a new pairing, because the desk uses one transport key for all pairings.
+    public func undoPairing(_ client: RelayClient) async {
+        guard let now = try? relaysForWrite(), !now.contains(where: { $0.rk == client.relay.rk }) else { return }
+        try? await client.removeDevice()
+    }
+
     /// Destroys a Mac Secure Enclave key: overwrites its blob with zeros, then removes the file.
     /// The blob is the only handle to the key (there is no keychain item), so the key is gone.
     public func destroyEnclaveKey(_ name: String) throws {
@@ -877,7 +890,7 @@ public final class DeskKeyManager: @unchecked Sendable {
         }
         try store.updateRelays { $0.filter { $0.rk != relay.rk } }
         guard let why else { return "forgot \(relay.name). The relay removed this device." }
-        return "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: sudo se-sign unpair \(store.device)"
+        return "forgot \(relay.name), but the relay did not remove this device (\(why)). On the relay's machine, run: sudo se-sign devices. Find this Mac in the list (its last pairing used the name \(store.device)), then run: sudo se-sign unpair <its name in the list>"
     }
 
     private func markStale(_ relays: [Relay]) {
@@ -1149,6 +1162,10 @@ public final class DeskSigner: @unchecked Sendable {
 
     /// The longest time a card stays up, whatever `expires` says.
     static let maxCardTime: TimeInterval = 300
+    /// No card shows for a request with less time left than this.
+    static let minCardTime: TimeInterval = 1
+    /// How long a card that waited for its turn waits for the relay to say that it is still needed.
+    static let checkTime: TimeInterval = 1
     /// The most requests of one relay that the desk works on at once.
     static let maxActivePerRelay = 16
 
@@ -1202,7 +1219,7 @@ public final class DeskSigner: @unchecked Sendable {
     func availableKeys(unlocked: Bool) -> [String] {
         let inAgent = agentKeys() ?? []
         // A YubiKey that is plugged in but not loaded can still sign: the card asks for its PIN.
-        let canLoad = yubiKeyPlugged() && pinTries.mayTry
+        let canLoad = yubiKeyPlugged() && !pinTries.exhausted
         return store.keys.filter { $0.isEnclave ? unlocked : (inAgent.contains($0.blob) || canLoad) }.map(\.name).sorted()
     }
 
@@ -1513,7 +1530,7 @@ public final class DeskSigner: @unchecked Sendable {
         guard yubiKeyPlugged() else {
             return ("YubiKey missing", "the YubiKey for \(key.name) is not in the ssh-agent (plug it in, then add it with ssh-add -s <PKCS#11 library>)")
         }
-        return pinTries.mayTry ? nil : ("YubiKey not loaded", YubiKeyPINTries.limitText)
+        return pinTries.exhausted ? ("YubiKey not loaded", YubiKeyPINTries.limitText) : nil
     }
 
     /// The YubiKey cannot sign. A request that other devices got too is left to them. Any other
@@ -1609,8 +1626,10 @@ public final class DeskSigner: @unchecked Sendable {
     /// prompt is up, a watcher closes it when the request ends elsewhere.
     private func showCard(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, seen: Seen, relay: Relay,
                           client: RelayClient, waited: Bool) async -> CardEnd {
-        // Another card was up before this one: the request may be over.
-        if waited, let why = await endedNow(r.id, client: client) { return .ended(why) }
+        // Another card was up before this one: the request may be over. Every other card waits
+        // now, so a relay that does not answer costs no time after the deadline, and 1 s before it.
+        guard seen.deadline.timeIntervalSinceNow > Self.minCardTime else { return .timedOut }
+        if waited, let why = await endedNow(r.id, client: client, within: Self.checkTime) { return .ended(why) }
         let ended = EndedFlag(), prompt = TouchIDPrompt()
         let watcher = Task { [approver, watchInterval] in
             while !Task.isCancelled {
@@ -1646,6 +1665,19 @@ public final class DeskSigner: @unchecked Sendable {
         }
     }
 
+    /// The same, but nil when the relay did not answer in time.
+    private func endedNow(_ id: String, client: RelayClient, within seconds: TimeInterval) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask { await self.endedNow(id, client: client) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
     /// One round for each action of the owner: a card, or a card with a PIN field, then the
     /// signature. When a signature fails, the card comes back and says why. Nothing is tried
     /// again without a new Approve.
@@ -1662,7 +1694,15 @@ public final class DeskSigner: @unchecked Sendable {
         }
         var problem: String?
         while ended.value == nil {
-            let left = seen.deadline.timeIntervalSinceNow - 1
+            if pinNote != nil, !pinTries.mayTry {
+                // Another PIN is on its way to the YubiKey (from the window). It can be the right one.
+                while !pinTries.mayTry, !pinTries.exhausted {
+                    guard ended.value == nil, seen.deadline.timeIntervalSinceNow > Self.minCardTime else { return .timedOut }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if await blocking({ self.agentKeys() })?.contains(key.blob) == true { pinNote = nil }
+            }
+            let left = seen.deadline.timeIntervalSinceNow - Self.minCardTime
             guard left > 0 else { return .timedOut }
             var review = review(r, seen: seen, relay: relay, offer: true)
             if let problem {

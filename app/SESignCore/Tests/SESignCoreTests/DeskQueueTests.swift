@@ -11,6 +11,8 @@ final class FakeRelays: URLProtocol {
         case json(Int, Data)
         /// The packets are lost: the call fails after this time.
         case lost(TimeInterval)
+        /// A proxy in front of the relay answers: no relay signature.
+        case proxy(Int)
     }
     struct Call { var method: String; var path: String; var body: Data; var time = Date() }
 
@@ -75,16 +77,26 @@ final class FakeRelays: URLProtocol {
         }
         let path = request.url?.path ?? ""
         let call = Call(method: request.httpMethod ?? "GET", path: path, body: body)
-        let (reply, key): (Reply, Curve25519.Signing.PrivateKey) = Self.locked {
-            let h = Self.hosts[request.url?.host ?? ""]!
+        let answer: (Reply, Curve25519.Signing.PrivateKey)? = Self.locked {
+            guard let h = Self.hosts[request.url?.host ?? ""] else { return nil }
             h.calls.append(call)
             return (Self.reply(h, call), h.key)
+        }
+        // A poll that a test before this one left behind.
+        guard let (reply, key) = answer else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
         }
         switch reply {
         case .lost(let after):
             DispatchQueue.global().asyncAfter(deadline: .now() + after) {
                 self.client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
             }
+        case .proxy(let status):
+            let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: [:])!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("Bad Gateway".utf8))
+            client?.urlProtocolDidFinishLoading(self)
         case .json(let status, let data):
             let sig = try! key.signature(for: Data("se-sign-relay-v1\n\(path)\n".utf8) + data)
             let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
@@ -140,7 +152,15 @@ final class ScriptedOwner: DeskApprover, @unchecked Sendable {
             waitForDismiss(30)
         }
     }
-    func dismiss() { locked { dismissals += 1; _ = closed.signal() } }
+    /// The desk reads the picked time just before it signs.
+    private(set) var durationsRead = 0
+    func pickedDuration() -> Int? { locked { durationsRead += 1 }; return nil }
+    /// Runs at the end of dismiss(), after the card closed.
+    var onDismiss: () -> Void = {}
+    func dismiss() {
+        locked { dismissals += 1; _ = closed.signal() }
+        onDismiss()
+    }
     func offerTrust(_ handler: ((String) -> Review?)?) { locked { trust = handler } }
     var cardCount: Int { locked { cards.count } }
     var titles: [String] { locked { cards.map(\.title) } }

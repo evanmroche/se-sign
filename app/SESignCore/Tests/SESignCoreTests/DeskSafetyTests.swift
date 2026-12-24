@@ -249,7 +249,11 @@ final class DeskSafetyTests: XCTestCase {
             let text = try await manager().forget(store.relays[0])
             XCTAssertEqual(FakeRelays.locked { h.calls.first.map { "\($0.method) \($0.path)" } }, "DELETE /v1/device")
             XCTAssertEqual(store.relays, [])
-            XCTAssertEqual(text.contains("sudo se-sign unpair studio"), !removed, text)
+            // The name comes from the last pairing with any relay, so the text sends the owner to
+            // the relay's own list.
+            XCTAssertEqual(text.contains("sudo se-sign devices"), !removed, text)
+            XCTAssertEqual(text.contains("studio"), !removed, text)
+            XCTAssertFalse(text.contains("unpair studio"), text)
         }
     }
 

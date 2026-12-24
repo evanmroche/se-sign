@@ -192,8 +192,8 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPas
                 return now.filter { $0.rk != relay.rk } + [relay]
             }
         } catch {
-            // The relay holds this device already, and the desk does not keep the relay.
-            try? await RelayClient(relay: relay, signer: t, useLocal: true).removeDevice()
+            // The relay holds this device already.
+            await store.undoPairing(RelayClient(relay: relay, signer: t, useLocal: true))
             throw error
         }
         // Under the lock, keys.json as it is now: a key that the window added meanwhile stays,
