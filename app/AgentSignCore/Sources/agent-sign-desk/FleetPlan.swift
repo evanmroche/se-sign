@@ -39,8 +39,9 @@ enum FleetPlan {
         case notChosen
         /// The app on the iPhone stops soon, or stopped.
         case expires, ended
-        // The iPhone app through TestFlight.
-        case archiving, ready, sending, appleChecks, inTestFlight, appStore, noAnswer, refused, noKey, badKey, agreement, signing
+        // The iPhone app through TestFlight. `sent`: Apple has the build, and the desk cannot ask how
+        // its check ended.
+        case archiving, ready, sending, appleChecks, inTestFlight, sent, appStore, noAnswer, refused, noKey, badKey, agreement, signing
         /// The upload key does not open without a person, for example while this Mac is locked.
         case keyClosed
         /// phone-delivery.json cannot be read.
@@ -87,6 +88,8 @@ enum FleetPlan {
         var id: String?
         /// Apple's check ended well, or nobody can ask any more.
         var ready: Date?
+        /// Nobody could ask how Apple's check ended.
+        var unknown: Bool?
         /// When the build stops working.
         var ends: Date?
     }
@@ -214,6 +217,8 @@ enum FleetPlan {
         var answer = Answer.yes
         /// The relay's updater.
         var update: RelayStatus.Update?
+        /// The relay runs a commit that the desk's clone does not have, and the desk looks for it now.
+        var looking = false
         /// iPhone only: its name on the relays, and what the app says about itself.
         var device: String?
         var channel: String?
@@ -261,8 +266,10 @@ enum FleetPlan {
         case taken
         /// Apple still checks the build.
         case processing
-        /// The build is in TestFlight, or nobody can ask Apple any more. When it ends, if Apple said so.
+        /// The build is in TestFlight. When it ends, if Apple said so.
         case inTestFlight(Date?)
+        /// Nobody can ask Apple about the build any more.
+        case cannotAsk
     }
 
     static let deskID = "desk", phoneID = "iphone"
@@ -271,7 +278,7 @@ enum FleetPlan {
     static let relayTimeout: TimeInterval = 45 * 60
     /// How long a step that is put off on this Mac holds up the parts after it.
     static let holdTime: TimeInterval = 45 * 60
-    /// How long an old answer of the relay's updater may still be from before the desk asked.
+    /// How long the relay's updater may take to start and to find the release.
     static let staleTime: TimeInterval = 120
     /// A relay starts its updater at most once in 10 minutes. After this time the desk asks again.
     static let askAgain: TimeInterval = 11 * 60
@@ -435,12 +442,16 @@ enum FleetPlan {
             return .ask(p.id)
         }
         if p.forced { return ask() }
-        // The updater does not name a failed release any more, so root on the server allowed it again.
-        if p.stopped, u.state == "idle" { (p.stopped, p.failures, p.nextTry, p.state) = (false, 0, nil, .waiting) }
+        let final = u.state == "failed" && u.target == t.commit && isFinal(u.error ?? "", t)
+        // The updater does not skip or refuse the release any more, for example after an `enable` on the
+        // server. A check says nothing yet: the updater also looks at a release that it skips.
+        if p.stopped, !final, u.state != "checking" { (p.stopped, p.failures, p.nextTry, p.state) = (false, 0, nil, .waiting) }
         let asked = p.asked.map { now.timeIntervalSince($0) } ?? .infinity
         // The relay's answer can be older than the question.
         let old = p.since != nil && news(u) == p.before
-        if ["checking", "building", "waiting", "installing"].contains(u.state) {
+        // A wait with a text is the end of a check: the relay was busy all the time.
+        let busy = u.state == "waiting" && reason(u, t) != nil
+        if ["checking", "building", "waiting", "installing"].contains(u.state), !busy {
             // The same work as when its time ended stays failed.
             if p.stopped || (p.since == nil && p.state == .failed && p.before == news(u)) { return nil }
             p.since = p.since ?? now
@@ -456,13 +467,24 @@ enum FleetPlan {
             }
             return nil
         }
-        if u.state == "failed", !(old && asked < staleTime), u.target == t.commit {
+        if s.looking, !p.stopped {
+            // Possibly a release that this desk does not know yet, so the relay is not behind.
+            (p.since, p.asked, p.nextTry) = (nil, nil, nil)
+            say(&p, .waiting, .unchecked, "Checking for a newer release")
+            return nil
+        }
+        if u.state == "failed", !old, final || p.since != nil {
             if p.stopped { return nil }
-            p.stopped = true
+            p.stopped = final
+            let why = reason(u, t)
             // The words of the updater after a rollback. They only choose the words of a screen.
             let back = u.error?.contains("did not stay up") == true
-            fail(&p, "\(p.name) did not keep the update: \(reason(u) ?? "no reason given")",
-                 next: "To allow it again, run on \(p.name): sudo agent-sign-update enable \(t.commit)", back ? .wentBack : .failed, now: now)
+            fail(&p, final ? "\(p.name) did not keep the update: \(why ?? "")" : why.map { "The update on \(p.name) failed: \($0)" } ?? "The check on \(p.name) failed",
+                 next: final ? "To allow it again, run on \(p.name): sudo agent-sign-update enable \(t.commit)" : nil, back ? .wentBack : .failed, now: now)
+            return nil
+        }
+        if busy, !old, p.since != nil {
+            fail(&p, "\(p.name) was busy with requests, so it did not install the update", next: nil, .timeout, now: now)
             return nil
         }
         if p.since != nil, p.asked != nil {
@@ -472,8 +494,6 @@ enum FleetPlan {
                 // It has not checked yet.
             } else if old {
                 return ask()
-            } else if u.state == "failed" {
-                fail(&p, reason(u) ?? "the check on \(p.name) failed", next: nil, .failed, now: now)
             } else if asked >= staleTime {
                 fail(&p, u.state == "not_release" ? "The newest source that \(p.name) sees is not a release"
                     : "\(p.name) found no newer release", next: nil, .notYet, now: now)
@@ -592,12 +612,20 @@ enum FleetPlan {
             }
             return nil
         }
-        if !renew, let up, up.ready != nil, s.uploaded == .current {
+        if !renew, up?.ready != nil, s.uploaded == .current, p.forced {
+            // The owner chose Retry: Apple can have refused the build later, or it is not there any more.
+            p.upload = nil
+        } else if !renew, let up, up.ready != nil, s.uploaded == .current {
             finish(&p)
             if s.channel == "appstore" {
                 say(&p, .waiting, .appStore, "\(up.release) is in TestFlight. The App Store has \(label(p.version))", next: "To put it in the App Store, submit it in App Store Connect")
             } else {
                 let late = up.ready.map { now.timeIntervalSince($0) > day } ?? false
+                if up.unknown == true {
+                    say(&p, .waiting, .sent, late ? "The iPhone does not have \(up.release) yet" : "\(up.release) was sent to Apple",
+                        next: "When TestFlight shows it, tap Update, and open Agent Sign once. If Apple refused it, choose Retry")
+                    return nil
+                }
                 say(&p, .waiting, .inTestFlight, late ? "The iPhone does not have \(up.release) yet" : "\(up.release) is in TestFlight",
                     next: late ? "Open TestFlight on your iPhone and tap Update. Then open Agent Sign once" : "Open TestFlight on your iPhone and tap Update")
             }
@@ -749,6 +777,11 @@ enum FleetPlan {
             if let ends { p.upload?.ends = ends }
             (p.nextTry, p.stopped, p.forced) = (nil, false, false)
             say(&p, .updating, .inTestFlight, "In TestFlight")
+        case .cannotAsk:
+            p.upload?.ready = now
+            p.upload?.unknown = true
+            (p.nextTry, p.stopped, p.forced) = (nil, false, false)
+            say(&p, .updating, .sent, "Sent to Apple")
         case .sent: break
         }
     }
@@ -852,6 +885,7 @@ enum FleetPlan {
     private static func offer(_ p: inout Part, _ t: Target) {
         p.nextTry = nil
         if p.state != .failed { say(&p, .needsYou, .behind, "\(t.release) is available", next: everything) }
+        p.next = p.next ?? everything
     }
 
     private static func fail(_ p: inout Part, _ why: String, next: String?, _ reason: Reason, now: Date) {
@@ -890,8 +924,19 @@ enum FleetPlan {
 
     private static func news(_ u: RelayStatus.Update) -> String { "\(u.state) \(u.target ?? "") \(u.checked ?? 0)" }
 
-    private static func reason(_ u: RelayStatus.Update) -> String? {
-        let s = clean(u.error ?? "")
+    /// True for a failure that the updater gives again at each check, until root on the server or a
+    /// newer release changes it: it skips the release, or it refuses it. The words are in
+    /// relay/deploy/agent-sign-update. It tries again by itself after any other failure.
+    private static func isFinal(_ error: String, _ t: Target) -> Bool {
+        error.contains("\(t.commit) is skipped until a newer release") || error.hasPrefix("skip \(t.commit): ") || error.hasPrefix("refuse \(t.commit): ")
+    }
+
+    /// The updater's text for a row: the release and short commits in place of full ones. The desk
+    /// says itself when it tries again.
+    private static func reason(_ u: RelayStatus.Update, _ t: Target) -> String? {
+        let s = clean((u.error ?? "").replacingOccurrences(of: t.commit, with: t.release)
+            .replacingOccurrences(of: "([0-9a-f]{7})[0-9a-f]{33}", with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: "The next check tries again.", with: "")).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         return s.isEmpty ? nil : s
     }
 
@@ -940,10 +985,14 @@ enum FleetPlan {
     }
 
     /// The text of `agent-sign-desk update`.
-    static func report(_ r: Rollout, automatic: Bool) -> String {
+    static func report(_ r: Rollout, automatic: Bool, now: Date = Date()) -> String {
+        func again(_ p: Part) -> String {
+            guard p.state == .failed, automatic || r.owner, let n = p.nextTry, n > now else { return "" }
+            return ". The next try is at \(DeskState.Recent.timeFormat.string(from: n))"
+        }
         let handles = r.parts.map(\.handle), versions = r.parts.map { label($0.version) }
         func pad(_ s: String, _ all: [String]) -> String { s.padding(toLength: all.map(\.count).max() ?? 0, withPad: " ", startingAt: 0) }
-        let rows = r.parts.indices.map { "\(pad(handles[$0], handles))  \(pad(versions[$0], versions))  \(words(r.parts[$0]))" }
+        let rows = r.parts.indices.map { "\(pad(handles[$0], handles))  \(pad(versions[$0], versions))  \(words(r.parts[$0]))\(again(r.parts[$0]))" }
         return ([overall(r, automatic: automatic)] + rows).joined(separator: "\n")
     }
 

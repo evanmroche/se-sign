@@ -26,7 +26,7 @@ protocol FleetWorker: AnyObject {
     /// This target crashed at launch, and the desk rolled it back.
     func crashed(_ t: FleetPlan.Target) -> Bool
     func standing(_ k: FleetPlan.Kind, commit: String, _ t: FleetPlan.Target) async -> FleetPlan.Standing
-    /// Looks for a newer release now.
+    /// Looks for a newer release now, after a check that runs already.
     func check() async
     /// Runs one action to its end. `began`: the checks before a step of it passed, and it starts.
     /// It gives false when an upload must not start: a newer release came, or the start is not saved.
@@ -51,6 +51,8 @@ final class FleetState: ObservableObject {
     static let busyPoll: TimeInterval = 5, idlePoll: TimeInterval = 60
     /// A longer time between two ticks means that the Mac slept.
     static let sleepGap: TimeInterval = 60
+    /// The least time between two checks that the version of a relay starts.
+    static let lookGap: TimeInterval = 600
 
     private struct Look {
         var at: Date
@@ -66,6 +68,11 @@ final class FleetState: ObservableObject {
     private var running: [String: Task<Void, Never>] = [:]
     /// Results of `standing`: git runs only once for each pair of commits.
     private var standings: [String: (FleetPlan.Standing, Date)] = [:]
+    /// The commits of relays that are not in the desk's clone, and when the desk saw each one first.
+    private var strange: [String: Date] = [:]
+    /// The check for them that runs, when the last one started, and when the last good one started.
+    private var lookup: Task<Void, Never>?
+    private var looked: Date?, lookedWell: Date?
     /// Counts the results, so that a step never works with what the desk saw before one.
     private var results = 0
     private var ticking = false
@@ -146,14 +153,15 @@ final class FleetState: ObservableObject {
         for r in relays { ask(r, now) }
         var seen: [FleetPlan.Seen]
         var count: Int
+        var target: FleetPlan.Target?
         repeat {
-            count = results
+            (count, target) = (results, worker.target)
             seen = await see(relays, now)
-        } while count != results
+        } while count != results || target != worker.target
         var actions: [FleetPlan.Action] = []
         change {
             $0.problem = worker.problem
-            actions = FleetPlan.step(&$0, target: worker.target, seen: seen, automatic: worker.automatic, checked: worker.checked, delivery: worker.delivery,
+            actions = FleetPlan.step(&$0, target: target, seen: seen, automatic: worker.automatic, checked: worker.checked, delivery: worker.delivery,
                                      running: Set(running.keys), now: now)
         }
         for a in actions { run(a) }
@@ -161,7 +169,7 @@ final class FleetState: ObservableObject {
 
     /// For tests: waits for the questions, and for the actions until only `asleep` of them run.
     func settle(_ asleep: () -> Int) async {
-        while !asking.isEmpty || running.count > asleep() { await Task.yield() }
+        while !asking.isEmpty || lookup != nil || running.count > asleep() { await Task.yield() }
     }
 
     private func ask(_ r: FleetPlan.Paired, _ now: Date) {
@@ -223,6 +231,9 @@ final class FleetState: ObservableObject {
             var s = FleetPlan.Seen(id: r.id, name: r.name, kind: kind, answer: l?.answer ?? .none, update: st?.update)
             if let st { s.version = (ReleaseVersion("\(st.version)+\(st.commit)") ?? ReleaseVersion("\(st.version)+dev"))?.text ?? "" }
             await add(s)
+            if l?.answer == .yes, st?.update.mode == "on", let c = ReleaseVersion(s.version)?.commit, out[out.count - 1].standing == .unknown {
+                out[out.count - 1].looking = look(for: c, now)
+            }
         }
         var desk = FleetPlan.Seen(id: FleetPlan.deskID, name: "Agent Sign Desk", kind: .desk, version: await worker.deskVersion())
         desk.crashed = t.map(worker.crashed) ?? false
@@ -239,6 +250,25 @@ final class FleetState: ObservableObject {
             await add(s)
         }
         return out
+    }
+
+    /// A relay can install a release before this desk looks for it. True until a good check after the
+    /// first report of `commit` ended. The report starts only that check.
+    private func look(for commit: String, _ now: Date) -> Bool {
+        let first = strange[commit] ?? now
+        strange[commit] = first
+        if let at = lookedWell, at >= first { return false }
+        if lookup == nil, looked.map({ abs(now.timeIntervalSince($0)) >= Self.lookGap }) ?? true {
+            looked = now
+            lookup = Task {
+                await worker.check()
+                if worker.problem == nil { lookedWell = now }
+                // What was not in the clone can be there now.
+                standings = standings.filter { $0.value.0 != .unknown }
+                lookup = nil
+            }
+        }
+        return true
     }
 
     private func standing(_ k: FleetPlan.Kind, _ version: String, _ t: FleetPlan.Target?, _ now: Date) async -> FleetPlan.Standing {
