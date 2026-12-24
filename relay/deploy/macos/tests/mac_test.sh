@@ -34,13 +34,19 @@ case "\$1" in
   setenv) echo "\$3" >"$T/env" ;;
   unsetenv) rm -f "$T/env" ;;
   print) [ -e "$T/jobs/\${2##*/}" ] ;;
-  bootout) rm "$T/jobs/\${2##*/}" 2>/dev/null ;;
+  bootout) rm "$T/jobs/\${2##*/}" 2>/dev/null
+    [ ! -e "$T/kill-in-bootout" ] || { rm "$T/kill-in-bootout"; kill -TERM \$PPID; } ;;
   bootstrap) j=\${3##*/}; : >"$T/jobs/\${j%.plist}" ;;
 esac
 J
 echo 'echo Darwin' | { echo '#!/bin/sh'; cat; } | stub uname
-printf '#!/bin/sh\nexit 0\n' | stub plutil
-printf '#!/bin/sh\nexit 0\n' | stub sleep
+# A request arrives while the installer writes the files.
+printf '#!/bin/sh\n[ ! -e "%s/late" ] || echo 1 >"%s/pending"\n' "$T" "$T" | stub plutil
+# $T/kill-in-sleep: a signal while the installer waits for the new relay.
+stub sleep <<J
+#!/bin/sh
+[ ! -e "$T/kill-in-sleep" ] || { kill -"\$(cat "$T/kill-in-sleep")" \$PPID; rm "$T/kill-in-sleep"; }
+J
 stub stat <<'J'
 #!/bin/sh
 # stat -f %u FILE, as on macOS. A path in $T/foreign belongs to another user.
@@ -222,15 +228,49 @@ want 6 "2 pending requests" "a relay with pending requests" "$T/v4"
 eq "it stays" "$("$bin/agent-sign" version)" v3
 hasnt "with no restart" "$(cat "$T/calls")" boot
 echo 0 >"$T/pending"
+eq "with no part of the new one" "$(find "$bin" "$HOME/Library/LaunchAgents" "$state" -name '*.new' -o -name installing)" ""
+# The request comes after the slow work began.
+: >"$T/late"; : >"$T/calls"
+want 6 "1 pending requests" "a request while it writes the files" "$T/v4"
+rm "$T/late"; echo 0 >"$T/pending"
+eq "it stays" "$("$bin/agent-sign" version)" v3
+hasnt "with no restart" "$(cat "$T/calls")" boot
+# A signal. launchctl and sleep send it, so the script gets it at that step.
+: >"$T/kill-in-bootout"
+want 7 "a signal stopped the update. The old one runs again" "a signal while the relay stops" "$T/v4"
+eq "the old relay is back" "$("$bin/agent-sign" version) $(ls "$T/jobs")" "v3 agent-sign.relay"
+for sig in HUP INT TERM; do
+  echo $sig >"$T/kill-in-sleep"
+  want 7 "a signal stopped the update. The old one runs again" "$sig in the check of the new relay" "$T/v4"
+  eq "the old relay is back" "$("$bin/agent-sign" version) $(ls "$T/jobs")" "v3 agent-sign.relay"
+done
+echo HUP >"$T/kill-in-sleep"
+update "$T/v4" | sh -c 'exit 0'   # the desk is gone, so nobody reads the output
+eq "a signal with no reader: the old relay is back" "$("$bin/agent-sign" version) $(ls "$T/jobs")" "v3 agent-sign.relay"
+[ ! -e "$T/kill-in-sleep" ] || bad "no signal came" ""
+echo 1 >"$T/pending"; echo TERM >"$T/kill-in-sleep"; : >"$T/calls"
+want 1 "a signal stopped the update. Nothing changed" "a signal while it waits for a request" "$T/v4"
+echo 0 >"$T/pending"
+hasnt "with no restart" "$(cat "$T/calls")" boot
+eq "no part of a file is left" "$(find "$bin" "$HOME/Library/LaunchAgents" "$state" -name '*.new' -o -name installing)" ""
 echo x >>"$T/v4/agent-sign-git"
 want 5 "not complete" "a build with a bad checksum" "$T/v4"
 build "$T/v4" v4; sed -i.bak '/agent-sign-mac/d' "$T/v4/SHA256SUMS"
 want 5 "not complete" "a build with a file that is not listed" "$T/v4"
 eq "the relay stays" "$("$bin/agent-sign" version)" v3
-# A stop in the middle of an update: the new wrapper is there, and the job is not loaded.
+# A kill in the middle of an update: the new wrapper is there, and the job is not loaded.
+killed() {
+  cp "$T/v4/agent-sign-git" "$bin/"; : >"$state/installing"; rm -f "$T/jobs/agent-sign.relay"
+  cp "$T/new build/agent-sign" "$T/new build/agent-sign-git" "$state/previous/"
+}
+killed
+want 5 "not complete" "a bad build after a kill" "$T/v4"
+eq "the old relay runs again" "$("$bin/agent-sign" version) $("$bin/agent-sign-git") $(ls "$T/jobs")" "v3 v3 agent-sign.relay"
+killed; rm "$T/runs-v3"
+want 8 "the old relay does not run" "a bad build after a kill, and a bad old relay" "$T/v4"
+: >"$T/runs-v3"
 build "$T/v4" v4; rm "$T/runs-v4"
-cp "$T/v4/agent-sign-git" "$bin/"; : >"$state/installing"; rm "$T/jobs/agent-sign.relay"
-cp "$T/new build/agent-sign" "$T/new build/agent-sign-git" "$state/previous/"
+killed
 want 7 "The old one runs again" "an update after one that stopped" "$T/v4"
 eq "the good files are back" "$("$bin/agent-sign" version) $("$bin/agent-sign-git")" "v3 v3"
 eq "the job is loaded" "$(ls "$T/jobs")" agent-sign.relay

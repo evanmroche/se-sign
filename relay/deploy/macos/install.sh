@@ -14,6 +14,7 @@
 #   3  no relay of yours runs here   7  the new relay did not work. The old one runs again.
 #   4  root installed the relay      8  the new relay did not work, and the old one does not run.
 #   1  another failure
+# After HUP, INT, or TERM it first puts back the old relay, and then the exit code is 1, 7, or 8.
 # Environment: AGENT_SIGN_BIN (default ~/.local/bin), AGENT_SIGN_NAME (default mac),
 # AGENT_SIGN_PORT (local relay port, default 7443),
 # AGENT_SIGN_INSTALL_IDLE_WAIT (how long --update waits for pending requests, default 120 seconds).
@@ -25,7 +26,7 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1; shift ;;
     --update) update=1; shift ;;
     --from) [ $# -ge 2 ] || { echo "--from needs a folder" >&2; exit 2; }; from=$2; shift 2 ;;
-    -h|--help) sed -n 2,23p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n 2,24p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown flag $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -86,7 +87,7 @@ keep_previous() {
   for f in $files; do
     [ ! -e "$bin/$f" ] || cp -p "$bin/$f" "$previous.new/" || return 1
   done
-  cp -p "$plist" "$previous.new/" && mv "$previous.new" "$previous" && : > "$mark"
+  cp -p "$plist" "$previous.new/" && mv "$previous.new" "$previous"
 }
 put_previous() {
   for f in $files; do
@@ -105,17 +106,31 @@ check_build() {
   done
   (cd "$1" && shasum -a 256 -c SHA256SUMS >/dev/null) || { echo "a file in $1 does not match SHA256SUMS" >&2; return 1; }
 }
-# put_new installs the files of the build in $from.
-put_new() {
-  for f in $files; do put_file "$from/$f" "$bin/$f" 0755 || return 1; done
-  sed -e "s|@BIN@|$bin|g" -e "s|@HOME@|$HOME|g" "$from/$label.plist" | put "$plist" 0644 && plutil -lint "$plist" >/dev/null
+# prepare_new writes the files of the build in $from next to the installed ones, as *.new.
+prepare_new() {
+  for f in $files; do install -m 0755 "$from/$f" "$bin/$f.new" || return 1; done
+  sed -e "s|@BIN@|$bin|g" -e "s|@HOME@|$HOME|g" "$from/$label.plist" > "$plist.new" &&
+    chmod 0644 "$plist.new" && plutil -lint "$plist.new" >/dev/null
+}
+clean_new() {
+  for f in $files; do rm -f "$bin/$f.new"; done
+  rm -f "$plist.new"
+}
+# replace stops the relay, puts in the prepared files, and starts the new relay. True when it runs.
+replace() {
+  if [ -d "$previous" ]; then : > "$mark" || return 1; fi
+  stop_relay
+  for f in $files; do mv -f "$bin/$f.new" "$bin/$f" || return 1; done
+  mv -f "$plist.new" "$plist" && start && answers
 }
 
-# start loads the LaunchAgent, in place of a loaded copy.
-start() {
+stop_relay() {
   if launchctl print "$domain/$label" >/dev/null 2>&1; then
     run launchctl bootout "$domain/$label" || true
   fi
+}
+# start loads the LaunchAgent, after stop_relay.
+start() {
   # bootout returns before the old copy is gone, and a bootstrap in that gap fails.
   if [ "$dry" = 0 ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print "$domain/$label" >/dev/null 2>&1 || break; sleep 0.5; done
@@ -147,8 +162,10 @@ trim_log() {
 go_back() {
   echo "Putting back the files of the last install." >&2
   put_previous || return 1
+  stop_relay
+  start || return 1
   rm -f "$mark"
-  start && answers
+  answers
 }
 
 # --- The update for the desk.
@@ -162,26 +179,58 @@ if [ "$update" = 1 ]; then
   bin=$(sed -n 's|^[[:space:]]*<string>\(/.*\)/agent-sign</string>.*|\1|p' "$plist" | head -n 1)
   [ -n "$bin" ] && [ -x "$bin/agent-sign" ] || stop 3 "$plist names no relay"
   [ -w "$bin" ] && [ -w "$bin/agent-sign" ] || stop 4 "you cannot write $bin/agent-sign. Update the relay by hand"
-  # An update that stopped in the middle can leave it not loaded. This run repairs that.
-  [ -e "$mark" ] || launchctl print "$domain/$label" >/dev/null 2>&1 || stop 3 "the relay is not loaded. Start it: launchctl bootstrap $domain $plist"
+  # wait_idle waits until no request is pending, because a restart fails them.
+  wait_idle() {
+    waited=0
+    while n=$("$bin/agent-sign" status -run "$state/run" 2>/dev/null | sed -n '1s/^pending \([0-9][0-9]*\)$/\1/p') && [ "${n:-0}" != 0 ]; do
+      if [ "$waited" -ge "${AGENT_SIGN_INSTALL_IDLE_WAIT:-120}" ]; then
+        clean_new
+        stop 6 "the relay has $n pending requests. Nothing changed"
+      fi
+      sleep 2
+      waited=$((waited + 2))
+    done
+  }
+  old_again() {
+    clean_new
+    go_back || stop 8 "$1, and the old one does not run. Look at $log"
+    stop 7 "$1. The old one runs again"
+  }
+  # The desk or a logout can stop this script. Do not leave the Mac with no relay. The reader of the
+  # output can be gone then too, so PIPE must not end the script.
+  # shellcheck disable=SC2329 # the trap calls it
+  stopped() {
+    trap '' HUP INT TERM
+    [ ! -e "$mark" ] || old_again "a signal stopped the update"
+    clean_new
+    stop 1 "a signal stopped the update. Nothing changed"
+  }
+  trap stopped HUP INT TERM
+  trap '' PIPE
+
+  if [ -e "$mark" ] && [ -d "$previous" ]; then
+    # An update stopped in the middle, and possibly no relay runs. First start the old one again.
+    wait_idle
+    if ! go_back; then check_build "$from" || stop 8 "the build is not complete, and the old relay does not run. Look at $log"; fi
+  else
+    launchctl print "$domain/$label" >/dev/null 2>&1 || stop 3 "the relay is not loaded. Start it: launchctl bootstrap $domain $plist"
+  fi
   from=$(cd "$from" 2>/dev/null && pwd) || stop 5 "there is no folder with a build"
   check_build "$from" || stop 5 "the build is not complete. Nothing changed"
-  # A restart fails pending requests. Wait until there are none.
-  waited=0
-  while n=$("$bin/agent-sign" status -run "$state/run" 2>/dev/null | sed -n '1s/^pending \([0-9][0-9]*\)$/\1/p') && [ "${n:-0}" != 0 ]; do
-    [ "$waited" -lt "${AGENT_SIGN_INSTALL_IDLE_WAIT:-120}" ] || stop 6 "the relay has $n pending requests. Nothing changed"
-    sleep 2
-    waited=$((waited + 2))
-  done
-  keep_previous || stop 1 "could not keep the installed files. Nothing changed"
-  if put_new && start && answers; then
+  # The slow work comes before the last look at the pending requests.
+  if ! keep_previous || ! prepare_new; then
+    clean_new
+    stop 1 "could not write the files. Nothing changed"
+  fi
+  wait_idle
+  if replace; then
+    trap '' HUP INT TERM
     rm -f "$mark"
     echo "The relay runs: $("$bin/agent-sign" version)"
     exit 0
   fi
   tail -n 10 "$log" >&2 || true
-  go_back || stop 8 "the new relay did not work, and the old one does not run. Look at $log"
-  stop 7 "the new relay did not work. The old one runs again"
+  old_again "the new relay did not work"
 fi
 
 # 1. The files. $build is the folder that this run builds.
@@ -255,8 +304,9 @@ fi
 if [ "$dry" = 1 ]; then
   echo "+ install $files from $from in $bin"
   echo "+ write $plist"
+  stop_relay
   start
-elif put_new && start && answers; then
+elif prepare_new && replace; then
   rm -f "$mark"
   echo "The relay runs: $("$bin/agent-sign" version)"
 else
