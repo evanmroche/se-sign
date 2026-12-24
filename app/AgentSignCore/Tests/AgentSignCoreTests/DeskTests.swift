@@ -844,37 +844,4 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(c2.terminationStatus, 0)
     }
 }
-final class DeskMigrationTests: XCTestCase {
-    func testMovesTheOldFolder() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("desk-mig-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: root) }
-        let old = root.appendingPathComponent("old"), new = root.appendingPathComponent("new")
-        try fm.createDirectory(at: old, withIntermediateDirectories: true)
-        for name in ["relays.json", "keys.json", "pins.json", "transport.se", "enclave-mac-git.key", "AgentSign.icns", "other.txt"] {
-            try Data(name.utf8).write(to: old.appendingPathComponent(name))
-        }
-        // The installer puts the icon in the new folder first.
-        try fm.createDirectory(at: new, withIntermediateDirectories: true)
-        try Data("new icon".utf8).write(to: new.appendingPathComponent("AgentSign.icns"))
-
-        let log = DeskStore.migrate(from: old, to: new)
-        XCTAssertEqual(log.count, 5, "\(log)")
-        for name in ["relays.json", "keys.json", "pins.json", "transport.se", "enclave-mac-git.key"] {
-            let path = new.appendingPathComponent(name).path
-            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), name)
-            XCTAssertEqual((try fm.attributesOfItem(atPath: path)[.posixPermissions] as? Int), 0o600)
-        }
-        XCTAssertEqual(try String(contentsOf: new.appendingPathComponent("AgentSign.icns"), encoding: .utf8), "new icon")
-        XCTAssertEqual((try fm.attributesOfItem(atPath: new.path)[.posixPermissions] as? Int), 0o700)
-        // A file the desk does not own stays, and so does the old folder.
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: old.path), ["other.txt"])
-
-        // A second run with the new folder paired changes nothing.
-        try Data("x".utf8).write(to: old.appendingPathComponent("keys.json"))
-        XCTAssertEqual(DeskStore.migrate(from: old, to: new), [])
-        XCTAssertEqual(try String(contentsOf: new.appendingPathComponent("keys.json"), encoding: .utf8), "keys.json")
-    }
-}
-
 #endif

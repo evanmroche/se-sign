@@ -809,8 +809,7 @@ enum UpdateWorker {
         let keep = readMarker(next: installed)?.dir.lastPathComponent
         if keep == nil { removeMarker() }
         guard let names = try? fm.contentsOfDirectory(atPath: parent.path) else { return }
-        // The fixed name of older versions, too.
-        for n in names where (n.hasPrefix(UpdateLogic.stagePrefix) || n == ".agent-sign-desk-staged") && n != keep {
+        for n in names where n.hasPrefix(UpdateLogic.stagePrefix) && n != keep {
             let dir = parent.appendingPathComponent(n, isDirectory: true)
             do {
                 try fm.removeItem(at: dir)
