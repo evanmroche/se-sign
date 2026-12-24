@@ -83,7 +83,13 @@ public struct RelayClient {
 
     /// The version of this app, as `ReleaseVersion.text`. Each signed call carries it. The app, its
     /// extensions, and the desk set it at their start.
-    public static var appVersion = "0.0.0+dev"
+    public static var appVersion: String {
+        get { versionLock.lock(); defer { versionLock.unlock() }; return version }
+        set { versionLock.lock(); defer { versionLock.unlock() }; version = newValue }
+    }
+    // iOS can start one extension process for several pushes: one push sets it while another reads.
+    private static let versionLock = NSLock()
+    private static var version = "0.0.0+dev"
 
     /// The protocol that this app speaks (design: "API"). A relay with a higher number needs a
     /// newer app.

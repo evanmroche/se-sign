@@ -32,7 +32,7 @@ final class DeskPairTests: XCTestCase {
     }
 
     /// Pairs through the local URL: a link's main URL must be https, and nothing listens there.
-    func pair(enclave: Bool = false) throws -> (Int32, String) {
+    func pair(enclave: Bool = false, exe: URL? = nil) throws -> (Int32, String) {
         var c = URLComponents()
         c.scheme = "agentsign"
         c.host = "pair"
@@ -40,7 +40,7 @@ final class DeskPairTests: XCTestCase {
                         .init(name: "key", value: fake.relay.key), .init(name: "code", value: Data(repeating: 2, count: 16).base64URL),
                         .init(name: "local", value: fake.url.absoluteString)]
         let p = Process()
-        p.executableURL = try desk()
+        p.executableURL = try exe ?? desk()
         p.arguments = ["pair", c.string!, "--device", "mac-desk", "--no-yubikey"] + [enclave ? "--allow-password" : "--no-enclave"]
         p.environment = ProcessInfo.processInfo.environment.merging(["AGENT_SIGN_DESK_HOME": dir.path, "AGENT_SIGN_DESK_SOFTWARE_TRANSPORT": "1",
                                                                      "AGENT_SIGN_DESK_AGENT": dir.path + "/none"]) { $1 }
@@ -59,6 +59,23 @@ final class DeskPairTests: XCTestCase {
         XCTAssertEqual(DeskStore(dir: dir).relays.map(\.rk), [fake.relay.rk])
         // The desk's own version goes out with its signed calls.
         XCTAssertTrue(fake.calls.contains { $0.version == "0.0.0+dev" }, text)
+    }
+
+    /// The installed command is a link to the binary in the app. It sends the version of the app.
+    func testLinkedCommandSendsTheVersionOfTheApp() throws {
+        let fm = FileManager.default
+        let contents = dir.appendingPathComponent("Desk.app/Contents"), exe = contents.appendingPathComponent("MacOS/agent-sign-desk")
+        try fm.createDirectory(at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: desk(), to: exe)
+        let info = ["CFBundleShortVersionString": "1.4.0", "AgentSignCommit": FakeRelay.commit, "CFBundleExecutable": "agent-sign-desk"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+        let link = dir.appendingPathComponent("agent-sign-desk")
+        try fm.createSymbolicLink(at: link, withDestinationURL: exe)
+        XCTAssertEqual(ReleaseVersion.info(ofExecutable: link)?["AgentSignCommit"] as? String, FakeRelay.commit)
+        XCTAssertNil(ReleaseVersion.info(ofExecutable: dir.appendingPathComponent("none/bin/agent-sign-desk")))
+        let (status, text) = try pair(exe: link)
+        XCTAssertEqual(status, 0, text)
+        XCTAssertEqual(Set(fake.calls.compactMap(\.version)), ["1.4.0+\(FakeRelay.commit)"], text)
     }
 
     /// A relay with a newer protocol took the pairing, so the desk keeps it and its keys.

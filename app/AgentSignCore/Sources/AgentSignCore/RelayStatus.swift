@@ -19,7 +19,19 @@ public struct ReleaseVersion: Equatable, Codable, Sendable {
     public var text: String { "\(release)+\(commit ?? "dev")" }
 
     /// The version of the running app, from its Info.plist.
-    public static var app: ReleaseVersion { ReleaseVersion(info: Bundle.main.infoDictionary ?? [:]) }
+    public static var app: ReleaseVersion {
+        let info = Bundle.main.infoDictionary ?? [:]
+        guard info["AgentSignCommit"] == nil, let exe = Bundle.main.executableURL else { return ReleaseVersion(info: info) }
+        return ReleaseVersion(info: Self.info(ofExecutable: exe) ?? info)
+    }
+
+    /// The Info.plist of the app that holds an executable, also when a link outside the app starts
+    /// it, as the desk's command does. The main bundle is then the folder of the link.
+    static func info(ofExecutable exe: URL) -> [String: Any]? {
+        let contents = exe.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        guard let d = try? Data(contentsOf: contents.appendingPathComponent("Info.plist")) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String: Any]
+    }
 
     init(info: [String: Any]) {
         let release = info["CFBundleShortVersionString"] as? String ?? ""

@@ -86,6 +86,22 @@ final class RelayClientTests: XCTestCase {
         XCTAssertTrue(p?.description.hasPrefix("bad pairing code. Before") == true, "\(String(describing: p))")
     }
 
+    /// The extension sets the version for each push, while a call for an earlier push reads it.
+    func testVersionIsSetAndReadAtTheSameTime() {
+        let versions = (0..<4).map { "1.4.\($0)+\(FakeRelay.commit)" }
+        RelayClient.appVersion = versions[0]
+        let bad = NSLock()
+        var wrong: [String] = []
+        DispatchQueue.concurrentPerform(iterations: 8) { t in
+            for i in 0..<50_000 {
+                if t < 2 { RelayClient.appVersion = "1.4.\(i % 4)+" + FakeRelay.commit; continue }
+                let v = RelayClient.appVersion
+                if !versions.contains(v) { bad.lock(); wrong.append(v); bad.unlock() }
+            }
+        }
+        XCTAssertEqual(wrong, [])
+    }
+
     // MARK: Pairing
 
     func testPairing() async throws {
