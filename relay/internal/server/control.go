@@ -23,7 +23,7 @@ import (
 // "unpair <device>", "devices", "status", or "health". The daemon answers with
 // one JSON line and closes:
 //
-//	pair:    {"ok":true,"link":"sesign://pair?..."}
+//	pair:    {"ok":true,"link":"sesign://pair?...","rk":"<16 hex characters>"}
 //	unpair:  {"ok":true}
 //	devices: {"ok":true,"devices":[{"device":...,"transport_fp":...,"keys":[...],"push":true,"paired":...,
 //	          "push_ok":false,"push_at":...,"push_error":"<text>"}]}
@@ -33,8 +33,11 @@ import (
 
 // ControlReply is the daemon's answer on the control socket.
 type ControlReply struct {
-	OK      bool          `json:"ok"`
-	Link    string        `json:"link,omitempty"`
+	OK   bool   `json:"ok"`
+	Link string `json:"link,omitempty"`
+	// RK is the relay's short identity, which the app shows before and after a pairing. Only
+	// pair sets it.
+	RK      string        `json:"rk,omitempty"`
 	Devices *[]DeviceInfo `json:"devices,omitempty"`
 	// Pending is the number of requests that wait for a device. Only status sets it.
 	Pending *int `json:"pending,omitempty"`
@@ -90,7 +93,7 @@ func (s *Server) handleControl(c net.Conn) {
 			reply(ControlReply{Error: err.Error()})
 			return
 		}
-		reply(ControlReply{OK: true, Link: link})
+		reply(ControlReply{OK: true, Link: link, RK: s.RK()})
 	case cmd == "unpair":
 		if err := s.Unpair(); err != nil {
 			reply(ControlReply{Error: err.Error()})
