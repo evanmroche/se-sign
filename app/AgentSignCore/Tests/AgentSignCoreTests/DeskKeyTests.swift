@@ -161,7 +161,7 @@ final class DeskKeyTests: XCTestCase {
                 p.standardOutput = FileHandle.nullDevice
                 p.standardError = FileHandle.nullDevice
                 try? p.run()
-                p.waitUntilExit()
+                p.waitForEnd()
             }
             sshAdd(["-D"])
             guard tried == pin else { return "Incorrect PIN" }
@@ -493,7 +493,7 @@ final class DeskKeyTests: XCTestCase {
     func testKeyChangesReachTheRelay() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let relayBin = env["AGENT_SIGN_RELAY_BIN"] else { throw XCTSkip("AGENT_SIGN_RELAY_BIN is not set") }
-        let port = Int.random(in: 50000..<60000)
+        let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let run = dir.appendingPathComponent("run").path
         try FileManager.default.createDirectory(atPath: run, withIntermediateDirectories: true)
@@ -509,7 +509,7 @@ final class DeskKeyTests: XCTestCase {
         daemon.standardOutput = FileHandle.nullDevice
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
-        defer { daemon.terminate() }
+        defer { daemon.stop() }
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: run + "/control.sock") {
             try await Task.sleep(nanoseconds: 100_000_000)
         }

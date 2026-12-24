@@ -49,7 +49,7 @@ final class DeskPairTests: XCTestCase {
         p.standardError = out
         try p.run()
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        p.waitForEnd()
         return (p.terminationStatus, text)
     }
 

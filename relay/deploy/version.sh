@@ -10,8 +10,9 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
 
 commit="" subjects=""
-if [ "$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)" = "$root" ]; then
+if [ "$(git -C "$here" rev-parse --show-prefix 2>/dev/null || true)" = relay/deploy/ ]; then
   # Only when this repo is the git tree. A copy of the source in another repo is not at its commit.
+  # Do not compare full paths: on a Mac, one folder has many (/tmp, and capital or small letters).
   commit=$(git -C "$root" rev-parse --verify -q HEAD || true)
   [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] || commit=dev
   subjects=$(git -C "$root" log --format=%s 2>/dev/null || true)

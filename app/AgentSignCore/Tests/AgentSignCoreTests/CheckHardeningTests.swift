@@ -256,7 +256,7 @@ final class CheckHardeningTests: XCTestCase {
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try p.run()
-            p.waitUntilExit()
+            p.waitForEnd()
             XCTAssertEqual(p.terminationStatus, 0, "\(args)")
         }
         func blob(_ name: String) throws -> Data {
@@ -560,7 +560,7 @@ final class CheckHardeningTests: XCTestCase {
         p.standardError = out
         try p.run()
         let log = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        p.waitUntilExit()
+        p.waitForEnd()
         XCTAssertEqual(p.terminationStatus, 0, log)
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("out").path).sorted()
         let reviews = try files.map { git(try Data(contentsOf: dir.appendingPathComponent("out/" + $0))) }

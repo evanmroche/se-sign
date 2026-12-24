@@ -1,3 +1,4 @@
+#if os(macOS)
 import AgentSignCore
 import CryptoKit
 import Foundation
@@ -106,3 +107,4 @@ struct AppleConnect {
         return f.date(from: s)
     }
 }
+#endif

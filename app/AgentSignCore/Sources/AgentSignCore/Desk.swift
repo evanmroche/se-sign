@@ -394,7 +394,7 @@ public struct DeskStore {
         }
         var err: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &err) else {
-            throw KeyError(system: err!.takeRetainedValue())
+            throw KeyError(err, or: "The access rule for the key was not made.")
         }
         let url = enclaveURL(name)
         // Never over another key's blob: that would destroy the key for good.

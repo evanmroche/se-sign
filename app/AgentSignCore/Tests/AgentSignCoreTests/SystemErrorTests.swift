@@ -35,6 +35,9 @@ final class SystemErrorTests: XCTestCase {
             return nil
         }
         XCTAssertThrowsError(try Keys.create(.login)) { XCTAssertEqual("\($0)", "No passcode is set.") }
+        // iOS can also fail and set no error.
+        Keys.createRandomKey = { _, _ in nil }
+        XCTAssertThrowsError(try Keys.create(.login)) { XCTAssertEqual("\($0)", "The keychain did not make the key.") }
     }
 
     func testACancelKeepsItsMark() {

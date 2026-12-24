@@ -198,7 +198,7 @@ final class DeskRunningLoadTests: XCTestCase {
         add.arguments = ["-q", file.path]
         add.environment = ["SSH_AUTH_SOCK": sock]
         try? add.run()
-        add.waitUntilExit()
+        add.waitForEnd()
         XCTAssertEqual(add.terminationStatus, 0)
     }
 
@@ -270,7 +270,7 @@ final class DeskRunningLoadTests: XCTestCase {
                 rm.arguments = ["-q", "-D"]
                 rm.environment = ["SSH_AUTH_SOCK": p.sock]
                 try rm.run()
-                rm.waitUntilExit()
+                rm.waitForEnd()
             }
             try q.store.saveRelays([])
         }

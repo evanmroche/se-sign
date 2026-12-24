@@ -28,6 +28,12 @@ public struct KeyError: Error, CustomStringConvertible {
                                                  LAError.systemCancel.rawValue].contains(e.code)
         description = canceled ? canceledText ?? e.localizedDescription : e.localizedDescription
     }
+
+    /// For a call of the Security framework that failed. It can fail and set no error.
+    init(_ error: Unmanaged<CFError>?, or text: String, canceledText: String? = nil) {
+        guard let error else { self.init(text); return }
+        self.init(system: error.takeRetainedValue(), canceledText: canceledText)
+    }
 }
 
 public enum Keys {
@@ -72,7 +78,7 @@ public enum Keys {
         // "after first unlock" for the service extension, and iOS has no passcode-bound form of that.
         let access = k == .transport ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
         guard let ac = SecAccessControlCreateWithFlags(nil, access, flags, &err) else {
-            throw KeyError(system: err!.takeRetainedValue())
+            throw KeyError(err, or: "The access rule for the key was not made.")
         }
         let attrs: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -87,7 +93,7 @@ public enum Keys {
             ] as [String: Any],
         ]
         guard createRandomKey(attrs as CFDictionary, &err) != nil else {
-            throw KeyError(system: err!.takeRetainedValue())
+            throw KeyError(err, or: "The keychain did not make the key.")
         }
     }
 
@@ -240,7 +246,7 @@ public enum Keys {
         guard let key = load(k) else { throw KeyError("The key \(k.raw) is missing. Create it in the app.") }
         var err: Unmanaged<CFError>?
         guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, data as CFData, &err) as Data? else {
-            throw KeyError(system: err!.takeRetainedValue(), canceledText: "Face ID was canceled.")
+            throw KeyError(err, or: "The key did not sign.", canceledText: "Face ID was canceled.")
         }
         return sig
     }

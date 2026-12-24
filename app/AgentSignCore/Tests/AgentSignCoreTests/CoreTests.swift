@@ -507,7 +507,7 @@ final class CertificateTests: XCTestCase {
             p.standardOutput = out
             p.standardError = out
             try p.run()
-            p.waitUntilExit()
+            p.waitForEnd()
             let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
             XCTAssertEqual(p.terminationStatus, 0, text)
             XCTAssertTrue(text.contains("user certificate"), text)
