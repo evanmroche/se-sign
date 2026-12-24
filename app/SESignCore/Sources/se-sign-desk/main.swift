@@ -38,6 +38,8 @@ signal(SIGPIPE, SIG_IGN)
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = Array(CommandLine.arguments.dropFirst())
 let store = DeskStore()
+// What a call shows about a relay's signature version goes to relays.json, not to the iPhone's store.
+RelayClient.recordAuth = store.noteAuth
 /// The ssh-agent that holds the YubiKey. In order: $SESIGN_DESK_AGENT, the macOS ssh-agent that
 /// launchd starts for the login session, then $SSH_AUTH_SOCK and launchctl's value. A relay
 /// socket is never used: with SSH_AUTH_SOCK pointed at a local relay (se-sign-mac on), the desk
@@ -54,13 +56,17 @@ let sock: String = {
 
 /// The macOS ssh-agent socket: /private/var/run/com.apple.launchd.*/Listeners, owned by this user.
 func launchdAgentSocket() -> String? {
-    let dir = "/private/var/run"
+    // macOS before 26.4 keeps the folder in /private/tmp. Any user can write there, so the folder
+    // and the socket must both be this user's own, and neither may be a link.
     let fm = FileManager.default
-    guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
-    for n in names.sorted() where n.hasPrefix("com.apple.launchd.") {
-        let path = "\(dir)/\(n)/Listeners"
-        var st = stat()
-        if lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK, st.st_uid == getuid() { return path }
+    for dir in ["/private/var/run", "/private/tmp"] {
+        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+        for n in names.sorted() where n.hasPrefix("com.apple.launchd.") {
+            let folder = "\(dir)/\(n)", path = "\(folder)/Listeners"
+            var d = stat(), s = stat()
+            if lstat(folder, &d) == 0, (d.st_mode & S_IFMT) == S_IFDIR, d.st_uid == getuid(),
+               lstat(path, &s) == 0, (s.st_mode & S_IFMT) == S_IFSOCK, s.st_uid == getuid() { return path }
+        }
     }
     return nil
 }
@@ -71,7 +77,7 @@ func launchctlGetenv(_ name: String) -> String {
     p.arguments = ["getenv", name]
     let out = Pipe()
     p.standardOutput = out
-    try? p.run()
+    do { try p.run() } catch { return "" }
     p.waitUntilExit()
     return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -427,6 +433,9 @@ func startApp(showWindow: Bool) -> Never {
         print("another desk is running")
         exit(1)
     }
+    // First of all, but after the lock: an updated app that fails in its start code, or that keeps
+    // failing to reach a relay, rolls back. A copy that waits for the lock must not count.
+    let rolledBack = UpdateWorker.noteLaunch(installed: Bundle.main.bundleURL)
     let app = NSApplication.shared
     app.mainMenu = deskMainMenu()
     app.setActivationPolicy(.accessory)
@@ -438,8 +447,6 @@ func startApp(showWindow: Bool) -> Never {
                                               Updater.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
     // Never on from an earlier run: the owner turns it on for each delete.
     DeskSettings.turnOffYubiKeyDelete()
-    // Before the first poll: an updated app that keeps failing to reach a relay rolls back.
-    let rolledBack = UpdateWorker.noteLaunch(installed: Bundle.main.bundleURL)
     // After a rollback, no poll (and no approval card) until the restart.
     if rolledBack { _ = PollGate.shared.tryHold() }
     let state = DeskState(store: store, agentSocket: sock)
@@ -531,7 +538,7 @@ case "preview":
                      unknownHostKey: nil, relayName: "build-vm")
     let access = Review(method: "yk-ca", status: .approvable, kindLabel: "SSH ACCESS", icon: "clock.badge.checkmark",
                         verb: "SSH access", title: "SSH access for build-vm",
-                        rows: [.init("lock.open.fill", "Allows", "New SSH logins until the time ends"),
+                        rows: [.init("lock.open.fill", "Allows", "New SSH logins until the time ends. One time: new SSH logins for 2 minutes. The server's session cap decides how long they stay open."),
                                .init("terminal", "Caller", "se-sign < se-sign-unlock, as agent", .vmSays)],
                         body: [], unknownHostKey: nil, relayName: "build-vm",
                         durations: SSHCertCheck(keyName: "yk-ca").durations)

@@ -3,9 +3,12 @@ import Foundation
 import XCTest
 @testable import se_sign_desk
 
+/// The header lines of a well formed commit.
+let commitHeaders = "tree \(String(repeating: "1", count: 40))\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n"
+
 /// The parts of the updater that need no files.
 final class UpdateLogicTests: XCTestCase {
-    func commitObject(_ message: String, headers: String = "tree 1\nauthor A <a@x> 1 +0000\n") -> Data {
+    func commitObject(_ message: String, headers: String = commitHeaders) -> Data {
         Data((headers + "\n" + message).utf8)
     }
 
@@ -18,7 +21,7 @@ final class UpdateLogicTests: XCTestCase {
             XCTAssertFalse(UpdateLogic.isRelease(commitObject(m)), m)
         }
         // The marker counts in the message only, and in a commit only.
-        XCTAssertFalse(UpdateLogic.isRelease(commitObject("Fix", headers: "tree 1\nx SE Sign release: x\n")))
+        XCTAssertFalse(UpdateLogic.isRelease(commitObject("Fix", headers: commitHeaders + "x SE Sign release: x\n")))
         XCTAssertFalse(UpdateLogic.isRelease(commitObject("SE Sign release: x", headers: "object 1\ntype commit\ntag v\n")))
     }
 
@@ -235,10 +238,10 @@ final class UpdateWorkerTests: XCTestCase {
     /// The marker counts only when the whole commit object was read. The end of a very long
     /// message can look like a commit of its own.
     func testAVeryLongCommitIsNoRelease() throws {
-        let tail = "tree 1\n\nSE Sign release: x\n"
+        let tail = commitHeaders + "\nSE Sign release: x\n"
         let limit = UpdateWorker.outputLimit
         let ids = try sh(repoScript + """
-        { printf 'Fix a typo\\n\\n'; head -c \(limit) /dev/zero | tr '\\0' a; printf '\\ntree 1\\n\\nSE Sign release: x\\n'
+        { printf 'Fix a typo\\n\\n'; head -c \(limit) /dev/zero | tr '\\0' a; printf '\\n%s\\n\\nSE Sign release: x\\n' '\(commitHeaders.dropLast())'
           head -c \(limit - tail.utf8.count) /dev/zero | tr '\\0' '\\n'; } > ../msg
         git -c user.signingkey="$(cd .. && pwd)/k1" commit -q --allow-empty -S --cleanup=verbatim -F ../msg; git rev-parse HEAD
         """)

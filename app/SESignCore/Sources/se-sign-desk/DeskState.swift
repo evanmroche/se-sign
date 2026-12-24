@@ -219,6 +219,9 @@ final class DeskState: ObservableObject {
     /// on the main actor before the first await, so two clicks cannot both pass).
     private func change(_ work: @escaping @Sendable () async throws -> DeskKeyManager.Outcome) async -> String {
         guard !keyBusy else { return Self.busyText }
+        // An update must not replace the app in the middle of a key change.
+        guard PollGate.shared.enterKeyChange() else { return "An update is replacing the app. Try again after the restart." }
+        defer { PollGate.shared.leaveKeyChange() }
         keyBusy = true
         let text = await Task.detached { () async -> String in
             do { return try await work().text } catch { return "\(error)" }

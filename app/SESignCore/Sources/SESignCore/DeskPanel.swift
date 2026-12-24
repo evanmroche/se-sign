@@ -347,7 +347,7 @@ public final class PanelApprover: DeskApprover {
             hint = usesPassword(request.key) ? "Approve, then enter the login password." : "Approve, then use Touch ID."
         }
         if let others = request.others, !others.isEmpty {
-            hint += " Also on \(others.joined(separator: ", "))."
+            hint += " Also on \(others.map { ShownText.clean($0) }.joined(separator: ", "))."
         }
         forget(unless: request.id)
         return show(review, mode: .ask, hint: hint, timeout: timeout)

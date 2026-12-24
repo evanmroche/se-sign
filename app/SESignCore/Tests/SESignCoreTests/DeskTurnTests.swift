@@ -28,8 +28,8 @@ final class DeskTurnTests: XCTestCase {
         q.add("g", to: good, subject: "g")
         d.startPolls()
         try await q.wait("the fetches") {
-            (0..<4).allSatisfy { self.q.calls(dead, "/v1/requests/old\($0)").count == 1 }
-                && self.q.calls(dead, "/v1/requests/live").count == 1 && self.q.calls(good, "/v1/requests/g").count == 1
+            (0..<4).allSatisfy { self.q.calls(dead, "/v1/requests/\(rid("old\($0)"))").count == 1 }
+                && self.q.calls(dead, "/v1/requests/\(rid("live"))").count == 1 && self.q.calls(good, "/v1/requests/\(rid("g"))").count == 1
         }
         FakeRelays.locked { dead.script = { _ in .lost(20) } }
         try await Task.sleep(nanoseconds: 2_200_000_000)
@@ -38,7 +38,7 @@ final class DeskTurnTests: XCTestCase {
         try await q.wait("the good relay's card") { self.q.owner.titles.contains("g") }
         XCTAssertLessThan(Date().timeIntervalSince(start), 4)
         XCTAssertEqual(q.owner.titles, ["first", "live", "g"])
-        for i in 0..<4 { XCTAssertEqual(q.calls(dead, "/v1/requests/old\(i)").count, 1, "a call for a request that is over") }
+        for i in 0..<4 { XCTAssertEqual(q.calls(dead, "/v1/requests/\(rid("old\(i)"))").count, 1, "a call for a request that is over") }
     }
 
     /// The call that closes one card must end before the next card shows, or it closes that one.
@@ -54,7 +54,7 @@ final class DeskTurnTests: XCTestCase {
         q.owner.onAsk = { [q] r in
             guard r.title == "one" else { return .approved }
             hold.wait()
-            FakeRelays.locked { a.requests["one"]?.state = "expired" }
+            FakeRelays.locked { a.requests[rid("one")]?.state = "expired" }
             q.owner.waitForDismiss(10)
             return .timedOut
         }
@@ -63,7 +63,7 @@ final class DeskTurnTests: XCTestCase {
         try await q.wait("the first card") { self.q.owner.cardCount == 1 }
         q.add("two", to: a, subject: "two", seconds: 50)
         d.startPolls()
-        try await q.wait("the fetch") { self.q.calls(a, "/v1/requests/two").count == 1 }
+        try await q.wait("the fetch") { self.q.calls(a, "/v1/requests/\(rid("two"))").count == 1 }
         try await Task.sleep(nanoseconds: 200_000_000)
         hold.signal()
         try await q.wait("the second answer") { self.q.state("two", a) == "approved" }
@@ -78,8 +78,8 @@ final class DeskTurnTests: XCTestCase {
         q.add("one", to: a)
         q.owner.onAsk = { [q] _ in
             FakeRelays.locked {
-                a.requests["one"]?.state = "failed"
-                a.requests["one"]?.result = "denied on iPhone"
+                a.requests[rid("one")]?.state = "failed"
+                a.requests[rid("one")]?.result = "denied on iPhone"
             }
             q.owner.waitForDismiss(10)
             return .approved
@@ -195,7 +195,7 @@ final class DeskRunningLoadTests: XCTestCase {
         XCTAssertEqual(d.availableKeys(unlocked: true), ["yk-git"])
         q.add("two", to: a, key: "yk-git")
         d.startPolls()
-        try await q.wait("the fetch") { q.calls(a, "/v1/requests/two").count == 1 }
+        try await q.wait("the fetch") { q.calls(a, "/v1/requests/\(rid("two"))").count == 1 }
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(q.state("two", a), "pending")
         hold.signal()
@@ -225,7 +225,7 @@ final class DeskRunningLoadTests: XCTestCase {
             await fulfillment(of: [started], timeout: 5)
             q.add("one", to: a, key: "yk-git")
             d.startPolls()
-            try await q.wait("the fetch") { q.calls(a, "/v1/requests/one").count == 1 }
+            try await q.wait("the fetch") { q.calls(a, "/v1/requests/\(rid("one"))").count == 1 }
             try await Task.sleep(nanoseconds: 300_000_000)
             XCTAssertEqual(q.state("one", a), "pending")
             XCTAssertEqual(d.pinTries.attempt { XCTFail("a third PIN went out"); return nil },

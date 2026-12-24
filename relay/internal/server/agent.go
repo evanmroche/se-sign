@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -510,8 +511,15 @@ func cleanRemote(remote []byte) string {
 			return ""
 		}
 	}
+	// A remote-helper address, such as gcrypt::https://user:token@host, can hide a password
+	// that the wrapper did not remove.
+	if helperRemote.Match(remote) {
+		return ""
+	}
 	return string(remote)
 }
+
+var helperRemote = regexp.MustCompile(`^[A-Za-z0-9+.-]*::`)
 
 // sshsigHash reads the hash from an sshsig signed-data blob. It returns nil
 // unless the blob is well formed and uses sha512.

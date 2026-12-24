@@ -165,8 +165,8 @@ final class DeskSafetyTests: XCTestCase {
         func add(_ id: String) {
             q.add(id, to: a, key: "mac-login")
             FakeRelays.locked {
-                a.requests[id]?.data = w.data.base64EncodedString()
-                a.requests[id]?.binds = [.init(hostKey: hostBlob.base64EncodedString(), sessionID: session.base64EncodedString(),
+                a.requests[rid(id)]?.data = w.data.base64EncodedString()
+                a.requests[rid(id)]?.binds = [.init(hostKey: hostBlob.base64EncodedString(), sessionID: session.base64EncodedString(),
                                                signature: hostSig.base64EncodedString(), forwarding: false)]
             }
         }

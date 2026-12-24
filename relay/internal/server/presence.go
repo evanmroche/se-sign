@@ -47,23 +47,27 @@ func (s *Server) handlePresence(w http.ResponseWriter, path string, dev *Device,
 		return
 	}
 	seen := map[string]bool{}
-	known := make([]string, 0, len(keys))
 	for _, k := range keys {
 		if seen[k] {
 			s.fail(w, path, http.StatusBadRequest, "duplicate key name")
 			return
 		}
 		seen[k] = true
+	}
+	// The device must still be paired. Look it up by its transport key: a token or keys call that
+	// ends at this moment stores a new value for the same device.
+	s.mu.Lock()
+	dev = s.currentDeviceLocked(dev.tkRaw)
+	paired := dev != nil
+	if paired {
 		// Ignore a name that is not one of this device's own keys. The device can have a key
 		// that this relay does not know yet, and the rest of the report still counts.
-		if dev.findName(k) != nil {
-			known = append(known, k)
+		known := make([]string, 0, len(keys))
+		for _, k := range keys {
+			if dev.findName(k) != nil {
+				known = append(known, k)
+			}
 		}
-	}
-	// The device must still be paired. A re-pair makes a new device.
-	s.mu.Lock()
-	paired := s.hasDeviceLocked(dev)
-	if paired {
 		// Wall clock: a report also ages while the machine sleeps.
 		s.presence[dev] = presence{active: *b.Active, keys: known, at: s.Now().Round(0)}
 	}

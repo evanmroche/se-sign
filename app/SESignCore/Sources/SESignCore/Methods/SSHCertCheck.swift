@@ -69,7 +69,7 @@ public struct SSHCertCheck: RequestCheck {
             subject: data, caKey: caKey, serial: SSHCertificate.randomUInt64(),
             keyID: "se-sign \(relayName) req=\(r.id) until=\(until)" + (seconds == Self.oneTime ? " once" : ""),
             principal: SSHCertificate.principal(relay: relayName),
-            validAfter: now - 60, validBefore: until)
+            validAfter: now - 150, validBefore: until)
         return try SSHCertificate.build(fields, sign: sign)
     }
 }

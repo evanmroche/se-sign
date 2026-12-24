@@ -5,6 +5,9 @@ import LocalAuthentication
 import XCTest
 @testable import SESignCore
 
+/// A valid request ID (16 bytes as b64url) that starts with a short name, so a test can use the name.
+func rid(_ name: String) -> String { name + String(repeating: "A", count: 22 - name.count) }
+
 /// Relays that the test scripts, behind one URLSession. Each host is one relay with its own key.
 final class FakeRelays: URLProtocol {
     enum Reply {
@@ -219,21 +222,21 @@ final class DeskQueueTests: XCTestCase {
     /// A pending git signature request on `h`.
     func add(_ id: String, to h: FakeRelays.Host, subject: String = "Fix it", seconds: Int = 60, age: Int = 0,
              key name: String = "mac-git", others: [String]? = nil, broken: Bool = false) {
-        let payload = Data("tree 1\nauthor A <a@b> 1 +0000\n\n\(subject)\n".utf8)
+        let payload = Data("tree \(String(repeating: "1", count: 40))\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\n\(subject)\n".utf8)
         var w = SSHWriter()
         w.string("git"); w.string(""); w.string("sha512")
         w.string(Data(SHA512.hash(data: broken ? Data("other".utf8) : payload)))
         let now = Int(Date().timeIntervalSince1970) - age
-        var r = SignRequest(id: id, relay: "x", rk: Relay.rk(for: h.key.publicKey.rawRepresentation), state: "pending",
+        var r = SignRequest(id: rid(id), relay: "x", rk: Relay.rk(for: h.key.publicKey.rawRepresentation), state: "pending",
                             created: now, expires: now + seconds, key: name,
                             publicKey: SSHSignature.p256PublicKeyBlob(x963: key.publicKey.x963Representation).base64EncodedString(),
                             data: (Data("SSHSIG".utf8) + w.data).base64EncodedString())
         r.payload = payload.base64EncodedString()
         r.others = others
-        FakeRelays.locked { h.requests[id] = r }
+        FakeRelays.locked { h.requests[rid(id)] = r }
     }
 
-    func state(_ id: String, _ h: FakeRelays.Host) -> String? { FakeRelays.locked { h.requests[id]?.state } }
+    func state(_ id: String, _ h: FakeRelays.Host) -> String? { FakeRelays.locked { h.requests[rid(id)]?.state } }
     func answers(_ h: FakeRelays.Host) -> [FakeRelays.Call] { FakeRelays.locked { h.calls.filter { $0.path.hasSuffix("/answer") } } }
     func calls(_ h: FakeRelays.Host, _ path: String) -> [FakeRelays.Call] { FakeRelays.locked { h.calls.filter { $0.path == path } } }
 
@@ -305,9 +308,9 @@ final class DeskQueueTests: XCTestCase {
         add("soon", to: b, subject: "soon", seconds: 20)
         add("gone", to: b, subject: "gone", seconds: 30)
         d.startPolls()
-        try await wait("the fetches") { ["late", "soon", "gone"].allSatisfy { self.calls(b, "/v1/requests/\($0)").count == 1 } }
+        try await wait("the fetches") { ["late", "soon", "gone"].allSatisfy { self.calls(b, "/v1/requests/\(rid($0))").count == 1 } }
         try await Task.sleep(nanoseconds: 200_000_000)
-        FakeRelays.locked { b.requests["gone"]?.state = "expired" }
+        FakeRelays.locked { b.requests[rid("gone")]?.state = "expired" }
         hold.signal()
         try await wait("the others") { self.state("late", b) == "approved" }
         XCTAssertEqual(owner.titles, ["first", "soon", "late"])
@@ -383,7 +386,7 @@ final class DeskQueueTests: XCTestCase {
         add("one", to: a)
         nonisolated(unsafe) var left = 2
         FakeRelays.locked { a.script = { c in
-            guard c.path == "/v1/requests/one", left > 0 else { return nil }
+            guard c.path == "/v1/requests/\(rid("one"))", left > 0 else { return nil }
             left -= 1
             return .lost(0)
         } }
@@ -405,8 +408,8 @@ final class DeskQueueTests: XCTestCase {
             guard c.path.hasSuffix("/answer") else { return nil }
             tries += 1
             if tries == 2 {
-                a.requests["one"]?.state = "approved"
-                a.requests["one"]?.result = "c2ln"
+                a.requests[rid("one")]?.state = "approved"
+                a.requests[rid("one")]?.result = "c2ln"
             }
             return tries <= 2 ? .lost(0) : nil
         } }
@@ -520,8 +523,8 @@ final class DeskQueueTests: XCTestCase {
         nonisolated(unsafe) var taken = 0
         d.enclaveSign = { _, _, _, c in
             FakeRelays.locked {
-                a.requests["one"]?.state = "failed"
-                a.requests["one"]?.result = "approved on iPhone"
+                a.requests[rid("one")]?.state = "failed"
+                a.requests[rid("one")]?.result = "approved on iPhone"
             }
             if (c as! Context).gone.wait(timeout: .now() + 10) == .success { taken += 1 }
             throw KeyError("cancelled")
@@ -656,7 +659,7 @@ final class DeskPINTests: XCTestCase {
         let a = try q.relay("a")
         q.add("one", to: a, key: "yk-git", others: ["iPhone"])
         q.owner.onPIN = { [q] _ in
-            FakeRelays.locked { a.requests["one"]?.state = "failed" }
+            FakeRelays.locked { a.requests[rid("one")]?.state = "failed" }
             q.owner.waitForDismiss(10)
             return .pin("111111")
         }

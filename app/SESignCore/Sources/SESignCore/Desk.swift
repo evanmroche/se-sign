@@ -1451,7 +1451,8 @@ public final class DeskSigner: @unchecked Sendable {
         let known = KnownHosts.names(for: fp)
         if !known.isEmpty {
             // The name typed in the ssh command comes first; known_hosts may hold only addresses.
-            review.suggestedHostName = review.suggestedHostName ?? known.first
+            // Never suggest a name that another pinned host key already has.
+            review.suggestedHostName = review.suggestedHostName ?? known.first { !context.hostNameInUse($0) }
             review.rows.insert(.init("checkmark.circle", "ssh knows", known.prefix(4).joined(separator: ", ")),
                                at: min(2, review.rows.count))
         }
@@ -1538,7 +1539,7 @@ public final class DeskSigner: @unchecked Sendable {
     private func giveUp(_ r: SignRequest, review: Review, relay: Relay, client: RelayClient, seen: Seen,
                         line: String, reason: String) async -> End {
         if let others = r.others, !others.isEmpty {
-            return .done(DeskEvent("\(line), left to \(others.joined(separator: ", "))", .keyMissing))
+            return .done(DeskEvent("\(line), left to \(others.map { ShownText.clean($0) }.joined(separator: ", "))", .keyMissing))
         }
         let end = await deny(r.id, client: client, seen: seen, line: line, .keyMissing)
         notify(review, reason: reason, relay: relay)
