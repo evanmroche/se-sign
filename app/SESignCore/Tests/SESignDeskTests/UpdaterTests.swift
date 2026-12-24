@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import XCTest
+@testable import SESignCore
 @testable import se_sign_desk
 
 /// The header lines of a well formed commit.
@@ -53,22 +54,23 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(UpdateLogic.retryDelay(failures: 0), 300)
     }
 
-    func testGateWaitsForPollsAndKeyChanges() {
+    func testGateWaitsForRequestsAndKeyChanges() {
         let g = PollGate()
         XCTAssertTrue(g.enterKeyChange())
-        XCTAssertTrue(g.enterPoll(), "a poll can run during a key change")
-        g.leavePoll()
+        XCTAssertTrue(g.enterRequest(), "a request can run during a key change")
+        g.leaveRequest()
         XCTAssertFalse(g.tryHold())
         XCTAssertTrue(g.enterKeyChange())
         g.leaveKeyChange()
         XCTAssertFalse(g.tryHold(), "one key change still runs")
         g.leaveKeyChange()
-        XCTAssertTrue(g.enterPoll())
+        XCTAssertTrue(g.enterRequest())
         XCTAssertFalse(g.tryHold())
-        g.leavePoll()
+        g.leaveRequest()
         XCTAssertTrue(g.tryHold())
         XCTAssertFalse(g.enterKeyChange())
-        XCTAssertFalse(g.enterPoll())
+        XCTAssertFalse(g.enterRequest())
+        XCTAssertFalse(g.tryHold(), "only one can hold it")
         g.release()
         XCTAssertTrue(g.enterKeyChange())
     }
@@ -204,6 +206,43 @@ final class UpdateWorkerTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: tree.appendingPathComponent("f").path))
     }
 
+    /// A commit after the installed one revokes k2. The pinned file still has k2, and a later commit
+    /// puts it back.
+    func testARevokedKeyInstallsNothing() throws {
+        // Signed by the pinned key, unsigned with a trusted commit after it, or signed by a key
+        // that a trusted commit added.
+        for revoke in ["s k1 > allowed_signers; c k1 revoke",
+                       "s k1 > allowed_signers; c '' revoke; c k1 vouch",
+                       "s k3 >> allowed_signers; c k1 add; { s k1; s k3; } > allowed_signers; c k3 revoke"] {
+            try sh("rm -rf r k1* k2* k3*; ssh-keygen -q -t ed25519 -N '' -f k3")
+            let ids = try sh(repoScript + """
+            { s k1; s k2; } > allowed_signers; c k1 both
+            \(revoke)
+            { s k1; s k2; } > allowed_signers; c k2 'SE Sign release: again'
+            c k1 'SE Sign release: good'
+            """)
+            try pin("k1", "k2")
+            let s = source(ids[1]), n = ids.count
+            XCTAssertThrowsError(try UpdateWorker.verify(s, newest: ids[n - 2]), revoke) {
+                XCTAssertEqual(($0 as? UpdateError)?.refused, true, "\($0)")
+                XCTAssertTrue("\($0)".contains("revoked the key"), "\($0)")
+            }
+            XCTAssertTrue(try UpdateWorker.verify(s, newest: ids[n - 1]), "k1 is in each file")
+        }
+    }
+
+    /// Anyone with push rights can make an unsigned commit. It must not stop the releases after it.
+    func testAnUntrustedCommitRevokesNothing() throws {
+        let ids = try sh(repoScript + """
+        s k2 > allowed_signers; c '' unsigned
+        git rm -q --cached allowed_signers; mv allowed_signers ../gone; c k2 stranger
+        s k1 > allowed_signers; c k1 'SE Sign release: repaired'
+        """)
+        try pin("k1")
+        XCTAssertTrue(try UpdateWorker.verify(source(ids[0]), newest: ids[3]))
+        XCTAssertThrowsError(try UpdateWorker.verify(source(ids[0]), newest: ids[2]))
+    }
+
     /// A signed commit with no marker is no failure and no candidate. A marker does not replace
     /// the signature.
     func testCheckOffersOnlyReleases() throws {
@@ -239,7 +278,7 @@ final class UpdateWorkerTests: XCTestCase {
     /// message can look like a commit of its own.
     func testAVeryLongCommitIsNoRelease() throws {
         let tail = commitHeaders + "\nSE Sign release: x\n"
-        let limit = UpdateWorker.outputLimit
+        let limit = ToolRunner.outputLimit
         let ids = try sh(repoScript + """
         { printf 'Fix a typo\\n\\n'; head -c \(limit) /dev/zero | tr '\\0' a; printf '\\n%s\\n\\nSE Sign release: x\\n' '\(commitHeaders.dropLast())'
           head -c \(limit - tail.utf8.count) /dev/zero | tr '\\0' '\\n'; } > ../msg
@@ -255,7 +294,7 @@ final class UpdateWorkerTests: XCTestCase {
     }
 
     func testStdoutIsWholeOrNothing() {
-        let e = ["PATH": "/usr/bin:/bin"], limit = UpdateWorker.outputLimit
+        let e = ["PATH": "/usr/bin:/bin"], limit = ToolRunner.outputLimit
         func bytes(_ n: Int) -> (status: Int32, count: Int) {
             let r = UpdateWorker.spawn("/bin/sh", ["-c", "head -c \(n) /dev/zero"], env: e, timeout: 30, stdoutOnly: true)
             return (r.status, r.raw.count)
@@ -456,6 +495,34 @@ final class UpdateWorkerTests: XCTestCase {
         try pin("k1")
         UpdateWorker.pinSigners(source(ids[1]), commit: ids[1])
         XCTAssertEqual(try pinned().split(separator: "\n").count, 2)
+    }
+
+    // MARK: The updater
+
+    /// The buttons work before the start-up cleanup ends. The first click must count at once, so
+    /// that a second one does nothing.
+    @MainActor
+    func testASecondClickDoesNotStartASecondInstall() async throws {
+        let ids = try sh(repoScript + "c k1 'not a release'")
+        try pin("k1")
+        try UpdateWorker.writeSource(source(ids[0]), commit: ids[0])
+        try makeApp(installed, commit: ids[0])
+        let u = Updater(installed: installed)
+        XCTAssertNil(u.unavailableReason)
+        u.start()
+        var clicked = false
+        let first = Task { () -> Updater.Outcome in
+            clicked = true
+            return await u.install(ids[1])
+        }
+        while !clicked { await Task.yield() }
+        XCTAssertTrue(u.busy, "the first install waits for the cleanup")
+        let second = await u.install(ids[1])
+        XCTAssertEqual(second, .failed)
+        XCTAssertTrue(u.busy, "the second click waited for the first install")
+        let result = await first.value
+        XCTAssertEqual(result, .failed)
+        XCTAssertEqual(u.phase, .refused("commit \(UpdateLogic.short(ids[1])) is not a release"))
     }
 
     // MARK: The LaunchAgent

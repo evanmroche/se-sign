@@ -1452,10 +1452,11 @@ public final class DeskSigner: @unchecked Sendable {
             return Checks.review(r, relay: relay, context: c)
         }
         var review = check()
-        var prints = Set((r.binds ?? []).compactMap { Data(base64Encoded: $0.hostKey) }.flatMap {
-            [KnownHosts.fingerprint($0), (try? SSHPublicKey(blob: $0))?.fingerprint].compactMap { $0 }
+        // The key as the host sent it, and the plain key of a host certificate. A blob that SE Sign
+        // cannot read still has the first one.
+        let prints = Set((r.binds ?? []).compactMap { Data(base64Encoded: $0.hostKey) }.flatMap {
+            [KnownHosts.fingerprint($0), (try? SSHPublicKey.hostKey(blob: $0))?.key.fingerprint].compactMap { $0 }
         })
-        if let fp = review.unknownHostKey { prints.insert(fp) }
         if prints.contains(where: KnownHosts.isRevoked) {
             review.suggestedHostName = nil
             review.rows.insert(.init("exclamationmark.octagon.fill", "Revoked", "known_hosts on this Mac marks this host key as revoked", .danger),
@@ -1644,7 +1645,8 @@ public final class DeskSigner: @unchecked Sendable {
     }
 
     /// Shows the card and signs. The caller holds the card turn. While the card or a Touch ID
-    /// prompt is up, a watcher closes it when the request ends elsewhere.
+    /// prompt is up, a watcher closes it when the request ends elsewhere, and a timer closes it at
+    /// the deadline.
     private func showCard(_ r: SignRequest, data: Data, key: DeskStore.DeskKey, seen: Seen, relay: Relay,
                           client: RelayClient, waited: Bool) async -> CardEnd {
         // Another card was up before this one: the request may be over. Every other card waits
@@ -1662,9 +1664,17 @@ public final class DeskSigner: @unchecked Sendable {
                 approver.dismiss()
             }
         }
-        let timer = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0, seen.deadline.timeIntervalSinceNow) * 1_000_000_000))
-            if !Task.isCancelled { prompt.cancel() }
+        // Not part of the watcher: a relay that does not answer can hold a call for a long time.
+        // The clocks of the card's own timeout and of one long sleep stop while the Mac sleeps. So
+        // this looks at the time of day again and again, and closes a card that is still up.
+        let timer = Task { [approver, watchInterval] in
+            while !Task.isCancelled {
+                let left = max(0, seen.deadline.timeIntervalSinceNow)
+                try? await Task.sleep(nanoseconds: left > 0 ? min(watchInterval, UInt64(left * 1_000_000_000)) : watchInterval)
+                guard !Task.isCancelled, Date() >= seen.deadline else { continue }
+                prompt.cancel()
+                approver.dismiss()
+            }
         }
         let end = await askAndSign(r, data: data, key: key, seen: seen, relay: relay, ended: ended, prompt: prompt)
         watcher.cancel()
@@ -1792,76 +1802,6 @@ public final class DeskSigner: @unchecked Sendable {
         }
         guard let ca = Checks.check(for: key.name) as? SSHCertCheck else { return try sign(data) }
         return try ca.certificate(request: r, data: data, relayName: relay.name, duration: duration, caKey: key.blob, sign: sign)
-    }
-}
-
-/// The real dialog, through osascript. The text goes in as an argument, never into the script.
-public struct DialogApprover: DeskApprover {
-    /// The app icon (the signature tile) for the dialogs, if installed. Otherwise a system icon.
-    let iconPath: String?
-
-    public init(iconPath: String? = nil) {
-        self.iconPath = iconPath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-    }
-
-    /// "with icon (POSIX file (item n of argv))", or a system icon when there is no file.
-    private func iconClause(_ index: Int, fallback: String) -> String {
-        iconPath == nil ? "with icon \(fallback)" : "with icon (POSIX file (item \(index) of argv))"
-    }
-
-    static func text(_ v: Review) -> String {
-        var lines = ["\(v.kindLabel): \(v.title)", ""]
-        for row in v.rows {
-            let mark = row.style == .vmSays ? " (VM says)" : (row.style == .danger ? " (!)" : "")
-            lines.append("\(row.label)\(mark): \(row.value)")
-        }
-        if !v.body.isEmpty { lines.append(""); lines.append(contentsOf: v.body.prefix(12)) }
-        return lines.joined(separator: "\n")
-    }
-
-    public func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
-        // Deny is the cancel button, so it ends the dialog with error -128.
-        let script = """
-        on run argv
-          try
-            set r to display dialog (item 1 of argv) with title "SE Sign Desk" buttons {"Deny", "Approve"} \
-        default button "Deny" cancel button "Deny" \(iconClause(3, fallback: "caution")) giving up after (item 2 of argv as integer)
-          on error number -128
-            return "Deny"
-          end try
-          if gave up of r then return "timeout"
-          return button returned of r
-        end run
-        """
-        let how = request.key.hasPrefix("mac-") ? "Approve, then use Touch ID." : "Approve, then touch the YubiKey."
-        switch run(script, [Self.text(review) + "\n\n" + how, String(Int(timeout)), iconPath ?? ""]) {
-        case "Approve": return .approved
-        case "Deny": return .denied
-        default: return .timedOut // It gave up, or the dialog could not show.
-        }
-    }
-
-    public func tellRefused(_ review: Review, reason: String) {
-        let script = """
-        on run argv
-          display dialog (item 1 of argv) with title "SE Sign Desk: refused" buttons {"OK"} default button "OK" \
-        \(iconClause(2, fallback: "stop")) giving up after 30
-        end run
-        """
-        _ = run(script, ["Refused: \(reason)\n\n" + Self.text(review), iconPath ?? ""])
-    }
-
-    private func run(_ script: String, _ args: [String]) -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", script, "--"] + args
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = Pipe()
-        do { try p.run() } catch { return "" }
-        p.waitUntilExit()
-        return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 }
 #endif

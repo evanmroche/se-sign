@@ -132,29 +132,31 @@ struct UpdateError: Error, CustomStringConvertible {
 }
 
 /// Lets an update replace the app only while the desk works on no request: no approval card is
-/// open then, and nothing is being signed or answered. It also waits for a key change, because a
-/// restart in the middle can leave a key on the YubiKey that keys.json does not name. Requests and
-/// key changes can run side by side. The desk, the key changes, and the updater share it.
-/// Thread-safe.
+/// open then, and nothing is being signed or answered. A poll or a key sync can still run: a
+/// restart does no harm to those. The gate also waits for a key change, because a restart in the
+/// middle can leave a key on the YubiKey that keys.json does not name. Requests and key changes
+/// can run side by side. The desk, the key changes, and the updater share it. Thread-safe.
 final class PollGate: @unchecked Sendable {
     static let shared = PollGate()
     private let lock = NSLock()
-    private var polling = false
+    private var working = false
     private var keyChanges = 0
     private var held = false
 
-    /// Before the desk starts its polls or its work on requests. False: the updater holds the gate,
+    /// Before the first look at a request, when the desk works on no other. The desk also asks before
+    /// it starts polls, and leaves as soon as they have started. False: the updater holds the gate,
     /// so start nothing.
-    func enterPoll() -> Bool {
+    func enterRequest() -> Bool {
         lock.lock(); defer { lock.unlock() }
         if held { return false }
-        polling = true
+        working = true
         return true
     }
 
-    func leavePoll() {
+    /// After the answer to the last request.
+    func leaveRequest() {
         lock.lock(); defer { lock.unlock() }
-        polling = false
+        working = false
     }
 
     /// Before a key change. False: the updater holds the gate, refuse the key change.
@@ -170,10 +172,11 @@ final class PollGate: @unchecked Sendable {
         keyChanges -= 1
     }
 
-    /// For the updater. False: the desk works on a request, or a key change is running.
+    /// For the updater. False: the desk works on a request, a key change is running, or the gate is
+    /// held already.
     func tryHold() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        if polling || keyChanges > 0 { return false }
+        if held || working || keyChanges > 0 { return false }
         held = true
         return true
     }
@@ -214,150 +217,26 @@ enum UpdateWorker {
         return (s, nil)
     }
 
-    /// Kills the process group `pgid`: SIGTERM now, SIGKILL 10 s later.
-    static func killGroup(_ pgid: pid_t) {
-        kill(-pgid, SIGTERM)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { kill(-pgid, SIGKILL) }
-    }
-
-    /// Collects the output of a spawned tool on a background queue. Thread-safe.
-    private final class Collector: @unchecked Sendable {
-        private let lock = NSLock()
-        private var data = Data()
-        private var cut = false
-        private let limit: Int
-        let done = DispatchSemaphore(value: 0)
-
-        init(limit: Int) { self.limit = limit }
-
-        func append(_ chunk: Data) {
-            lock.lock(); defer { lock.unlock() }
-            data.append(chunk)
-            if data.count > limit {
-                data.removeFirst(data.count - limit)
-                cut = true
-            }
-        }
-
-        /// True: the start of the output is gone.
-        var isCut: Bool {
-            lock.lock(); defer { lock.unlock() }
-            return cut
-        }
-
-        var isEmpty: Bool {
-            lock.lock(); defer { lock.unlock() }
-            return data.isEmpty
-        }
-
-        var text: String {
-            lock.lock(); defer { lock.unlock() }
-            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        var raw: Data {
-            lock.lock(); defer { lock.unlock() }
-            return data
-        }
-    }
-
-    /// The most output that `spawn` keeps, and its status when a `stdoutOnly` tool wrote more.
-    static let outputLimit = 1 << 20
+    /// The status of a `stdoutOnly` tool that wrote more than `ToolRunner.outputLimit`.
     static let outputTooLong: Int32 = -2
 
-    /// Runs a tool in a new process group, with no input. Its stdout and stderr go to one pipe,
-    /// which a background queue reads. After `timeout`, it kills the whole group. A child that
-    /// holds the pipe open cannot block past the timeout. `echo`: copy the output to the log
-    /// as it comes, and return only its tail. `stdoutOnly`: stderr goes to /dev/null, and `raw`
-    /// holds all of stdout as it came, not trimmed. More than `outputLimit` bytes give the status
-    /// `outputTooLong` and no `raw`: a caller that parses the output never gets a part of it.
+    /// Runs a tool with no input. After `timeout`, it stops the tool and its children: SIGTERM, so
+    /// that git can delete its lock files, and SIGKILL 10 s later. `echo`: copy the output to the
+    /// log as it comes, and return only its tail. `stdoutOnly`: stderr goes to /dev/null, and `raw`
+    /// holds all of stdout as it came, not trimmed. More than `ToolRunner.outputLimit` bytes give
+    /// the status `outputTooLong` and no `raw`: a caller that parses the output never gets a part
+    /// of it.
     static func spawn(_ path: String, _ args: [String], env: [String: String], cwd: String? = nil,
                       timeout: TimeInterval, echo: Bool = false,
                       stdoutOnly: Bool = false) -> (status: Int32, output: String, timedOut: Bool, raw: Data) {
-        var fds: [Int32] = [-1, -1]
-        guard pipe(&fds) == 0 else { return (-1, "pipe: \(String(cString: strerror(errno)))", false, Data()) }
-        let (r, w) = (fds[0], fds[1])
-        // Other spawns in this process must not inherit the pipe.
-        _ = fcntl(r, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(w, F_SETFD, FD_CLOEXEC)
-
-        var fa: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&fa)
-        defer { posix_spawn_file_actions_destroy(&fa) }
-        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&fa, w, 1)
-        if stdoutOnly {
-            posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
-        } else {
-            posix_spawn_file_actions_adddup2(&fa, w, 2)
-        }
-        if let cwd { posix_spawn_file_actions_addchdir_np(&fa, cwd) }
-
-        var attr: posix_spawnattr_t?
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        // A new group (pgid = the child's pid), no other inherited descriptors, default signals.
-        let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
-        posix_spawnattr_setflags(&attr, Int16(flags))
-        posix_spawnattr_setpgroup(&attr, 0)
-        var all = ~sigset_t(0), none = sigset_t(0)
-        posix_spawnattr_setsigdefault(&attr, &all)
-        posix_spawnattr_setsigmask(&attr, &none)
-
-        let argv: [UnsafeMutablePointer<CChar>?] = ([path] + args).map { strdup($0) } + [nil]
-        let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { (argv + envp).forEach { free($0) } }
-
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, path, &fa, &attr, argv, envp)
-        close(w)
-        guard rc == 0 else {
-            close(r)
-            return (-1, "cannot run \(path): \(String(cString: strerror(rc)))", false, Data())
-        }
-
-        let leader = pid
-        let out = Collector(limit: echo ? 8192 : outputLimit)
-        DispatchQueue.global().async {
-            let size = 65536
-            var buf = [UInt8](repeating: 0, count: size)
-            while true {
-                let n = read(r, &buf, size)
-                if n < 0, errno == EINTR { continue }
-                if n <= 0 { break }
-                if echo { _ = buf.withUnsafeBytes { write(1, $0.baseAddress, n) } }
-                out.append(Data(buf[0..<n]))
-            }
-            close(r)
-            out.done.signal()
-        }
-
-        let fired = Collector(limit: 1)
-        let killer = DispatchWorkItem {
-            fired.append(Data([1]))
-            killGroup(leader)
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
-        var st: Int32 = 0
-        while waitpid(leader, &st, 0) < 0, errno == EINTR {}
-        killer.cancel()
-        let late = !fired.isEmpty
-
-        // The leader is gone. A child that still holds the pipe gets 5 s, then the group dies.
-        if out.done.wait(timeout: .now() + 5) == .timedOut {
-            kill(-leader, SIGKILL)
-            if out.done.wait(timeout: .now() + 2) == .timedOut {
-                log("\(path): a child still holds the output pipe. It does not wait for it")
-            }
-        }
-        let text = out.text
-        let raw = out.raw
-        if late { return (-1, "timed out after \(Int(timeout)) s. \(text)", true, raw) }
-        // The low 7 bits: the signal that stopped it, 0 for a normal exit.
-        let sig = st & 0x7f
-        if sig != 0 { return (-1, "stopped by signal \(sig). \(text)", false, raw) }
-        if stdoutOnly, out.isCut { return (outputTooLong, "more than \(outputLimit) bytes of output", false, Data()) }
-        return ((st >> 8) & 0xff, text, false, raw)
+        let r = ToolRunner.run(path, args, env: env, cwd: cwd, timeout: timeout, termGrace: 10, stderr: !stdoutOnly,
+                               limit: echo ? 8192 : ToolRunner.outputLimit, echo: echo)
+        if let why = r.startError { return (-1, why, false, Data()) }
+        let text = String(decoding: r.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if r.timedOut { return (-1, "timed out after \(Int(timeout)) s. \(text)", true, r.output) }
+        if r.signal != 0 { return (-1, "stopped by signal \(r.signal). \(text)", false, r.output) }
+        if stdoutOnly, r.isCut { return (outputTooLong, "more than \(ToolRunner.outputLimit) bytes of output", false, Data()) }
+        return (r.code, text, false, r.output)
     }
 
     /// Runs a tool with no input, and returns its status and its output (stdout and stderr).
@@ -451,7 +330,7 @@ enum UpdateWorker {
     }
 
     /// True: `newest` is a fast-forward of the installed commit and is signed by a key in the
-    /// pinned allowed_signers. False: `newest` is older than the installed commit. Else it throws.
+    /// pinned allowed_signers, and no commit between them revoked that key. False: `newest` is older than the installed commit. Else it throws.
     static func verify(_ s: UpdateLogic.Source, newest: String) throws -> Bool {
         guard UpdateLogic.isCommit(newest) else { throw UpdateError("bad commit \(newest)") }
         let a = git(s, ["merge-base", "--is-ancestor", s.commit, newest])
@@ -473,7 +352,63 @@ enum UpdateWorker {
             throw UpdateError(UpdateLogic.untrusted, refused: true)
         }
         log("signature ok: \(v.output)")
+        if let c = try revocation(s, of: newest) {
+            log("\(c) revoked the key that signed \(newest)")
+            throw UpdateError("Commit \(UpdateLogic.short(c)) revoked the key that signed the newest commit", refused: true)
+        }
         return true
+    }
+
+    /// A commit after the installed one can revoke a key, and the pinned file does not know that
+    /// yet. Returns a trusted commit on the way to `newest` whose allowed_signers does not hold the
+    /// key that signed `newest`, or nil.
+    ///
+    /// Trusted: signed by a key in the pinned file, or in the allowed_signers of a trusted commit
+    /// before it. A commit that nobody trusted signed can be from anyone with push rights. It must
+    /// not count, or it could stop all later updates.
+    static func revocation(_ s: UpdateLogic.Source, of newest: String) throws -> String? {
+        func commits(_ args: [String]) throws -> [String] {
+            let r = gitRaw(s, ["rev-list", "--topo-order", "--reverse"] + args)
+            guard r.status == 0 else { throw UpdateError("git rev-list failed (\(r.status))") }
+            return String(decoding: r.raw, as: UTF8.self).split(separator: "\n").map(String.init).filter { $0 != newest }
+        }
+        func signed(_ commit: String, by signers: URL) throws -> Bool {
+            let v = verifySignature(s, commit: commit, signers: signers)
+            guard !v.failed else { throw UpdateError("git verify-commit failed: \(v.output)") }
+            return v.ok
+        }
+        let range = "\(s.commit)..\(newest)"
+        let changes = try commits(["--full-history", range, "--", "allowed_signers"])
+        guard !changes.isEmpty else { return nil }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("se-sign-desk-signers-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Each different allowed_signers, and whether it holds the key that signed `newest`. A
+        // commit with no plain file counts as one with an empty file: it holds no key.
+        var known: [Data: (file: URL, holds: Bool)] = [:]
+        func signersFile(_ commit: String) throws -> (file: URL, holds: Bool) {
+            let content = try signers(s, commit: commit) ?? Data()
+            if let k = known[content] { return k }
+            let file = dir.appendingPathComponent("\(known.count)")
+            try content.write(to: file)
+            let k = (file: file, holds: try signed(newest, by: file))
+            known[content] = k
+            return k
+        }
+        // The usual case: no change removes the key.
+        guard try changes.contains(where: { try !signersFile($0).holds }) else { return nil }
+        // Every commit counts now, oldest first: a trusted commit also vouches for a change in an
+        // unsigned commit before it.
+        var trusted = [signersURL]
+        for c in try commits([range]) {
+            guard try trusted.contains(where: { try signed(c, by: $0) }) else { continue }
+            let f = try signersFile(c)
+            if !f.holds { return c }
+            if !trusted.contains(f.file) { trusted.append(f.file) }
+        }
+        return nil
     }
 
     /// True when `commit` is a release (`UpdateLogic.isRelease`). It throws when it cannot read
@@ -496,7 +431,7 @@ enum UpdateWorker {
     }
 
     /// The content of the plain file `path` in `commit`. nil: no such plain file, or it is longer
-    /// than `outputLimit`. It throws when git fails.
+    /// than `ToolRunner.outputLimit`. It throws when git fails.
     static func file(_ s: UpdateLogic.Source, commit: String, path: String) throws -> Data? {
         let t = gitRaw(s, ["ls-tree", commit, "--", path])
         guard t.status == 0 else { throw UpdateError("cannot list \(path) in \(commit) (\(t.status))") }
@@ -1147,8 +1082,11 @@ final class Updater: ObservableObject {
     /// waits for it.
     private var cleanup: Task<Void, Never>?
     private var termSource: DispatchSourceSignal?
+    /// The app that an update replaces. A test gives another one.
+    private let installed: URL
 
-    init() {
+    init(installed: URL = Bundle.main.bundleURL) {
+        self.installed = installed
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         current = v.trimmingCharacters(in: .whitespacesAndNewlines)
         let stamped = (Bundle.main.infoDictionary?["SESignCommit"] as? String ?? "")
@@ -1161,7 +1099,6 @@ final class Updater: ObservableObject {
             runningCommit = UpdateWorker.loadSource().source?.commit
         }
         reload()
-        let installed = Bundle.main.bundleURL
         if installed.pathExtension == "app" {
             cleanup = Task.detached { UpdateWorker.cleanStages(next: installed) }
         }
@@ -1217,7 +1154,7 @@ final class Updater: ObservableObject {
     /// Reads source.json and the pinned signers again.
     private func reload() {
         let (s, why) = UpdateWorker.loadSource()
-        let reason = Bundle.main.bundleURL.pathExtension != "app" ? "Updates need the installed app." : why
+        let reason = installed.pathExtension != "app" ? "Updates need the installed app." : why
         // Publish only a change: tick() reloads every 30 s.
         if source != s { source = s }
         if unavailableReason != reason { unavailableReason = reason }
@@ -1368,8 +1305,10 @@ final class Updater: ObservableObject {
         }
         reload()
         guard canUpdate, let src = source else { return .failed }
-        let installed = Bundle.main.bundleURL
+        let installed = self.installed
         let mark = self.stamped
+        // Busy before the first await, so a second click does not start a second install.
+        phase = .installing("preparing")
         await cleanup?.value
         var stage = UpdateWorker.newStage(next: installed)
         let work = FileManager.default.temporaryDirectory
@@ -1468,7 +1407,6 @@ final class Updater: ObservableObject {
     func notePoll(reachable: [String: Bool]) {
         guard !sawGoodPoll, installedCommit == nil, reachable.values.contains(true) else { return }
         sawGoodPoll = true
-        let installed = Bundle.main.bundleURL
         guard installed.pathExtension == "app" else { return }
         let previous = UpdateWorker.previousURL(for: installed)
         Task.detached {
@@ -1504,12 +1442,12 @@ final class Updater: ObservableObject {
         return nil
     }
 
-    /// After a rollback at start: the poll gate is held, and the desk restarts with the app
+    /// After a rollback at start: the gate is held, and the desk restarts with the app
     /// that is back in place.
     func restartAfterRollback() {
         installedCommit = source?.commit ?? "previous"
         phase = .installing("restarting")
-        restart(Bundle.main.bundleURL)
+        restart(installed)
     }
 
     /// When launchd runs this copy: it restarts the LaunchAgent with the new app. When the job is

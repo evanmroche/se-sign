@@ -354,7 +354,7 @@ func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) asyn
     let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: approver, transport: t)
     // The desk holds the gate from the first look at a request to its answer. An update waits for
     // that, and while it replaces the app, the desk starts no poll and shows no card.
-    desk.gate = (PollGate.shared.enterPoll, PollGate.shared.leavePoll)
+    desk.gate = (PollGate.shared.enterRequest, PollGate.shared.leaveRequest)
     print("se-sign-desk: watching \(store.relays.map(\.name).joined(separator: ", "))")
     while true {
         desk.startPolls()

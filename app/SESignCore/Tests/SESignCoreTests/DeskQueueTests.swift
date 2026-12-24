@@ -67,7 +67,9 @@ final class FakeRelays: URLProtocol {
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    /// URLSession has ended this call. A late reply to it is an error.
+    private var stopped = false
+    override func stopLoading() { Self.locked { stopped = true } }
 
     override func startLoading() {
         var body = request.httpBody ?? Data()
@@ -93,6 +95,7 @@ final class FakeRelays: URLProtocol {
         switch reply {
         case .lost(let after):
             DispatchQueue.global().asyncAfter(deadline: .now() + after) {
+                if Self.locked({ self.stopped }) { return }
                 self.client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
             }
         case .proxy(let status):
