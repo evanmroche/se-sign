@@ -184,13 +184,15 @@ final class FakeRelay: @unchecked Sendable {
         }
         switch r {
         case .json(let status, let body):
-            return put(head(status, ["Content-Length": "\(body.utf8.count)", "Agent-Sign-Signature": signature(path, body)]) + Data(body.utf8))
+            return put(head(status, ["Content-Type": "application/json", "Content-Length": "\(body.utf8.count)", "Agent-Sign-Signature": signature(path, body)]) + Data(body.utf8))
         case .raw(let status, let body, let sig, var h):
             h["Content-Length"] = "\(body.utf8.count)"
             h["Agent-Sign-Signature"] = sig
             return put(head(status, h) + Data(body.utf8))
         case .trickle(let every):
-            guard put(head(200, ["Content-Length": "1000000"])) else { return false }
+            // The type is JSON, as from the relay. Without one, URLSession on a Mac waits for more
+            // bytes to guess the type before it hands over the headers.
+            guard put(head(200, ["Content-Type": "application/json", "Content-Length": "1000000"])) else { return false }
             while put(Data("x".utf8)) { Thread.sleep(forTimeInterval: every) }
             return false
         case .endless:
