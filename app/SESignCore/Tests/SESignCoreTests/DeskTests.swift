@@ -102,7 +102,7 @@ final class DeskTests: XCTestCase {
 
     struct Auto: DeskApprover {
         var approve: Bool
-        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool { approve }
+        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer { approve ? .approved : .denied }
         func tellRefused(_ review: Review, reason: String) {}
     }
 
@@ -310,15 +310,15 @@ final class DeskTests: XCTestCase {
         }
     }
 
-    /// Blocks in ask until dismiss() is called, then answers false.
+    /// Blocks in ask until dismiss() is called, then says that it timed out.
     final class Waits: DeskApprover, @unchecked Sendable {
         let sem = DispatchSemaphore(value: 0)
         private(set) var asked = false
         private(set) var dismissed = false
-        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool {
+        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
             asked = true
             _ = sem.wait(timeout: .now() + timeout)
-            return false
+            return .timedOut
         }
         func tellRefused(_ review: Review, reason: String) {}
         func dismiss() { dismissed = true; sem.signal() }
@@ -597,7 +597,7 @@ final class DeskTests: XCTestCase {
         YubiKeyLoader.askpass = desk
         setenv("SESIGN_PKCS11", fake, 1)
         defer { YubiKeyLoader.sshAdd = saved.0; YubiKeyLoader.askpass = saved.1; unsetenv("SESIGN_PKCS11") }
-        XCTAssertNotNil(YubiKeyLoader.load(pin: "wrong", agentSocket: sock))
+        XCTAssertNotNil(YubiKeyLoader.load(pin: "wrong-1", agentSocket: sock))
         XCTAssertNil(YubiKeyLoader.load(pin: "pin-4711", agentSocket: sock))
         let (_, listed) = try sh("SSH_AUTH_SOCK=\(sock) ssh-add -L")
         XCTAssertTrue(listed.contains(" pinned"), listed)
@@ -607,11 +607,11 @@ final class DeskTests: XCTestCase {
         var pins: [String]
         var notes: [String] = []
         init(pins: [String]) { self.pins = pins }
-        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool { true }
+        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer { .approved }
         func tellRefused(_ review: Review, reason: String) {}
-        func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? {
+        func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> DeskPINAnswer {
             notes.append(note)
-            return pins.isEmpty ? nil : pins.removeFirst()
+            return pins.isEmpty ? .timedOut : .pin(pins.removeFirst())
         }
     }
 
@@ -666,6 +666,7 @@ final class DeskTests: XCTestCase {
         let approver = PINApprover(pins: ["0000", "123456"])
         let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: approver, transport: transport)
         desk.yubiKeyPlugged = { true }
+        desk.pinTries = YubiKeyPINTries()
         var tried: [String] = []
         let keyDir = dir.path
         desk.loadYubiKey = { pin, agentSock in

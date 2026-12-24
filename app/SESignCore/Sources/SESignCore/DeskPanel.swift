@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 
 /// The desk's approval window: the same card as the iPhone's notification, drawn in SwiftUI in a
-/// floating panel. Deny is the safe default: Esc, the close button, and a timeout all deny.
+/// floating panel. Esc and the close button deny. A card that times out answers nothing.
 public struct DeskCardView: View {
     public enum Mode { case ask, refused(String), pin(String) }
 
@@ -182,7 +182,8 @@ public struct DeskCardView: View {
     }
 
     private func submitPIN() {
-        guard !pin.isEmpty else { return }
+        // Text that cannot be a PIN must not cost one of the YubiKey's 3 tries.
+        guard DeskKeyRules.isPlausiblePIN(pin) else { return }
         let p = pin
         pin = ""
         onPIN?(p)
@@ -245,11 +246,12 @@ public struct DeskCardView: View {
                         Label("Unlock and approve", systemImage: "key.fill").foregroundStyle(.white)
                     }
                     .buttonStyle(CardButton(fill: Theme.accent))
-                    .disabled(pin.isEmpty)
+                    .disabled(!DeskKeyRules.isPlausiblePIN(pin))
                 }
                 Text("Then touch the YubiKey. Return approves, Esc denies.").font(.caption).foregroundStyle(.secondary)
             }
-            .onAppear { DispatchQueue.main.async { pinFocused = true } }
+            // Not at once: what the owner was typing in another app must not land in the field.
+            .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { pinFocused = true } }
         case .ask:
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
@@ -312,9 +314,13 @@ public struct DeskTile: View {
 }
 
 /// Shows the card in a floating panel on the main thread and waits for the answer. Call it from a
-/// background thread: the desk polls off the main thread while AppKit runs on it.
+/// background thread: the desk polls off the main thread while AppKit runs on it. One card at a
+/// time: DeskSigner sees to that.
 public final class PanelApprover: DeskApprover {
-    public init() {}
+    private let usesPassword: (String) -> Bool
+
+    /// `usesPassword`: true for the name of a Mac key that the login password guards.
+    public init(usesPassword: @escaping (String) -> Bool = { _ in false }) { self.usesPassword = usesPassword }
     /// Closes the card on screen, on the main thread. Set while a card is up.
     private var closeCurrent: (() -> Void)?
     private var trustHandler: ((String) -> Review?)?
@@ -335,8 +341,11 @@ public final class PanelApprover: DeskApprover {
 
     public func offerTrust(_ handler: ((String) -> Review?)?) { trustHandler = handler }
 
-    public func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> Bool {
-        var hint = request.key.hasPrefix("mac-") ? "Approve, then use Touch ID." : "Approve, then touch the YubiKey."
+    public func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
+        var hint = "Approve, then touch the YubiKey."
+        if request.key.hasPrefix("mac-") {
+            hint = usesPassword(request.key) ? "Approve, then enter the login password." : "Approve, then use Touch ID."
+        }
         if let others = request.others, !others.isEmpty {
             hint += " Also on \(others.joined(separator: ", "))."
         }
@@ -348,11 +357,14 @@ public final class PanelApprover: DeskApprover {
         DispatchQueue.main.async { [weak self] in self?.closeCurrent?() }
     }
 
-    public func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> String? {
+    public func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> DeskPINAnswer {
         forget(unless: request.id)
         var got: String?
-        let ok = show(review, mode: .pin(note), hint: "", timeout: timeout, pin: { got = $0 })
-        return ok ? got : nil
+        switch show(review, mode: .pin(note), hint: "", timeout: timeout, pin: { got = $0 }) {
+        case .approved: return got.map { .pin($0) } ?? .timedOut
+        case .denied: return .denied
+        case .timedOut: return .timedOut
+        }
     }
 
     public func tellRefused(_ review: Review, reason: String) {
@@ -360,26 +372,27 @@ public final class PanelApprover: DeskApprover {
     }
 
     private func show(_ review: Review, mode: DeskCardView.Mode, hint: String, timeout: TimeInterval,
-                      pin: ((String) -> Void)? = nil) -> Bool {
+                      pin: ((String) -> Void)? = nil) -> DeskAnswer {
         let done = DispatchSemaphore(value: 0)
-        var answer = false
+        // Written on the main thread only, and read after it is done.
+        var answer = DeskAnswer.timedOut
         // The PIN card follows the Approve card of the same request: it starts on the time
         // picked there.
         let start = picked
         var panel: NSPanel?
         DispatchQueue.main.async {
-            let finish: (Bool) -> Void = { ok in
+            let finish: (DeskAnswer) -> Void = { a in
                 guard panel != nil else { return }
-                answer = ok
+                answer = a
                 panel?.orderOut(nil)
                 panel = nil
                 self.closeCurrent = nil
                 done.signal()
             }
             var resize: (() -> Void)?
-            let view = DeskCardView(review: review, mode: mode, hint: hint, onAnswer: finish,
+            let view = DeskCardView(review: review, mode: mode, hint: hint, onAnswer: { finish($0 ? .approved : .denied) },
                                     onTrust: self.trustHandler, onResize: { resize?() },
-                                    onPIN: { p in pin?(p); finish(true) },
+                                    onPIN: { p in pin?(p); finish(.approved) },
                                     onDuration: { self.picked = $0 }, duration: start)
             let host = NSHostingView(rootView: view)
             let p = DeskNSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -387,8 +400,8 @@ public final class PanelApprover: DeskApprover {
                                 // Esc, and the timeout close it.
                                 styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
-            p.onClose = { finish(false) }
-            self.closeCurrent = { finish(false) }
+            p.onClose = { finish(.denied) }
+            self.closeCurrent = { finish(.timedOut) }
             p.isMovableByWindowBackground = true
             p.isOpaque = false
             p.backgroundColor = .clear
@@ -410,13 +423,17 @@ public final class PanelApprover: DeskApprover {
             NSApp.activate(ignoringOtherApps: true)
             p.makeKeyAndOrderFront(nil)
             // No field starts focused, so Return reaches Approve, not the host name field. The
-            // PIN card focuses its PIN field itself.
-            if case .pin = mode {} else { DispatchQueue.main.async { p.makeFirstResponder(nil) } }
+            // PIN card focuses its PIN field itself, a moment later.
+            DispatchQueue.main.async { p.makeFirstResponder(nil) }
         }
-        // No answer in time is a Deny.
+        // No answer in time is not a Deny. An answer in the last moment still counts.
         if done.wait(timeout: .now() + timeout) == .timedOut {
-            DispatchQueue.main.sync { panel?.orderOut(nil); panel = nil }
-            return false
+            DispatchQueue.main.sync {
+                guard panel != nil else { return }
+                panel?.orderOut(nil)
+                panel = nil
+                self.closeCurrent = nil
+            }
         }
         return answer
     }

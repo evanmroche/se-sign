@@ -5,16 +5,17 @@ import SESignCore
 
 // se-sign-desk: the Mac as a second SE Sign signer, with the YubiKey (design: "Several signer
 // devices"). It signs only through the owner's ssh-agent, after a dialog and a touch.
-//   se-sign-desk pair '<sesign://pair link>' [--device mac-desk] [--no-enclave] [--no-yubikey]
+//   se-sign-desk pair '<sesign://pair link>' [--device mac-desk] [--no-enclave] [--no-yubikey] [--allow-password]
 //       pairs the YubiKey keys in the agent (yk-git, yk-login) and the Mac's own Secure Enclave
-//       keys (mac-git, mac-login, made once, Touch ID on each use)
+//       keys (mac-git, mac-login, made once, Touch ID on each use; with --allow-password, the
+//       login password when Touch ID cannot be used)
 //   se-sign-desk run              poll every paired relay and ask, with a menu bar icon (the
 //                                 LaunchAgent runs this)
 //   se-sign-desk show             show the window of the running desk (opening the app does this)
 //   se-sign-desk list             paired relays and keys
-//   se-sign-desk forget <relay>   forget a paired relay here (run `se-sign unpair mac-desk` there)
+//   se-sign-desk forget <relay | rk>   forget a paired relay here, and ask it to remove this Mac
 //   se-sign-desk trust <SHA256:fp> <name>   name a host key for yk-login requests
-//   se-sign-desk key new <login|git> [label]            make a Mac Secure Enclave key (mac-login-<label>)
+//   se-sign-desk key new <login|git> [label] [--allow-password]   make a Mac Secure Enclave key (mac-login-<label>)
 //   se-sign-desk key delete <mac-name> --confirm <mac-name>   delete a Mac Secure Enclave key
 //   se-sign-desk key add <yk-name>                      add a YubiKey key the agent shows
 //   se-sign-desk key remove <yk-name> --confirm <yk-name>     stop using a YubiKey key (it stays on the YubiKey)
@@ -30,6 +31,9 @@ if ProcessInfo.processInfo.environment["SESIGN_ASKPASS"] == "1" {
     exit(0)
 }
 
+// A child or an agent that closes its end early must not kill the desk in the middle of an
+// approval: the write then fails with an error instead. Before any thread starts.
+signal(SIGPIPE, SIG_IGN)
 // One line at a time to the log, even when stdout is a file (the LaunchAgent's log).
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = Array(CommandLine.arguments.dropFirst())
@@ -85,9 +89,13 @@ func die(_ s: String) -> Never {
     exit(1)
 }
 
-func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
+func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPassword: Bool) async {
     let l: PairingLink
     do { l = try PairingLink(link) } catch { die("\(error)") }
+    // Before any key is made and before the one-time code goes out.
+    let paired: [Relay]
+    do { paired = try store.relaysForWrite() } catch { die("\(error)") }
+    if let r = DeskKeyRules.pairingRefusal(name: l.name, rk: l.relay.rk, paired: paired) { die(r.description) }
     // A keys.json that cannot be read stops the pairing: it must not be replaced with less.
     let existing: [DeskStore.DeskKey]
     do { existing = try store.keysForWrite() } catch { die("\(error)") }
@@ -114,11 +122,11 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
                 if let old = existing.first(where: { $0.name == name && $0.isEnclave }) {
                     k = old
                 } else {
-                    k = try store.makeEnclaveKey(name)
+                    k = try store.makeEnclaveKey(name, allowPassword: allowPassword)
                     madeFiles.append(name)
                 }
                 stored.append(k)
-                print("key \(name): \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?") (Mac Secure Enclave, Touch ID)")
+                print("key \(name): \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?") (Mac Secure Enclave, \(k.protectionText))")
             } catch {
                 print("key \(name): not made (\(error))")
             }
@@ -177,7 +185,17 @@ func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool) async {
             print("local URL \(relay.localURL!.absoluteString) not kept: \(why)")
             relay.localURL = nil
         }
-        try store.updateRelays { $0.filter { $0.rk != l.relay.rk } + [relay] }
+        do {
+            try store.updateRelays { now in
+                // Again under the lock: another pairing may have ended meanwhile.
+                if let r = DeskKeyRules.pairingRefusal(name: relay.name, rk: relay.rk, paired: now) { throw r }
+                return now.filter { $0.rk != relay.rk } + [relay]
+            }
+        } catch {
+            // The relay holds this device already, and the desk does not keep the relay.
+            try? await RelayClient(relay: relay, signer: t, useLocal: true).removeDevice()
+            throw error
+        }
         // Under the lock, keys.json as it is now: a key that the window added meanwhile stays,
         // and a key that the window deleted meanwhile stays deleted. Only this run's keys are
         // added; each replaces a key with the same name or blob.
@@ -221,9 +239,10 @@ func localOnly(_ relay: Relay) -> Relay {
 /// `se-sign-desk local <relay> <url|off>`: sets or clears the loopback fallback of a relay
 /// that runs on this Mac (design: "Offline fallback").
 func localCommand(_ a: [String]) async {
-    let usage = "usage: se-sign-desk local <relay name> <http://127.0.0.1:port | off>"
+    let usage = "usage: se-sign-desk local <relay name or rk> <http://127.0.0.1:port | off>"
     guard a.count == 2 else { die(usage) }
-    guard let relay = store.relays.first(where: { $0.name == a[0] }) else { die("no paired relay named \(a[0])") }
+    let relay: Relay
+    do { relay = try DeskKeyRules.relay(a[0], in: store.relays) } catch { die("\(error)") }
     var changed = relay
     if a[1] == "off" {
         changed.localURL = nil
@@ -270,7 +289,7 @@ func option(_ flag: String, in a: [String]) -> String? {
 /// `se-sign-desk key ...`: add and delete single keys, then sync every paired relay.
 func keyCommand(_ a: [String]) async {
     let usage = """
-    usage: se-sign-desk key new <login|git> [label]
+    usage: se-sign-desk key new <login|git> [label] [--allow-password]
            se-sign-desk key delete <mac-name> --confirm <mac-name>
            se-sign-desk key add <yk-name>
            se-sign-desk key remove <yk-name> --confirm <yk-name>
@@ -288,6 +307,7 @@ func keyCommand(_ a: [String]) async {
         case "new":
             guard let kind = KeyKind(rawValue: name) else { die(usage) }
             let label = a.count >= 3 && !a[2].hasPrefix("--") ? a[2] : ""
+            if a.contains("--allow-password") { m.makeEnclaveKey = { try store.makeEnclaveKey($0, allowPassword: true) } }
             out = try await m.createMacKey(kind: kind, label: label)
         case "delete" where a.contains("--from-yubikey"):
             let allowed = a.contains("--allow-yubikey-delete")
@@ -319,23 +339,26 @@ func keyCommand(_ a: [String]) async {
     }
 }
 
-/// Polls every paired relay. `onPoll` gets each poll's log lines and which relays answered.
-func run(onPoll: @escaping @Sendable ([String], [String: Bool]) -> Void) async {
+/// Polls every paired relay every 2 seconds. `onPoll` gets what the desk did since the last call,
+/// and which relays answered. Only this loop calls it, so the calls come in order.
+func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) async {
     // With no agent, the Mac's own keys still work. YubiKey requests then fail with a reason.
     let t: TransportSigner
     do { t = try store.transport() } catch { die("\(error)") }
     print("YubiKey agent: \(sock.isEmpty ? "none" : sock)")
-    let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: PanelApprover(), transport: t)
+    let approver = PanelApprover(usesPassword: { name in store.keys.contains { $0.name == name && $0.protection == .password } })
+    let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: approver, transport: t)
+    // The desk holds the gate from the first look at a request to its answer. An update waits for
+    // that, and while it replaces the app, the desk starts no poll and shows no card.
+    desk.gate = (PollGate.shared.enterPoll, PollGate.shared.leavePoll)
     print("se-sign-desk: watching \(store.relays.map(\.name).joined(separator: ", "))")
     while true {
-        // An update holds the gate while it replaces the app: no poll, so no card, meanwhile.
-        if PollGate.shared.enterPoll() {
-            let lines = await desk.pollOnce()
-            PollGate.shared.leavePoll()
-            for line in lines { print(line) }
-            onPoll(lines, desk.reachable)
-        }
+        desk.startPolls()
         try? await Task.sleep(nanoseconds: 2_000_000_000)
+        let (events, reachable) = desk.takeResults()
+        for e in events { print(e.line) }
+        // Nothing to show until the first poll of a relay ends.
+        if !reachable.isEmpty || store.relays.isEmpty { onPoll(events, reachable) }
     }
 }
 
@@ -427,9 +450,9 @@ func startApp(showWindow: Bool) -> Never {
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
     Task.detached {
-        await run(onPoll: { lines, reachable in
+        await run(onPoll: { events, reachable in
             Task { @MainActor in
-                state.record(lines, reachable: reachable)
+                state.record(events, reachable: reachable)
                 updater.notePoll(reachable: reachable)
             }
         })
@@ -452,10 +475,11 @@ let openedAsApp = args.isEmpty && Bundle.main.bundleIdentifier != nil && isatty(
 
 switch openedAsApp ? "show" : args.first {
 case "pair":
-    guard args.count >= 2 else { die("usage: se-sign-desk pair '<link>' [--device name]") }
+    guard args.count >= 2 else { die("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password]") }
     var device = "mac-desk"
     if let i = args.firstIndex(of: "--device"), i + 1 < args.count { device = args[i + 1] }
-    await pair(args[1], device: device, enclave: !args.contains("--no-enclave"), yubikey: !args.contains("--no-yubikey"))
+    await pair(args[1], device: device, enclave: !args.contains("--no-enclave"), yubikey: !args.contains("--no-yubikey"),
+               allowPassword: args.contains("--allow-password"))
 case "run":
     // AppKit runs on the main thread for the menu, the window, and the approval card. The desk
     // polls in the background.
@@ -485,8 +509,11 @@ case "try":
      "public_key":"","data":""}
     """.utf8))
     Thread.detachNewThread {
-        let ok = PanelApprover().ask(sample, request: req, timeout: 60)
-        print(ok ? "answer: Approve" : "answer: Deny")
+        switch PanelApprover().ask(sample, request: req, timeout: 60) {
+        case .approved: print("answer: Approve")
+        case .denied: print("answer: Deny")
+        case .timedOut: print("no answer")
+        }
         exit(0)
     }
     app.run()
@@ -545,12 +572,14 @@ case "list":
         print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)\(r.localURL.map { "  local \($0.absoluteString)" } ?? "")\(r.keysStale == true ? "  (key changes not sent yet)" : "")")
     }
     for k in store.keys {
-        print("key   \(k.name)  \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?")  \(k.isEnclave ? "Mac Secure Enclave (Touch ID)" : "YubiKey via ssh-agent")")
+        print("key   \(k.name)  \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?")  \(k.isEnclave ? "Mac Secure Enclave (\(k.protectionText))" : "YubiKey via ssh-agent")")
     }
 case "forget":
-    guard args.count == 2 else { die("usage: se-sign-desk forget <relay name>") }
-    do { try store.updateRelays { $0.filter { $0.name != args[1] } } } catch { die("\(error)") }
-    print("forgot \(args[1]). On that VM, run: sudo se-sign unpair mac-desk")
+    guard args.count == 2 else { die("usage: se-sign-desk forget <relay name or rk>") }
+    do {
+        let relay = try DeskKeyRules.relay(args[1], in: store.relaysForWrite())
+        print(try await DeskKeyManager(store: store, agentSocket: sock, transport: { try store.transport() }).forget(relay))
+    } catch { die("\(error)") }
 case "key":
     await keyCommand(Array(args.dropFirst()))
 case "local":
@@ -566,7 +595,7 @@ case "trust":
     } catch { die("\(error)") }
     print("trusted \(args[1]) as \(args[2])")
 default:
-    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] | run | show | list | forget <relay> | local <relay> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
+    print("usage: se-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ...")
     exit(args.isEmpty ? 0 : 1)
 }
 #endif
