@@ -1,11 +1,15 @@
-# Agent Sign relay updates: puts back the earlier relay at boot when a power loss stopped an install,
+# Agent Sign relay updates: puts back the earlier relay when a power loss or a kill stopped an install,
 # and writes the state of the updates for the relay (/run/agent-sign-update/status.json).
 # Install at /etc/systemd/system/agent-sign-update-recover.service. install.sh enables it.
-# It runs before the relay starts, and only at boot. It does not start the relay: the boot does.
+# It runs at boot, before the relay starts. It does not start the relay then: the boot does.
+# It also runs after a failed update (OnFailure= in agent-sign-update.service). After a roll back it
+# restarts the relay.
 [Unit]
 Description=Agent Sign relay: roll back an interrupted update, and write the update state
 Before=agent-sign.service
 ConditionPathExists=/etc/agent-sign/update/source
+# systemd must never refuse a roll back after many failed updates.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

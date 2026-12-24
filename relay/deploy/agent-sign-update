@@ -10,7 +10,8 @@
 # A release is a commit with a subject that starts with "Agent Sign release: ".
 # The service agent-sign-update.service runs the steps of an update:
 #   recover    as root: finish the roll back of an install that was interrupted. At boot, "boot" in
-#              agent-sign-update-recover.service does this before the relay starts.
+#              agent-sign-update-recover.service does this before the relay starts. It also runs
+#              after a failed update.
 #   fetch      as root: run "check" in a sandbox, and keep a root-owned copy of the checked source.
 #   check      as a dynamic user of its own: fetch the branch, check the newest commit, export it.
 #   build      as a second dynamic user: build the binaries from the root-owned source.
@@ -562,14 +563,23 @@ cmd_recover() {
   [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
 }
 
-# --- boot: runs as root at each boot, before the relay starts. /run is empty then.
+# --- boot: runs as root at each boot, before the relay starts. /run is empty then. It also runs
+# after each failed update, because a kill can stop "finish" too.
 cmd_boot() {
   need_root
+  rolled_back=0
   if recover_install boot; then
+    rolled_back=1
     write "$etc/last-check" "$(date +%s) failed the install of $commit was interrupted. The next check tries again."
   fi
   publish_last
   [ ! -e "$etc/installing" ] || fail "could not roll back an interrupted install. The next check tries again."
+  # At boot the relay has not run yet, so relay_wanted is false. After a failed update, the relay can
+  # start only when this unit ends. So do not wait for it.
+  if [ "$rolled_back" = 1 ] && relay_wanted; then
+    systemctl reset-failed agent-sign 2>/dev/null || true
+    systemctl --no-block restart agent-sign || log "could not restart the relay"
+  fi
 }
 
 # waits_long: true when pending requests held back the updates for a day. An update never fails a
