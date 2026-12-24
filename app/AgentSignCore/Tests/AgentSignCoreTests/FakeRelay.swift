@@ -3,6 +3,9 @@ import Foundation
 import XCTest
 @testable import AgentSignCore
 
+/// bind(2). In a class on a Mac, the plain name can mean the bindings method of NSObject.
+func bindSocket(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ size: socklen_t) -> Int32 { bind(fd, address, size) }
+
 /// A small HTTP/1.1 server on loopback for the tests of RelayClient. It checks the request
 /// signature as a relay does, takes a pairing, and answers status and update calls.
 final class FakeRelay: @unchecked Sendable {
@@ -44,7 +47,7 @@ final class FakeRelay: @unchecked Sendable {
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
         let fd = fd
         let ok = withUnsafeMutablePointer(to: &a) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) == 0 && listen(fd, 16) == 0 && getsockname(fd, $0, &len) == 0 }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bindSocket(fd, $0, len) == 0 && listen(fd, 16) == 0 && getsockname(fd, $0, &len) == 0 }
         }
         guard ok else { throw WireError("the fake relay cannot listen") }
         port = Int(UInt16(bigEndian: a.sin_port))

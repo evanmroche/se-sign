@@ -6,7 +6,8 @@ import XCTest
 /// Requests from a hostile VM or program: the card must say what is signed, or refuse.
 final class CheckHardeningTests: XCTestCase {
     let core = CoreTests()
-    let hash = String(repeating: "a1", count: 20)
+    // Not "hash": on a Mac, XCTestCase has a property with that name.
+    let objectID = String(repeating: "a1", count: 20)
     let session = Data(repeating: 7, count: 32)
 
     // MARK: Builders
@@ -22,7 +23,7 @@ final class CheckHardeningTests: XCTestCase {
 
     func commit(_ message: String = "Subject\n", author: String = "Ada <a@x> 1700000000 +0000",
                 committer: String? = nil, extra: String = "") -> String {
-        "tree \(hash)\nparent \(hash)\nauthor \(author)\ncommitter \(committer ?? author)\n\(extra)\n\(message)"
+        "tree \(objectID)\nparent \(objectID)\nauthor \(author)\ncommitter \(committer ?? author)\n\(extra)\n\(message)"
     }
 
     func login(user: String = "root", pins: [String: String] = [:], hostbound: Bool = true,
@@ -51,32 +52,32 @@ final class CheckHardeningTests: XCTestCase {
 
     /// git reads an object that starts with "object" as a tag, whatever else is in it.
     func testATagNeverLooksLikeACommit() {
-        let tag = "object \(hash)\ntype commit\ntag v9.9.9\ntagger Ada <a@x> 1700000000 +0000\n"
-        for extra in ["tree \(hash)\n", "parent \(hash)\n", "author Ada <a@x> 1 +0000\n", "committer Ada <a@x> 1 +0000\n",
-                      "encoding UTF-8\n", "note x\n", "tag v1\n", "object \(hash)\n"] {
+        let tag = "object \(objectID)\ntype commit\ntag v9.9.9\ntagger Ada <a@x> 1700000000 +0000\n"
+        for extra in ["tree \(objectID)\n", "parent \(objectID)\n", "author Ada <a@x> 1 +0000\n", "committer Ada <a@x> 1 +0000\n",
+                      "encoding UTF-8\n", "note x\n", "tag v1\n", "object \(objectID)\n"] {
             assertRefused(git(tag + extra + "\nFix typo\n"), extra)
         }
-        for lines in ["type commit\nobject \(hash)\ntag v1\n", "object \(hash)\ntag v1\ntype commit\n", "object \(hash)\ntype commit\n",
-                      "object \(hash)\ntype commit\ntag \n", "object \(hash)\ntype branch\ntag v1\n", "object abc\ntype commit\ntag v1\n",
-                      "tree \(hash)\n" + tag] {
+        for lines in ["type commit\nobject \(objectID)\ntag v1\n", "object \(objectID)\ntag v1\ntype commit\n", "object \(objectID)\ntype commit\n",
+                      "object \(objectID)\ntype commit\ntag \n", "object \(objectID)\ntype branch\ntag v1\n", "object abc\ntype commit\ntag v1\n",
+                      "tree \(objectID)\n" + tag] {
             assertRefused(git(lines + "\nFix typo\n"), lines)
         }
         let v = git(tag + "\nFix typo\n")
         XCTAssertEqual(v.status, .approvable)
         XCTAssertEqual(v.kindLabel, "GIT TAG SIGNATURE")
         XCTAssertEqual(row(v, "Tag")?.value, "v9.9.9")
-        XCTAssertEqual(row(v, "Object")?.value, hash)
+        XCTAssertEqual(row(v, "Object")?.value, objectID)
         XCTAssertNil(row(v, "Tag type"))
         // Old tags have no tagger, and a tag can name something else than a commit.
-        let blob = git("object \(hash)\ntype blob\ntag v1\n\nx\n")
+        let blob = git("object \(objectID)\ntype blob\ntag v1\n\nx\n")
         XCTAssertEqual(blob.status, .approvable)
         XCTAssertEqual(row(blob, "Tag type")?.style, .warning)
     }
 
     func testCommitHeadersHaveOneOrder() {
-        let a = "author Ada <a@x> 1 +0000\n", c = "committer Ada <a@x> 1 +0000\n", t = "tree \(hash)\n", p = "parent \(hash)\n"
+        let a = "author Ada <a@x> 1 +0000\n", c = "committer Ada <a@x> 1 +0000\n", t = "tree \(objectID)\n", p = "parent \(objectID)\n"
         for bad in [t + a, t + c, t + a + a + c, t + a + c + c, t + a + c + a, t + t + a + c, t + a + p + c, t + a + c + p,
-                    p + t + a + c, t + a + c + "object \(hash)\n", t + a + c + "tag v1\n", t + a + c + "tagger Ada <a@x> 1 +0000\n",
+                    p + t + a + c, t + a + c + "object \(objectID)\n", t + a + c + "tag v1\n", t + a + c + "tagger Ada <a@x> 1 +0000\n",
                     t + " more\n" + a + c, t + a + " more\n" + c, "tree abc\n" + a + c, t + "parent abc\n" + a + c, a + c, ""] {
             assertRefused(git(bad + "\nSubject\n"), bad)
         }
@@ -91,7 +92,7 @@ final class CheckHardeningTests: XCTestCase {
 
     /// A combining mark makes one Character with the space or newline before it. git reads bytes.
     func testHeadersAreReadAsBytes() {
-        assertRefused(git("object \(hash)\ntype commit\ntag v1\ntree \u{301}x\n\nFix typo\n"), "space with a combining mark")
+        assertRefused(git("object \(objectID)\ntype commit\ntag v1\ntree \u{301}x\n\nFix typo\n"), "space with a combining mark")
         let v = git(commit("One\n\u{301}Two\n"))
         XCTAssertEqual(v.title, "One")
         XCTAssertEqual(v.body.count, 1)
@@ -378,7 +379,7 @@ final class CheckHardeningTests: XCTestCase {
         timed("combining marks") { _ = git(commit("a" + String(repeating: "\u{301}", count: n / 2))) }
         timed("header names") { assertRefused(git(commit(extra: (0..<n / 9).map { "h\($0) x\n" }.joined())), "many names") }
         timed("one header, many times") { XCTAssertEqual(git(commit(extra: String(repeating: "h x\n", count: n / 4))).status, .approvable) }
-        timed("parents") { _ = git("tree \(hash)\n" + String(repeating: "parent \(hash)\n", count: n / 48) + "\n") }
+        timed("parents") { _ = git("tree \(objectID)\n" + String(repeating: "parent \(objectID)\n", count: n / 48) + "\n") }
         timed("mpint") {
             var w = SSHWriter()
             w.string(Data(count: n))
@@ -457,8 +458,8 @@ final class CheckHardeningTests: XCTestCase {
     }
 
     func testRandomGitPayloads() {
-        let bases = [commit("Subject\n\nBody\n"), commit(extra: "mergetag object \(hash)\n type commit\n"),
-                     "object \(hash)\ntype commit\ntag v1\ntagger Ada <a@x> 1 +0000\n\nRelease\n"].map { Data($0.utf8) }
+        let bases = [commit("Subject\n\nBody\n"), commit(extra: "mergetag object \(objectID)\n type commit\n"),
+                     "object \(objectID)\ntype commit\ntag v1\ntagger Ada <a@x> 1 +0000\n\nRelease\n"].map { Data($0.utf8) }
         var approvable = 0
         for seed in 0..<UInt64(4000) {
             var g = Seeded(state: seed)
