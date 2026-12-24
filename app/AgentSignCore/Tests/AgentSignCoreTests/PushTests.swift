@@ -16,15 +16,28 @@ final class PushTests: XCTestCase {
     var items: [String: [String: Any]] = [:]
     /// What the keychain answers in place of the items.
     var broken: OSStatus?
+    /// The same, only for the data of one item.
+    var brokenData: OSStatus?
 
     override func setUpWithError() throws {
         RelayClient.resetRoutes()
         Store.testDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         func account(_ q: CFDictionary) -> String { (q as! [String: Any])[kSecAttrAccount as String] as! String }
         Keys.copyMatching = { [unowned self] q, out in
-            XCTAssertEqual((q as! [String: Any])[kSecClass as String] as? String, kSecClassGenericPassword as String)
+            let d = q as! [String: Any]
+            XCTAssertEqual(d[kSecClass as String] as? String, kSecClassGenericPassword as String)
             if let broken { return broken }
-            out?.pointee = Array(items.values) as CFTypeRef
+            let data = d[kSecReturnData as String] as? Bool == true
+            guard d[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String else {
+                XCTAssertTrue(data)
+                if let brokenData { return brokenData }
+                guard let item = items[account(q)] else { return errSecItemNotFound }
+                out?.pointee = item[kSecValueData as String] as! Data as CFTypeRef
+                return errSecSuccess
+            }
+            // Apple does not allow the data of all passwords in one query.
+            if data { return errSecParam }
+            out?.pointee = items.values.map { $0.filter { $0.key != kSecValueData as String } } as CFTypeRef
             return items.isEmpty ? errSecItemNotFound : errSecSuccess
         }
         Keys.addItem = { [unowned self] q, _ in
@@ -157,6 +170,25 @@ final class PushTests: XCTestCase {
         XCTAssertEqual(PushWire.fields(["rid": rid, "rk": "ab", "exp": 5], keys: [:]), .init(rid: rid, rk: "ab", exp: 5))
     }
 
+    /// The banner of an opened push needs no key, also after the owner forgot the relay.
+    func testTheBannerHasTheOldForm() throws {
+        let a = relay("a")
+        Store.relays = [a]
+        var push = try sealed(a.rk, XCTUnwrap(NotifyKeys.current(a.rk)))
+        push["signed"] = "kept"
+        guard case .request(let r, let id, let exp) = PushWire.open(push) else { return XCTFail("not opened") }
+        let banner = PushWire.banner(push, relay: r, rid: id, exp: exp)
+        XCTAssertNil(banner["b"])
+        XCTAssertNotNil(banner["aps"])
+        XCTAssertEqual(banner["signed"] as? String, "kept")
+        broken = errSecInteractionNotAllowed
+        XCTAssertEqual(PushWire.open(banner), .request(a, rid: rid, exp: 1_800_000_060))
+        Store.forget(a)
+        XCTAssertEqual(PushWire.fields(banner, keys: [:]), .init(rid: rid, rk: a.rk, exp: 1_800_000_060))
+        // The old form without an end stays without one.
+        XCTAssertNil(PushWire.banner(["rid": rid, "rk": a.rk], relay: a, rid: rid, exp: nil)["exp"])
+    }
+
     // MARK: Notification keys
 
     func testKeychainItem() throws {
@@ -170,6 +202,11 @@ final class PushTests: XCTestCase {
         XCTAssertThrowsError(try NotifyKeys.current("ab"))
         XCTAssertThrowsError(try NotifyKeys.renew("ab"))
         broken = nil
+        brokenData = errSecInteractionNotAllowed
+        XCTAssertThrowsError(try NotifyKeys.all())
+        brokenData = errSecItemNotFound // deleted after the list
+        XCTAssertEqual(try NotifyKeys.all(), [:])
+        brokenData = nil
         XCTAssertEqual(try NotifyKeys.current("ab"), k)
     }
 
@@ -309,13 +346,14 @@ final class PushTests: XCTestCase {
         let old = try pushRelay(nil)
         try await sync(old, app: app)
         XCTAssertTrue(r.sent.isEmpty && old.sent.isEmpty)
-        // A relay with no address still hears of the build.
+        // An empty address would say that the owner wants no banners.
         r.push = direct("no_address")
         try await sync(r, app: app)
-        XCTAssertEqual(r.sent.map { $0["apns_token"] as? String }, [""])
+        XCTAssertTrue(r.sent.isEmpty)
         Store.apnsToken = "bb"
         try await sync(r, app: app)
-        XCTAssertEqual(r.sent.map { $0["apns_token"] as? String }, ["", "bb"])
+        XCTAssertEqual(r.sent.map { $0["apns_token"] as? String }, ["bb"])
+        XCTAssertNotNil(r.sent[0]["app"])
     }
 
     func testOnlyWhatTheRelayTookIsRecorded() async throws {
@@ -349,6 +387,55 @@ final class PushTests: XCTestCase {
         try await sync(r)
         XCTAssertEqual(r.sent.count, 3)
         XCTAssertTrue(items.isEmpty)
+    }
+
+    /// The pairing took the address off the relay, so the answer to the call before it says nothing.
+    func testAPairingDuringTheTokenCall() async throws {
+        for push in [direct("no_address"), nil] {
+            let r = try pushRelay(push), rk = r.fake.relay.rk, status = r.fake.handler
+            Store.apnsToken = "aa"
+            r.fake.handler = { c in
+                if c.path == "/v1/token" { RelayClient.forgetPush(rk) }
+                return status?(c)
+            }
+            try await sync(r)
+            XCTAssertNil(Store.pushSent(rk))
+            r.fake.handler = status
+            try await sync(r, after: 1)
+            try await sync(r, after: 599)
+            XCTAssertEqual(r.sent.count, 2, push ?? "older relay")
+        }
+    }
+
+    /// An app from before notification keys sends its token only when `tokenSent` differs. It must
+    /// send it, because that takes the key off the relay. Then this app must send the key again.
+    func testAnOlderAppAndBack() async throws {
+        func older() -> [String: String] {
+            (Store.testDefaults?.data(forKey: "tokenSent")).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        }
+        func olderSends(_ rks: [String]) throws {
+            Store.testDefaults?.set(try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: rks.map { ($0, "aa") })), forKey: "tokenSent")
+        }
+        let a = try pushRelay(direct()), b = try pushRelay(direct())
+        let rks = [a.fake.relay.rk, b.fake.relay.rk]
+        Store.apnsToken = "aa"
+        for n in 1...2 {
+            try olderSends(rks)
+            try await sync(a)
+            XCTAssertEqual(older(), [rks[1]: "aa"]) // b was not reached yet
+            try await sync(b)
+            XCTAssertEqual(older(), [:])
+            try await sync(a)
+            try await sync(b)
+            for r in [a, b] {
+                XCTAssertEqual(r.sent.count, n)
+                XCTAssertNotNil(r.sent.last?["notify_key"])
+            }
+        }
+        // A pairing takes the address off the relay too.
+        try olderSends(rks)
+        RelayClient.forgetPush(rks[0])
+        XCTAssertEqual(older(), [rks[1]: "aa"])
     }
 
     /// After a new pairing, a push that the relay sealed before it still opens.
@@ -410,32 +497,50 @@ final class PushTests: XCTestCase {
         let plist = #"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ExpirationDate</key><date>2027-01-15T08:00:00Z</date></dict></plist>"#
         let info: [String: Any] = ["CFBundleVersion": "1234.0", "AgentSignBuilt": "1800000000"]
         var asked = 0
-        func make(_ info: [String: Any], profile: Data? = nil, _ answer: Result<Bool, Error>? = nil) async -> AppBuild? {
-            await AppBuild.make(info: info, profile: profile, fromStore: answer.map { a in { asked += 1; return try a.get() } })
+        func ask(_ info: [String: Any], profile: Data? = nil, _ answer: Result<Bool, Error>) async -> Bool {
+            await AppBuild.askChannel(info: info, profile: profile) { asked += 1; return try answer.get() }
         }
         // From Xcode: Apple is not asked.
-        var b = await make(info, profile: Data([0x30, 0x80]) + Data(plist.utf8) + Data([0, 0]), .success(true))
-        XCTAssertEqual(b, AppBuild(channel: "xcode", build: "1234.0", ends: 1_800_000_000))
-        b = await make(info, profile: Data(), .success(true))
-        XCTAssertEqual(b, AppBuild(channel: "xcode", build: "1234.0", ends: nil))
+        let profile = Data([0x30, 0x80]) + Data(plist.utf8) + Data([0, 0])
+        var new = await ask(info, profile: profile, .success(true))
+        XCTAssertFalse(new)
         XCTAssertEqual(asked, 0)
+        XCTAssertEqual(AppBuild.make(info: info, profile: profile), AppBuild(channel: "xcode", build: "1234.0", ends: 1_800_000_000))
+        XCTAssertEqual(AppBuild.make(info: info, profile: Data()), AppBuild(channel: "xcode", build: "1234.0", ends: nil))
         // Nobody asked yet, then one question for each build.
-        b = await make(info)
-        XCTAssertNil(b)
-        for answer in [Result<Bool, Error>.success(false), .success(true)] { b = await make(info, answer) }
-        XCTAssertEqual(b, AppBuild(channel: "testflight", build: "1234.0", ends: 1_807_776_000))
+        XCTAssertNil(AppBuild.make(info: info, profile: nil))
+        new = await ask(info, .success(false))
+        XCTAssertTrue(new)
+        new = await ask(info, .success(true))
+        XCTAssertFalse(new)
         XCTAssertEqual(asked, 1)
-        b = await make(info)
-        XCTAssertEqual(b?.channel, "testflight")
-        b = await make(["CFBundleVersion": "1235.0"], .success(true))
-        XCTAssertEqual(b, AppBuild(channel: "appstore", build: "1235.0", ends: nil))
-        b = await make(["CFBundleVersion": "1236.1", "AgentSignBuilt": "0"], .failure(CancellationError()))
-        XCTAssertEqual(b, AppBuild(channel: "testflight", build: "1236.1", ends: nil))
+        XCTAssertEqual(AppBuild.make(info: info, profile: nil), AppBuild(channel: "testflight", build: "1234.0", ends: 1_807_776_000))
+        let next = ["CFBundleVersion": "1235.0"]
+        XCTAssertNil(AppBuild.make(info: next, profile: nil))
+        _ = await ask(next, .success(true))
+        XCTAssertEqual(AppBuild.make(info: next, profile: nil), AppBuild(channel: "appstore", build: "1235.0", ends: nil))
+        let last = ["CFBundleVersion": "1236.1", "AgentSignBuilt": "0"]
+        _ = await ask(last, .failure(CancellationError()))
+        XCTAssertEqual(AppBuild.make(info: last, profile: nil), AppBuild(channel: "testflight", build: "1236.1", ends: nil))
         // A build without a number says nothing: the relay would refuse the whole call.
+        asked = 0
         for bad in ["1", "0.1", "12.34567", "1234.0\n", "a.1", ""] {
-            b = await make(["CFBundleVersion": bad], profile: Data())
-            XCTAssertNil(b, bad)
+            XCTAssertNil(AppBuild.make(info: ["CFBundleVersion": bad], profile: Data()), bad)
+            new = await ask(["CFBundleVersion": bad], .success(true))
+            XCTAssertFalse(new, bad)
         }
+        XCTAssertEqual(asked, 0)
+    }
+
+    /// The token does not wait for the channel. The build follows when Apple answered.
+    func testTheTokenGoesBeforeTheChannel() async throws {
+        let r = try pushRelay(direct())
+        Store.apnsToken = "aa"
+        try await sync(r, app: nil)
+        try await sync(r, app: app)
+        XCTAssertEqual(r.sent.map { $0["app"] != nil }, [false, true])
+        XCTAssertEqual(r.sent[0]["apns_token"] as? String, "aa")
+        XCTAssertNotNil(r.sent[0]["notify_key"])
     }
 
     func testLocalNetworkHint() {

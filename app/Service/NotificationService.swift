@@ -25,10 +25,7 @@ final class NotificationService: UNNotificationServiceExtension {
         switch PushWire.open(info) {
         case .request(let r, let id, let exp):
             (relay, rid) = (r, id)
-            // For the card, the tap, and `Banners`.
-            c.userInfo["rid"] = id
-            c.userInfo["rk"] = r.rk
-            c.userInfo["exp"] = exp
+            c.userInfo = PushWire.banner(info, relay: r, rid: id, exp: exp)
             if info["b"] != nil, let exp, TimeInterval(exp) <= Date().timeIntervalSince1970 {
                 quiet("This request has ended.")
                 return

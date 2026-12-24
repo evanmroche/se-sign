@@ -37,6 +37,17 @@ public enum PushWire {
         return .unknown
     }
 
+    /// The payload for the banner of an opened push, in the old form. The card, the tap, and
+    /// `Banners` then need no key, also after the owner forgot the relay.
+    public static func banner(_ info: [AnyHashable: Any], relay: Relay, rid: String, exp: Int?) -> [AnyHashable: Any] {
+        var out = info
+        out["b"] = nil
+        out["rid"] = rid
+        out["rk"] = relay.rk
+        out["exp"] = exp
+        return out
+    }
+
     struct Fields: Equatable {
         var rid, rk: String
         var exp: Int?
@@ -89,22 +100,30 @@ enum NotifyKeys {
 
     /// The keys of each relay, by rk, the newest first. Throws when the keychain cannot be read.
     static func all() throws -> [String: [Data]] {
+        // Apple does not allow the data of all passwords in one query. So list them, then read each.
         var q = base
         q[kSecMatchLimit as String] = kSecMatchLimitAll
         q[kSecReturnAttributes as String] = true
-        q[kSecReturnData as String] = true
-        var items: CFTypeRef?
-        let status = Keys.copyMatching(q as CFDictionary, &items)
-        if status == errSecItemNotFound { return [:] }
-        guard status == errSecSuccess, let rows = items as? [[String: Any]] else {
-            throw KeyError("Cannot read the keychain (\(status)).")
-        }
         var out: [String: [Data]] = [:]
-        for r in rows {
-            guard let rk = r[kSecAttrAccount as String] as? String, let d = r[kSecValueData as String] as? Data else { continue }
+        for row in try read(q, as: [[String: Any]].self) ?? [] {
+            guard let rk = row[kSecAttrAccount as String] as? String else { continue }
+            var one = item(rk)
+            one[kSecMatchLimit as String] = kSecMatchLimitOne
+            one[kSecReturnData as String] = true
+            // Nil: the app deleted it in the meantime.
+            guard let d = try read(one, as: Data.self) else { continue }
             out[rk] = stride(from: 0, to: d.count, by: 32).map { Data(d.dropFirst($0).prefix(32)) }
         }
         return out
+    }
+
+    /// Nil when there is no such item.
+    private static func read<T>(_ q: [String: Any], as type: T.Type) throws -> T? {
+        var found: CFTypeRef?
+        let status = Keys.copyMatching(q as CFDictionary, &found)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let value = found as? T else { throw KeyError("Cannot read the keychain (\(status)).") }
+        return value
     }
 
     /// The newest key of a relay. Makes the first one. Nil past the limit.
@@ -165,17 +184,16 @@ extension RelayClient {
     /// date. `topic` is the bundle ID of the app. Do not run two at the same time.
     public func syncPush(app: AppBuild?, topic: String, now: Date = Date()) async throws {
         let push = try await status().push
-        let rk = relay.rk, last = Store.pushSent(rk)
+        let rk = relay.rk, mark = Store.pushMark(rk), last = Store.pushSent(rk)
         // The owner may have forgotten the relay in the meantime.
         guard Store.relay(rk: rk) != nil else { return }
         var want = PushSent(token: "", env: Store.apnsEnv, at: now)
         var key: Data?
         if push == nil || push!.direct(to: topic) {
-            if let t = Store.apnsToken {
-                want.token = t
-            } else if push?.state != "no_address" {
-                return // iOS gives the address in a moment. The one on the relay may still be good.
-            }
+            // iOS gives the address later. Until then the one on the relay may still be good, and an
+            // empty one would say that the owner wants no banners.
+            guard let t = Store.apnsToken else { return }
+            want.token = t
         }
         // An older relay ignores both, and still answers ok. It gets them when it can take them.
         if push != nil {
@@ -194,7 +212,7 @@ extension RelayClient {
             }
         }
         try await sendToken(want.token, env: want.env, notifyKey: key, app: want.app)
-        Store.setPushSent(want, rk)
+        Store.setPushSent(want, rk, mark: mark)
     }
 
     /// After a pairing: the relay knows no push address and no notification key of this phone. A

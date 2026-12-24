@@ -69,10 +69,38 @@ public enum Store {
         }
     }
 
-    /// What each relay last received, so the app sends it again only when something changes.
-    static func pushSent(_ rk: String) -> PushSent? { get("pushSent.\(rk)", PushSent.self) }
-    static func setPushSent(_ s: PushSent?, _ rk: String) {
-        if let s { set("pushSent.\(rk)", s) } else { defaults?.removeObject(forKey: "pushSent.\(rk)") }
+    private static let pushLock = NSLock()
+    private static var pushMarks: [String: Int] = [:]
+
+    /// Changes each time the record of a relay is cleared.
+    static func pushMark(_ rk: String) -> Int { pushLock.withLock { pushMarks[rk] ?? 0 } }
+
+    /// What each relay last received, so the app sends it again only when something changes. Nil
+    /// also when an older app ran after this one: it sent the token alone.
+    static func pushSent(_ rk: String) -> PushSent? {
+        olderTokenSent[rk] == nil ? get("pushSent.\(rk)", PushSent.self) : nil
+    }
+
+    /// `mark`: from before the call to the relay. A pairing that ended during the call cleared the
+    /// record and the address on the relay, so the call no longer counts.
+    static func setPushSent(_ s: PushSent?, _ rk: String, mark: Int? = nil) {
+        pushLock.withLock {
+            if let mark, mark != pushMarks[rk] ?? 0 { return }
+            // An older app that comes back must send its token again: that takes the key off the relay.
+            if olderTokenSent[rk] != nil { olderTokenSent[rk] = nil }
+            if let s {
+                set("pushSent.\(rk)", s)
+            } else {
+                pushMarks[rk, default: 0] += 1
+                defaults?.removeObject(forKey: "pushSent.\(rk)")
+            }
+        }
+    }
+
+    /// The record of apps from before notification keys: the token that each relay has, by rk.
+    private static var olderTokenSent: [String: String] {
+        get { get("tokenSent", [String: String].self) ?? [:] }
+        set { set("tokenSent", newValue) }
     }
 
     /// "development" for Xcode builds, "production" for TestFlight. The build sets AgentSignAPNSEnv.

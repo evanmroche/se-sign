@@ -36,6 +36,7 @@ final class AppModel: ObservableObject {
     private var tokenSyncRuns = false
     /// Something changed while `syncTokens` ran.
     private var tokenSyncAgain = false
+    private var asksChannel = false
     @Published var transportReady = Keys.exists(.transport)
     /// True when the transport key and at least one signing key exist, so the phone can pair.
     var keysReady: Bool { transportReady && !keys.isEmpty }
@@ -241,15 +242,27 @@ final class AppModel: ObservableObject {
         repeat {
             tokenSyncAgain = false
             lastTokenSync = Date()
-            let app = await AppBuild.current(ask: UIApplication.shared.applicationState != .background)
             for r in Store.relays {
                 do {
-                    try await RelayClient(relay: r).syncPush(app: app, topic: bundleID)
+                    try await RelayClient(relay: r).syncPush(app: AppBuild.current, topic: bundleID)
                 } catch {
                     relayErrors[r.rk] = "Push token not sent: \(error)"
                 }
             }
         } while tokenSyncAgain
+        askChannel()
+    }
+
+    /// Asks Apple for the channel of this build when it is not known. Nothing waits for this: the
+    /// push token and the pairing must work without the answer.
+    private func askChannel() {
+        guard !asksChannel, !Store.relays.isEmpty, UIApplication.shared.applicationState == .active else { return }
+        asksChannel = true
+        Task {
+            let new = await AppBuild.askChannel()
+            asksChannel = false
+            if new { await syncTokens() }
+        }
     }
 
     // MARK: Pairing

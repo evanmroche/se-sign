@@ -15,35 +15,47 @@ public struct AppBuild: Codable, Equatable, Sendable {
 
     #if os(iOS)
     /// The running app. Nil when its build has no number, or when the channel is not known yet.
-    /// `ask`: Apple may be asked for the channel. That can show a sign-in window, so only the app
-    /// in front asks, and only once for each build.
-    public static func current(ask: Bool) async -> AppBuild? {
+    public static var current: AppBuild? { make(info: info, profile: profile) }
+
+    /// Asks Apple for the channel, once for each build. True when the channel is new. This can wait
+    /// for the network or show a sign-in window, so only the app in front asks, and nothing waits
+    /// for the answer.
+    public static func askChannel() async -> Bool {
+        await askChannel(info: info, profile: profile) { try await AppTransaction.shared.payloadValue.environment == .production }
+    }
+
+    private static var info: [String: Any] { Bundle.main.infoDictionary ?? [:] }
+    private static var profile: Data? {
         #if targetEnvironment(simulator)
-        let profile: Data? = Data()
+        return Data()
         #else
-        let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").map { (try? Data(contentsOf: $0)) ?? Data() }
+        return Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").map { (try? Data(contentsOf: $0)) ?? Data() }
         #endif
-        return await make(info: Bundle.main.infoDictionary ?? [:], profile: profile,
-                          fromStore: ask ? { try await AppTransaction.shared.payloadValue.environment == .production } : nil)
     }
     #endif
 
     /// `profile`: the embedded provisioning profile, which only a build from Xcode has.
-    static func make(info: [String: Any], profile: Data?, fromStore: (() async throws -> Bool)?) async -> AppBuild? {
-        // The relay refuses any other form, and the push address with it.
-        guard let build = info["CFBundleVersion"] as? String,
-              build.range(of: #"^[1-9][0-9]{0,8}\.[0-9]{1,4}\z"#, options: .regularExpression) != nil else { return nil }
+    static func make(info: [String: Any], profile: Data?) -> AppBuild? {
+        guard let build = number(info) else { return nil }
         if let profile { return AppBuild(channel: "xcode", build: build, ends: profileEnd(profile)) }
-        var channel = Store.channel(build: build)
-        if channel == nil, let fromStore {
-            // No answer: not a claim about the store.
-            channel = (try? await fromStore()) == true ? "appstore" : "testflight"
-            Store.setChannel(channel!, build: build)
-        }
-        guard let channel else { return nil }
+        guard let channel = Store.channel(build: build) else { return nil }
         // Apple counts 90 days from the upload, so this is a little early.
         let built = (info["AgentSignBuilt"] as? String).flatMap(Int.init) ?? 0
         return AppBuild(channel: channel, build: build, ends: channel == "testflight" && built > 0 ? built + 90 * 86400 : nil)
+    }
+
+    static func askChannel(info: [String: Any], profile: Data?, fromStore: () async throws -> Bool) async -> Bool {
+        guard let build = number(info), profile == nil, Store.channel(build: build) == nil else { return false }
+        // No answer: not a claim about the store.
+        Store.setChannel((try? await fromStore()) == true ? "appstore" : "testflight", build: build)
+        return true
+    }
+
+    /// The build number. The relay refuses any other form, and the push address with it.
+    private static func number(_ info: [String: Any]) -> String? {
+        guard let build = info["CFBundleVersion"] as? String,
+              build.range(of: #"^[1-9][0-9]{0,8}\.[0-9]{1,4}\z"#, options: .regularExpression) != nil else { return nil }
+        return build
     }
 
     /// The end of a provisioning profile, a signed message around a property list.
