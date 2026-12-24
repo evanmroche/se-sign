@@ -46,23 +46,43 @@ cur() { git config --global --get "$1" || true; }
 our_prog() { case "$1" in '') return 1 ;; "$PROG"|se-sign-git|*/se-sign-git) return 0 ;; *) return 1 ;; esac; }
 our_key() { case "$1" in "key::"*" iphone-se-sign-git") return 0 ;; *) return 1 ;; esac; }
 
-# save_old keeps the settings from before the setup, once: a second setup must not save our own.
+old() { [ ! -e "$saved" ] || sed -n "s/^$1=//p" "$saved"; }
+
+# save_old keeps the settings from before the setup. A second setup saves only what somebody
+# changed since the first one, and keeps the saved value of each setting that is still ours.
 # With our key in place and no saved file, an older version did the setup, and the old settings
 # are gone.
 save_old() {
-  if our_key "$(cur user.signingkey)"; then return; fi
+  our_p=no our_k=no
+  if our_prog "$(cur gpg.ssh.program)"; then our_p=yes; fi
+  if our_key "$(cur user.signingkey)"; then our_k=yes; fi
+  if [ ! -e "$saved" ]; then
+    [ "$our_k" = no ] || return 0
+    # "se-sign-mac on" came first: save its program and prefer. An undo while the route is on
+    # needs them, and "se-sign-mac off" replaces them here with the ones from before the route.
+    if [ -e "$state/route.on" ]; then our_p=no; fi
+  fi
   mkdir -p "$state"
   chmod 0700 "$state"
   for k in gpg.format gpg.ssh.program user.signingkey se-sign.prefer; do
     v=$(cur "$k")
+    case "$k" in
+      gpg.format)
+        # ssh is ours only after a setup. With no saved file it can be the user's own.
+        if [ "$v" = ssh ] && [ -e "$saved" ] && [ "$our_p$our_k" != nono ]; then v=$(old "$k"); fi ;;
+      user.signingkey) if [ "$our_k" = yes ]; then v=$(old "$k"); fi ;;
+      gpg.ssh.program) if [ "$our_p" = yes ]; then v=$(old "$k"); fi ;;
+      se-sign.prefer)
+        # After a setup, yk-git,git is ours even when somebody changed the program.
+        if [ "$our_p" = yes ] || { [ -e "$saved" ] && [ "$v" = yk-git,git ]; }; then v=$(old "$k"); fi ;;
+    esac
     [ -z "$v" ] || printf '%s=%s\n' "$k" "$v"
   done > "$saved.tmp"
   mv -f "$saved.tmp" "$saved"
 }
 # put_back KEY sets KEY to its saved value, or removes it when there is none.
 put_back() {
-  v=""
-  [ ! -e "$saved" ] || v=$(sed -n "s/^$1=//p" "$saved")
+  v=$(old "$1")
   if [ -n "$v" ]; then
     git config --global "$1" "$v" && return
   else

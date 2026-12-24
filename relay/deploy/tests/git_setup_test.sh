@@ -73,6 +73,23 @@ eq "the new key stays" "$(git config --global user.signingkey)" 0xNEW
 eq "the new format stays" "$(git config --global gpg.format)" openpgp
 eq "the old program is back" "$(git config --global gpg.ssh.program)" '/opt/op ssh/sign'
 
+echo "== a change by hand, a second setup, and undo"
+changed() {   # changed NAME KEY VALUE: only KEY differs from the old settings after the undo
+  fresh; gpg_user; git config --global se-sign.prefer mine
+  setup >/dev/null; git config --global "$2" "$3"; setup >/dev/null; setup >/dev/null
+  setup --undo >/dev/null; got=$(config)
+  fresh; gpg_user; git config --global se-sign.prefer mine; git config --global "$2" "$3"
+  eq "$1" "$got" "$(config)"
+}
+changed "a new key" user.signingkey 0xB
+changed "a new format" gpg.format x509
+changed "a new program" gpg.ssh.program /opt/new
+fresh; gpg_user
+setup >/dev/null; rm "$HOME/.local/state/se-sign/git-setup.saved"
+git config --global user.signingkey 0xB; setup >/dev/null; setup --undo >/dev/null
+eq "an older version's setup: our program is not put back" "$(git config --global gpg.ssh.program)" ""
+eq "an older version's setup: the new key stays" "$(git config --global user.signingkey)" 0xB
+
 echo "== undo of a setup by an older version, which saved nothing"
 fresh
 git config --global user.name me

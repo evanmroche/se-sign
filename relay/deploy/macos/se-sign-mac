@@ -24,6 +24,7 @@ state=$HOME/.local/state/se-sign
 relay_sock=${SE_SIGN_SOCK:-$state/run/agent.sock}
 saved=$state/route.saved
 flag=$state/route.on
+setup_saved=$state/git-setup.saved   # what "se-sign-git-setup --undo" puts back
 label=se-sign.route
 plist=$HOME/Library/LaunchAgents/$label.plist
 domain=gui/$(id -u)
@@ -159,8 +160,19 @@ PLIST
       old_prog=$(sed -n 's/^program=//p' "$saved")
       old_prefer=$(sed -n 's/^prefer=//p' "$saved")
       now_prog=$(git config --global --get gpg.ssh.program || true)
+      setup_prog=""
+      [ ! -e "$setup_saved" ] || setup_prog=$(sed -n 's/^gpg.ssh.program=//p' "$setup_saved")
+      if our_prog "$setup_prog"; then
+        # se-sign-git-setup ran while the route was on, and it still needs the program. Its
+        # --undo must put back the values from before the route, not the route's own.
+        {
+          grep -v -e '^gpg.ssh.program=' -e '^se-sign.prefer=' "$setup_saved" || true
+          [ -z "$old_prog" ] || printf 'gpg.ssh.program=%s\n' "$old_prog"
+          [ -z "$old_prefer" ] || printf 'se-sign.prefer=%s\n' "$old_prefer"
+        } > "$setup_saved.tmp"
+        mv -f "$setup_saved.tmp" "$setup_saved"
       # A program that somebody set after "on" stays.
-      if our_prog "$now_prog"; then
+      elif our_prog "$now_prog"; then
         if [ -n "$old_prog" ]; then git config --global gpg.ssh.program "$old_prog"; else git config --global --unset gpg.ssh.program || true; fi
         if [ -n "$old_prefer" ]; then git config --global se-sign.prefer "$old_prefer"; else git config --global --unset se-sign.prefer || true; fi
       fi

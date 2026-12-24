@@ -4,7 +4,7 @@
 # SH names the shell that runs the scripts (default sh).
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
-for t in git ssh-agent ssh-add; do
+for t in git ssh-agent ssh-add ssh-keygen; do
   command -v "$t" >/dev/null 2>&1 || { echo "SKIP: no $t here"; exit 0; }
 done
 [ "$(id -u)" != 0 ] || { echo "SKIP: the installer refuses to run as root"; exit 0; }
@@ -43,7 +43,8 @@ printf '#!/bin/sh\nexit 0\n' | stub plutil
 printf '#!/bin/sh\nexit 0\n' | stub sleep
 stub stat <<'J'
 #!/bin/sh
-# stat -f %u FILE, as on macOS
+# stat -f %u FILE, as on macOS. A path in $T/foreign belongs to another user.
+if grep -qxF "$3" "${0%/stub/stat}/foreign" 2>/dev/null; then echo 4242; exit; fi
 ls -ldn "$3" | awk '{print $3}'
 J
 printf '#!/bin/sh\nexit 0\n' >"$bin/se-sign-git"; chmod 0755 "$bin/se-sign-git"
@@ -67,6 +68,18 @@ rm -rf "$T"/private/*/com.apple* "$T"/private/var/run/com.apple*
 mkdir "$T/private/tmp/com.apple.launchd.CCC"; ln -s "$T/sock" "$T/private/tmp/com.apple.launchd.CCC/Listeners"
 eq "a link does not count" "$(mac real-sock)" ""
 rm -rf "$T/private/tmp/com.apple.launchd.CCC"
+sock "$T/elsewhere/Listeners"; ln -s "$T/elsewhere" "$T/private/tmp/com.apple.launchd.CCC"
+eq "a linked folder does not count" "$(mac real-sock)" ""
+rm "$T/private/tmp/com.apple.launchd.CCC"
+s=$T/private/tmp/com.apple.launchd.CCC/Listeners
+sock "$s"
+echo "${s%/*}" >"$T/foreign"
+eq "another user's folder does not count" "$(mac real-sock)" ""
+echo "$s" >"$T/foreign"
+eq "another user's socket does not count" "$(mac real-sock)" ""
+sock "$T/private/tmp/com.apple.launchd.DDD/Listeners"
+eq "the search goes on after it" "$(mac real-sock)" "$T/private/tmp/com.apple.launchd.DDD/Listeners"
+rm -rf "$T/foreign" "$T"/private/tmp/com.apple*
 
 echo "== off with the route never on"
 echo /my/own.sock >"$T/env"
@@ -105,6 +118,38 @@ git config --global gpg.ssh.program /opt/changed
 mac off >/dev/null
 eq "off puts back the new socket" "$(cat "$T/env")" "$real"
 eq "a program set by hand stays" "$(git config --global gpg.ssh.program)" /opt/changed
+
+echo "== the route and se-sign-git-setup, in each order"
+ssh-keygen -q -t ecdsa -N '' -C iphone-se-sign-git -f "$T/git"
+ssh-keygen -q -t ecdsa -N '' -C yubikey-yk-git -f "$T/yk"
+SSH_AUTH_SOCK=$relay ssh-add -q "$T/git" "$T/yk" 2>/dev/null
+gitsetup() { SE_SIGN_GIT="$bin/se-sign-git" "${SH:-sh}" "$here/../se-sign-git-setup" "$@" 2>&1; }
+config() { git config --global --list | LC_ALL=C sort; }
+start() {   # start [PROGRAM] [PREFER]
+  rm -f "$HOME/.gitconfig"
+  git config --global gpg.format ssh; git config --global user.signingkey kk
+  [ -z "${1-}" ] || git config --global gpg.ssh.program "$1"
+  [ -z "${2-}" ] || git config --global se-sign.prefer "$2"
+}
+for old in "/opt/op" "/opt/op mine" ""; do
+  for order in "on setup off undo" "on setup undo off" "setup on off undo" "setup on undo off" \
+    "on setup setup off setup undo" "on setup off on undo off"; do
+    # shellcheck disable=SC2086  # one or two words
+    start $old; before=$(config)
+    for step in $order; do
+      case "$step" in on|off) mac "$step" ;; setup) gitsetup ;; undo) gitsetup --undo ;; esac >/dev/null
+    done
+    eq "$order, from '$old'" "$(config)" "$before"
+    eq "$order: no saved file is left" "$(ls "$state")" run
+  done
+done
+start /opt/op
+mac on >/dev/null; gitsetup >/dev/null; mac off >/dev/null
+eq "off keeps the program that the git setup needs" "$(git config --global gpg.ssh.program)" "$bin/se-sign-git"
+gitsetup --undo >/dev/null
+mac on >/dev/null; gitsetup >/dev/null; gitsetup --undo >/dev/null
+eq "undo keeps the program that the route needs" "$(git config --global gpg.ssh.program)" "$bin/se-sign-git"
+mac off >/dev/null
 
 echo "== the installer"
 rm -rf "$bin" "$state" "$T/env"
