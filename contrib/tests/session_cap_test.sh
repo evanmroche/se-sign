@@ -6,7 +6,8 @@
 . "$(dirname "$0")/lib.sh"
 
 copy "$contrib/host/se-sign-session-cap"
-# SHIFT moves the time stamps of the log, NOLOG empties it, and AGE makes each connection older.
+# The file shift moves the time stamps of the log, no-log empties it, old.log has lines that come
+# before it, and age makes each connection older.
 stub journalctl <<J
 #!/bin/bash
 [ ! -e "$T/journal-fails" ] || { echo "journalctl: stand-in failure" >&2; exit 1; }
@@ -21,7 +22,7 @@ while IFS= read -r l; do
   t=\${l%% *}; t=\$((\${t%.*} + shift))
   [ "\$t" -ge "\$since" ] && [ "\$t" -le "\$upto" ] || continue
   if [ "\$unix" = 1 ]; then printf '%s.000000 %s\n' "\$t" "\${l#* }"; else printf '%s\n' "\${l#*: }"; fi
-done <"$T/sshd.log"
+done < <(cat "$T/old.log" 2>/dev/null; cat "$T/sshd.log")
 J
 stub ps <<J
 #!/bin/bash
@@ -75,8 +76,16 @@ for k in window once once2 many busy; do newkey $k; done
 echo "== a certificate window"
 cert "$T/window" 8 reqWindow
 connect w "$T/window"
+until_w=$(grep -o 'req=reqWindow until=[0-9]*' "$T/sshd.log" | tail -n 1 | sed 's/.*=//')
 out=$(cap)
 has "kept inside its window" "$out" "^keep: 127\.0\.0\.1:$port_w .* until [0-9:]+$"
+# An earlier login from the same client port, in the lines that the cap reads. Its window is over.
+now=$(date +%s)
+grep ': Accepted ' "$T/sshd.log" | tail -n 1 |
+  sed -e "s/^[0-9]*/$((now - 60))/" -e 's/req=[^ ]*/req=reqEarlier/' -e "s/until=[0-9]*/until=$((now - 30))/" >"$T/old.log"
+has "the earlier line is a login from this port" "$(cat "$T/old.log")" "^$((now - 60))\..* port $port_w ssh2: .*req=reqEarlier until=$((now - 30)) "
+has "an earlier login from the same port does not count" "$(cap --dry-run)" "^keep: 127\.0\.0\.1:$port_w .* until $(date -d "@$until_w" +%H:%M)$"
+rm "$T/old.log"
 sleep 8
 out=$(cap --dry-run)
 has "--dry-run names it" "$out" "^DRY RUN would end: 127\.0\.0\.1:$port_w "

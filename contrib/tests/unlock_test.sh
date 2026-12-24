@@ -81,6 +81,21 @@ has "lock closes it" "$(lock)" "^Locked"
 sleep 0.5
 eq "no ssh is left" "$(masters)" 0
 
+echo "== something else opens a master during the approval"
+before=$(logins)
+rm -f "$T/timers"
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$T/other"; cert "$T/other" 60 reqOther
+WAIT=3 unlock >"$T/one" & a=$!
+for _ in {1..50}; do [ -e "$T/asked" ] && break; sleep 0.1; done
+ssh -F "$T/ssh_config" -o ControlMaster=yes -o ControlPersist=60 -i "$T/other" -fN server 2>/dev/null
+wait $a; rc=$?
+eq "exit status" "$rc" 0
+has "says so" "$(cat "$T/one")" "^Something else opened a connection"
+eq "the phone was asked" "$(asked)" 1
+eq "no second login" "$(($(logins) - before))" 1
+if [ -e "$T/timers" ]; then bad "a lock timer started for the other window"; else ok "no lock timer"; fi
+has "lock closes the master" "$(lock)" "^Locked"
+
 echo "== the one-time flow: one master, many sessions, and the server's cap"
 copy "$contrib/host/se-sign-session-cap"
 printf '#!/bin/sh\ncat "%s"\n' "$T/sshd.log" | stub journalctl
