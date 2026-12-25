@@ -115,7 +115,7 @@ struct SettingsPage: View {
                 ForEach(lines) { l in
                     VStack(alignment: .leading, spacing: Theme.Space.s) {
                         ListRow(lead: .mark(l.left?.tone ?? .ok), title: l.relay, second: l.left.map { $0.sentence ?? $0.fact } ?? "Removed")
-                        if let c = l.left?.command { CommandRow(c, isInRow: true) }
+                        if let c = l.left?.command { CommandRow(c) }
                     }
                 }
             } header: {

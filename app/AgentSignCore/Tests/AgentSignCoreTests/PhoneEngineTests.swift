@@ -345,6 +345,34 @@ final class PhoneEngineTests: XCTestCase {
         XCTAssertEqual(tokens(f).count, 3, "the tap counts once")
     }
 
+    private func hasAsked(_ e: PhoneEngine, _ rk: String) -> Bool? {
+        e.snapshot(keys: PhoneKeys(), notices: nil, app: AppLife(version: "1.0.0")).relays.first { $0.id == rk }?.hasAsked
+    }
+
+    /// The first request says that an agent is connected. A new start of the app still knows it.
+    func testTheFirstRequestConnectsTheAgent() async throws {
+        let f = try relay("a"), rk = f.relay.rk, r = request("one"), e = engine()
+        var list: [SignRequest] = []
+        answer(f, list: { list })
+        await e.refresh()
+        XCTAssertEqual(hasAsked(e, rk), false)
+        list = [r]
+        await e.refresh()
+        XCTAssertEqual(hasAsked(e, rk), true)
+        list = []
+        await e.refresh()
+        XCTAssertEqual(hasAsked(engine(), rk), true)
+    }
+
+    /// An install from before this rule has no note, but a history.
+    func testAHistoryCountsAsAConnectedAgent() throws {
+        let f = try relay("a"), r = request("one"), relay = f.relay
+        XCTAssertEqual(hasAsked(engine(), relay.rk), false)
+        let v = Checks.content(r, relay: relay, context: core.context())
+        Store.add(HistoryEntry(date: clock.now, v, request: r, relay: relay, result: .denied, asked: clock.now, words: .iPhone))
+        XCTAssertEqual(hasAsked(engine(), relay.rk), true)
+    }
+
     /// `Not now`: the relay gets no push address, also not a later one, and the question is over.
     func testNotNowSendsNoAddress() async throws {
         let f = try relay("a"), rk = f.relay.rk, e = engine()

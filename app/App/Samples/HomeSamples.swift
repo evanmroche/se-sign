@@ -34,6 +34,7 @@ final class HomeSamples: SampleSet {
                 $0.relays = []
                 ($0.trustedHosts, $0.historyEntries) = (0, 0)
             },
+            home("home.firstrequest", Self.first { $0.hasAsked = false }),
             home("home.install") { $0.keysToInstall = ["login", "git", "ssh-ca"] },
             home("home.unpaired", Self.first(H.unpaired)),
             home("home.pushoff.new") { $0.notices = NoticeSettings(.notAsked) },

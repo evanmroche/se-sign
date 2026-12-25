@@ -57,8 +57,8 @@ final class SetupSamples: SampleSet {
         PhoneKey.defaults.map { KeyInstall($0, line: line.replacingOccurrences(of: " iphone", with: " " + $0.comment), relay: "build-vm", isDone: done.contains($0.raw)) }
     }
 
-    private func done(_ id: String, _ installed: Set<String>) -> Sample {
-        Sample(id) { NavigationStack { SetupDonePage(relay: "build-vm", keys: Self.keys(installed), done: {}) } }
+    private func done(_ id: String, _ installed: Set<String>, isConnected: Bool = true) -> Sample {
+        Sample(id) { NavigationStack { SetupDonePage(relay: "build-vm", isConnected: isConnected, keys: Self.keys(installed), done: {}) } }
     }
 
     private func install(_ id: String, _ i: Int) -> Sample {
@@ -68,7 +68,7 @@ final class SetupSamples: SampleSet {
     private func paired(_ id: String, _ relay: String, _ hasKeys: Bool) -> Sample {
         Sample(id) {
             NavigationStack { HomePage(home: H.home { $0.keysToInstall = hasKeys ? PhoneKey.defaults.map(\.raw) : [] }) }
-                .sheet(isPresented: .constant(true)) { FitSheet { PairedPage(relay: relay, hasKeysToInstall: hasKeys, install: {}, done: {}) }.tint(Theme.Ink.link) }
+                .sheet(isPresented: .constant(true)) { FitSheet { PairedPage(relay: relay, isConnected: !hasKeys, connect: {}, done: {}) }.tint(Theme.Ink.link) }
         }
     }
 
@@ -85,7 +85,8 @@ final class SetupSamples: SampleSet {
                 $0.relays = [H.relay()]
                 $0.notices = NoticeSettings(.denied)
             },
-            done("setup.done", []), done("setup.done.part", ["login"]), done("setup.done.all", ["login", "git"]),
+            page("setup.agent") { $0.relays = [H.relay { $0.hasAsked = false }] },
+            done("setup.done", []), done("setup.done.agent", [], isConnected: false), done("setup.done.part", ["login"]), done("setup.done.all", ["login", "git"]),
             Sample("install.keys") { NavigationStack { InstallKeysPage(keys: Self.keys(["login"])) } },
             install("install.login", 0), install("install.git", 1), install("install.access", 2),
             paired("setup.done.later", "mac-mini", false), paired("setup.paired.first", "build-vm", true),

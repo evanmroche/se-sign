@@ -84,7 +84,7 @@ public struct RelayPageModel: Equatable {
         (banners, bannerAction, bannerFooter) = Self.banners(r, home.notices)
         version = Self.version(r, in: home)
         facts = [FactLine("Address", Self.address(relay.url)), FactLine("Relay ID", relay.rk, mono: true)]
-        if let d = relay.device { facts.append(FactLine("This iPhone is", ShownText.oneLine(d))) }
+        if let d = relay.device { facts.append(FactLine("Name for relays", ShownText.oneLine(d))) }
         facts.append(FactLine("Paired", time.date(relay.paired)))
         if let f = r.fault { facts.append(FactLine("Technical reason", ShownText.oneLine(f.text), mono: true)) }
     }
@@ -95,7 +95,7 @@ public struct RelayPageModel: Equatable {
     /// The page behind a banner that did not go out. The relay does not tell this iPhone why.
     public static func failingHelp(_ name: String) -> [HelpStep] {
         [HelpStep("On \(name), read the reason", nil, .init("sudo agent-sign health")),
-         HelpStep("Send the push address again", "Apple can refuse an old one.")]
+         HelpStep("Send the push address again")]
     }
 
     static func ago(_ d: Date, _ now: Date) -> String {
@@ -115,7 +115,7 @@ public struct RelayPageModel: Equatable {
         case .notPossible:
             return (StateLine(.gray, title, "Not possible"), nil,
                     "Keep this app open while your agent works.")
-        case .noAddress: return (StateLine(.notice, "\(name) does not have this iPhone’s push address", "Agent Sign sends it again."), .sendAddress, nil)
+        case .noAddress: return (StateLine(.notice, "\(name) does not have this iPhone’s push address"), .sendAddress, nil)
         case .failing: return (StateLine(.notice, "The last banner did not go out", here), .askToTurnOff, nil)
         }
     }

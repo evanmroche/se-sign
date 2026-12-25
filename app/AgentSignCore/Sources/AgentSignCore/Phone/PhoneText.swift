@@ -34,10 +34,10 @@ public enum PhoneText {
     /// Under the title of the question about banners.
     public static func bannerOffer(_ o: BannerOffer, relay: String) -> Words {
         switch o {
-        case .direct: return Words(.plain, "Banners from \(relay)", whyBanners)
+        case .direct: return Words(.plain, "Banners from \(relay)")
         case .olderRelay:
             return Words(.notice, "Banners from \(relay)",
-                         "\(whyBanners) Until you update \(relay), Apple can read its name and the ID of each request.")
+                         "Until you update \(relay), Apple can read its name and the ID of each request.")
         case .notPossible:
             return Words(.gray, "\(relay) cannot send banners", "Keep this app open while your agent works.")
         }

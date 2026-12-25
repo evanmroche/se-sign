@@ -41,7 +41,7 @@ public struct PairForm: View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             FactGroup([CheckedRow("Relay", relay), CheckedRow("Address", address)])
             if canPair {
-                FormField("Name of this \(words.device.rawValue) on the relay", text: $device).disabled(isRunning)
+                FormField("Name for relays", text: $device).disabled(isRunning)
                 if DeviceName.typed(device) == nil, !device.isEmpty { FieldNote(DeviceName.refusal, isError: true) }
             }
             if let problem {

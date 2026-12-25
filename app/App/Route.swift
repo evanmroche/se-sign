@@ -51,7 +51,7 @@ struct RoutePage: View {
         case .settings: SettingsView()
         case .deviceName: DeviceNameView()
         case .versions: VersionsView()
-        case .serverSetup: ServerSetupView()
+        case .serverSetup: ServerSetupPage()
         case .serverPage(let topic): ServerPageView(topic: topic)
         case .failingBanners(let rk): FailingBannersView(rk: rk)
         case .installKeys: InstallKeysView()

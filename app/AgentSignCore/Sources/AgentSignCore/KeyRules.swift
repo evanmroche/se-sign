@@ -157,7 +157,6 @@ public enum KeyRules {
     /// What a delete does.
     public static func deleteText(relays: [String]) -> String {
         "Servers that trust this key stop accepting it. Nobody can make the same key again."
-            + (relays.isEmpty ? "" : " \(PhoneText.list(relays)) \(relays.count == 1 ? "gets" : "get") the new key list.")
     }
 
     /// The word that the owner types before all keys are replaced.

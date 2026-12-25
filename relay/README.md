@@ -58,7 +58,7 @@ The server needs systemd. The clients use `git`, `ssh-add`, and `ssh-keygen`. `q
 `agent-sign pair` shows a code that the iPhone can scan. On Debian or Ubuntu:
 
 ```sh
-sudo apt install git openssh-client curl qrencode
+sudo apt install git golang-go openssh-client curl qrencode     # golang-go only to build here
 ```
 
 Find these four values before you start:
@@ -103,7 +103,8 @@ Then install:
 7. As the agent user, point the clients at the relay:
 
    ```sh
-   export SSH_AUTH_SOCK=/run/agent-sign/agent.sock
+   echo 'export SSH_AUTH_SOCK=/run/agent-sign/agent.sock' >> ~/.profile
+   . ~/.profile
    agent-sign-git-setup
    ```
 

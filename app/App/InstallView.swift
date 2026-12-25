@@ -59,13 +59,9 @@ struct InstallKeyPage: View {
                     NameText(install.why).textRole(.value, color: Theme.Ink.secondary)
                 }
             }
-            Section {
-                ShareLink(item: install.share, preview: SharePreview(install.key.label)) { ListRow(lead: .action(.share), title: install.shareTitle) }
-            }
+            Section { SendRow(title: install.shareTitle, text: install.share) }
             Section { ForEach(Array(install.steps.enumerated()), id: \.offset) { step($0.element, $0.offset + 1) } }
-            if install.isOptional {
-                Section { NavigationLink(value: Route.serverPage(.access)) { ListRow(lead: .none, title: "All steps for SSH access") } }
-            }
+            if install.isOptional, let guide = ServerSetup().page(.access).guide { Section { GuideRow(url: guide) } }
             BareSection { buttons }
         }
     }

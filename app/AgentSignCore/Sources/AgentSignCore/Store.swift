@@ -115,6 +115,9 @@ public enum Store {
     static func noteMissing(_ what: WritableKeyPath<RelayRecord, Date?>, _ missing: Bool, rk: String, at now: Date) {
         note(rk) { $0[keyPath: what] = missing ? $0[keyPath: what] ?? now : nil }
     }
+    /// A program asked through this relay. Only the first time counts.
+    static func noteRequest(_ rk: String, at now: Date) { note(rk) { $0.firstRequest = $0.firstRequest ?? now } }
+
     /// The relay took this key list.
     public static func noteSentKeys(_ rk: String, _ keys: [String: String]) {
         guard relay(rk: rk) != nil else { return }

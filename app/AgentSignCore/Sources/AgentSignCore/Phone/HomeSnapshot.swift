@@ -79,11 +79,13 @@ public struct RelayState: Equatable, Identifiable {
     /// The keys that the relay does not have as they are now. Nil: not known.
     public var unsentKeys: [String]?
     public var status: RelayStatus?
+    /// A program asked through it, now or before.
+    public var hasAsked: Bool
     public var id: String { relay.rk }
 
     public init(relay: Relay, isChecked: Bool = true, fault: RelayFault? = nil, lastAnswer: Date? = nil, banners: BannerState = .on,
                 addressMissing: Date? = nil, keysMissing: Date? = nil, keyFault: RelayFault? = nil, unsentKeys: [String]? = nil,
-                status: RelayStatus? = nil) {
+                status: RelayStatus? = nil, hasAsked: Bool = true) {
         self.relay = relay
         self.isChecked = isChecked
         self.fault = fault
@@ -94,6 +96,7 @@ public struct RelayState: Equatable, Identifiable {
         self.keyFault = keyFault
         self.unsentKeys = unsentKeys
         self.status = status
+        self.hasAsked = hasAsked
     }
 
     /// Why this iPhone cannot use the relay. Nil: it can, or nobody asked yet.
@@ -198,7 +201,7 @@ public struct HomeSnapshot: Equatable {
 
     /// In place of the rows, when there are none. Nil: a relay does not answer, and the status says it.
     public var waitingText: String? {
-        guard waiting.isEmpty, !relays.isEmpty else { return nil }
+        guard !waiting.contains(where: { $0.end == nil }), !relays.isEmpty else { return nil }
         let asked = relays.filter { !$0.isChecked }.count
         if asked > 0 { return "Asking \(asked) relay\(asked == 1 ? "" : "s")" }
         return relays.contains { $0.trouble != nil } ? nil : "No requests waiting"
@@ -288,9 +291,17 @@ public struct HomeSnapshot: Equatable {
         }
     }
 
+    /// Did a request come from every relay? For the page that connects the agent.
+    public var agentLine: StateLine? {
+        guard let last = relays.last else { return nil }
+        if let r = relays.first(where: { !$0.hasAsked }) { return StateLine(.busy, "Waiting for the first request", relays.count > 1 ? "From \(r.relay.name)" : nil) }
+        return StateLine(.ok, relays.count > 1 ? "Your agents are connected" : "\(last.relay.name) is connected")
+    }
+
     /// Under the row that opens the steps. Nil: every key is where it belongs, so there is no row.
     public var installText: String? {
-        let n = keys.signing.filter { $0.state == .works && keysToInstall.contains($0.key.raw) }.count
+        // The SSH access key is a choice.
+        let n = keys.signing.filter { $0.state == .works && $0.key.kind != .sshCA && keysToInstall.contains($0.key.raw) }.count
         guard keyReading == .done, n > 0 else { return nil }
         return n == 1 ? "1 key is not installed yet" : "\(n) keys are not installed yet"
     }
