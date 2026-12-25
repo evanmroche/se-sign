@@ -210,8 +210,9 @@ final class CardViewTests: XCTestCase {
 
     func testTheOrderOfVoiceOver() throws {
         let d = draw(checks.login())
-        let order = ["SSH login, build-vm", "Log in to an unknown host as root", "Unknown host key. ", "I expect a new host", "Host key, ", "Trust this key…",
-                     "build-vm says, not checked: Host, server", "Show details", "48 seconds left", "Deny", "Approve login"]
+        let order = ["SSH login, build-vm", "Log in to an unknown host as root", "Unknown host key. ", "I expect a new host", "From, dev on build-vm", "Host key, ", "Trust this key…",
+                     "Reported details", "Reported: Host, server", "Reported: Started by claude, which ran bash, which ran ssh.",
+                     "A program on build-vm can change these.", "Show details", "48 seconds left", "Deny", "Approve login"]
         var from = 0
         for text in order {
             let i = try XCTUnwrap(d.elements[from...].firstIndex { $0.label.hasPrefix(text) }, "\(text) is missing, or comes too early: \(d.elements.map(\.label))")

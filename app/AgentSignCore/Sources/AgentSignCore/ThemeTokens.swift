@@ -167,5 +167,8 @@ public enum Symbols: String, CaseIterable, Sendable {
     case add = "plus"
     case opensPage = "chevron.right"
     case unfold = "chevron.down"
+    /// Between two programs: the first one ran the second one. The other is for a column.
+    case ran = "chevron.compact.right"
+    case ranBelow = "chevron.compact.down"
     case opensSafari = "arrow.up.right"
 }

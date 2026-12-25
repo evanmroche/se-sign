@@ -290,7 +290,7 @@ public struct ApprovalCardView<Extra: View>: View {
     }
 
     private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil || model.gitLine != nil }
-    private var hasMiddle: Bool { openedSubject != nil || hasChecked || model.reason != nil || !model.claims.isEmpty || model.hasDetails }
+    private var hasMiddle: Bool { openedSubject != nil || model.from != nil || hasChecked || model.reason != nil || !model.claims.isEmpty || model.hasDetails }
 
     private var scrollingPart: some View {
         ScrollViewReader { reader in
@@ -298,10 +298,16 @@ public struct ApprovalCardView<Extra: View>: View {
                 VStack(alignment: .leading, spacing: Theme.Size.blockGap) {
                     if isCompact { top }
                     if let s = openedSubject { subject(s) }
+                    if let from = model.from {
+                        VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
+                            GroupHeader(model.fromTitle)
+                            FactGroup([from])
+                        }
+                    }
                     if hasChecked { checked }
                     if let reason = model.reason { FactGroup([reason], isOpen: { _ in true }) }
                     if !model.claims.isEmpty {
-                        ClaimGroup(title: model.claimsTitle, spoken: model.spokenClaim, rows: model.claims, focused: focused,
+                        ClaimGroup(model.claims, relay: model.header.relay ?? "", focused: focused,
                                    isOpen: { model.isOpen(.claim($0.label)) }, showAll: { actions.open(.claim($0.label)) })
                     }
                     if model.hasDetails {

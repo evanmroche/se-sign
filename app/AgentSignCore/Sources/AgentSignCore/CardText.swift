@@ -377,15 +377,12 @@ public enum CardText {
         }
     }
 
-    /// `past`: in the history.
-    public static func claimsTitle(_ relay: String, past: Bool = false) -> String {
-        "\(relay) \(past ? "said" : "says") (not checked)"
-    }
-
-    /// Before each claim, for VoiceOver.
-    public static func spokenClaim(_ relay: String, past: Bool = false) -> String {
-        "\(relay) \(past ? "said" : "says"), not checked:"
-    }
+    /// Over what only the relay reports.
+    public static let claimsTitle = "Reported details"
+    /// Under it.
+    public static func claimsLine(_ relay: String) -> String { "A program on \(relay) can change these." }
+    /// Before each of its rows, for VoiceOver.
+    public static let spokenClaim = "Reported:"
 
     /// The gray line under the rows of a commit or tag.
     public static func gitLine(isTag: Bool) -> String {

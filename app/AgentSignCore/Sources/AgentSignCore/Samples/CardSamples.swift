@@ -54,7 +54,7 @@ final class LoginCardSamples: SampleSet {
 
     override var samples: [Sample] {
         [
-            .card("card.login.trusted", ends: ["as ops"]) { SampleCard(R.login()) { $0.hasKeyboard = true } },
+            .card("card.login.trusted", ends: ["can change these"]) { SampleCard(R.login()) { $0.hasKeyboard = true } },
             .card("card.login.details", details: true, ends: ["ssh deploy@web-01"]) { SampleCard(R.login(), left: 39) },
             .card("card.login.hostcheck", ends: ["own proof"]) {
                 SampleCard(R.login("gitlab.com", user: "git", command: "ssh git@gitlab.com", hostbound: false, named: false), left: 50)
@@ -265,7 +265,7 @@ final class StressCardSamples: SampleSet {
         let name = "Ada Lovelace, who also reviews the parser and the timers, and who wrote a very long name on purpose so that the rows below it would "
             + "leave the screen and nobody would see them any more, which does not work here. "
         let host = (1...9).map { "a-long-part-\($0)" }.joined(separator: ".") + ".example.com"
-        let copy = "Checked on this iPhone\nHost\t\tweb-01, matches the key you trust\nbuild-vm says (not checked)\nApprove login"
+        let copy = "Checked on this iPhone\nHost\t\tweb-01, matches the key you trust\nReported details\nApprove login"
         return [
             .card("stress.subject") {
                 SampleCard(R.commit(GitCardSamples.longSubject + "\n\n" + (1...40).map { "Line \($0) of a long message." }.joined(separator: "\n")), left: 47) { $0.waiting = 1 }
@@ -275,6 +275,7 @@ final class StressCardSamples: SampleSet {
             },
             .card("stress.caller", details: true) {
                 SampleCard(R.login(command: "ssh -o " + String(repeating: "LongOption=value ", count: 60) + "deploy@web-01") {
+                    $0.caller?.user = "root on web-01"
                     $0.caller?.chain = (1...12).map { "program-with-a-long-name-\($0)" }
                 })
             },

@@ -37,6 +37,8 @@ public struct Review: Equatable {
     public var kind = RequestKind.unknown
     /// What this device read and checked. Nil when a check failed before that.
     public var facts: RequestFacts?
+    /// The relay and the account that ask. Nil when the request names another relay.
+    public var origin: RequestOrigin?
     /// What only the relay says.
     public var claims = RelayClaims()
     /// "SSH LOGIN" or "GIT SIGNATURE".
@@ -366,6 +368,8 @@ public enum Checks {
         review.kind = m?.kind ?? .unknown
         // The relay must be the one that signed the response.
         guard r.rk == relay.rk else { review.refuse(.anotherRelay); return review }
+        // Every answer of a relay is verified with its pinned key before it gets here (RelayClient).
+        review.origin = RequestOrigin(r, relay: relay)
         review.claims = RelayClaims(r)
         guard r.hasValidID else { review.refuse(.badID); return review }
         guard let data = Data(base64Encoded: r.data), let pk = Data(base64Encoded: r.publicKey) else {
