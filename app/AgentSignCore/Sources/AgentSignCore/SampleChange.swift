@@ -1,4 +1,5 @@
-#if DEBUG && (os(macOS) || targetEnvironment(simulator))
+// The desk needs it for the sample request of the setup, also in a release.
+#if os(macOS) || (DEBUG && targetEnvironment(simulator))
 import CryptoKit
 import Foundation
 
@@ -17,7 +18,7 @@ struct SampleChange {
         let a = old.map(Folder.init), b = Folder(new)
         Self.send(a, b, &sent)
         if let a {
-            let who = "\(SampleRequest.author) 1800000000 +0000"
+            let who = "Ada Lovelace <ada@example.com> 1800000000 +0000"
             let commit = Self.object("commit", Data("tree \(a.id.hex)\nauthor \(who)\ncommitter \(who)\n\nBefore\n".utf8))
             sent.append(commit)
             parent = Self.hash(commit).hex
