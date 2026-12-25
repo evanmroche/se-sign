@@ -52,7 +52,8 @@ const (
 const (
 	maxPayload  = 1 << 20
 	maxRemote   = 512
-	maxMsg      = maxPayload + 1024
+	maxObjects  = 512 << 10 // the git objects that come with one payload
+	maxMsg      = maxPayload + maxObjects + 1024
 	maxSignData = 64 << 10
 	maxNames    = 8 // candidate names in one list
 	maxNameList = maxNames * 33
@@ -464,18 +465,26 @@ func (st *agentConn) addBind(contents []byte) string {
 // for 120 seconds. At most maxPayloadsUID per uid. The oldest goes first.
 // An optional second string is the repo's remote, as the caller claims it.
 // A remote that is too long or not clean text is dropped; the payload is kept.
+// An optional third string holds git objects (design: "The files that a commit changes"). The
+// relay does not look into them, and drops them when they are too large.
 func (s *Server) storePayload(st *agentConn, contents []byte) []byte {
 	r := sshwire.NewReader(contents)
 	p := r.String()
 	if r.Err() != nil || len(p) > maxPayload {
 		return failure
 	}
-	var remote []byte
+	var remote, objects []byte
 	if r.Done() != nil {
 		remote = r.String()
-		if r.Done() != nil {
-			return failure
-		}
+	}
+	if r.Done() != nil {
+		objects = r.String()
+	}
+	if r.Done() != nil {
+		return failure
+	}
+	if len(objects) == 0 || len(objects) > maxObjects {
+		objects = nil
 	}
 	now := s.Now().Round(0) // wall clock: a payload also ages while the machine sleeps
 	sum := sha512.Sum512(p)
@@ -486,18 +495,39 @@ func (s *Server) storePayload(st *agentConn, contents []byte) []byte {
 		m = map[[sha512.Size]byte]payloadEntry{}
 		s.payloads[st.caller.UID] = m
 	}
+	delete(m, sum)
 	for len(m) >= maxPayloadsUID {
-		var oldest [sha512.Size]byte
-		var t time.Time
-		for h, e := range m {
-			if t.IsZero() || e.expires.Before(t) {
-				oldest, t = h, e.expires
+		delete(m, oldest(m, func(payloadEntry) bool { return true }))
+	}
+	if objects != nil {
+		has := func(e payloadEntry) bool { return e.objects != nil }
+		n := 0
+		for _, e := range m {
+			if has(e) {
+				n++
 			}
 		}
-		delete(m, oldest)
+		if n >= maxObjectsUID {
+			h := oldest(m, has)
+			e := m[h]
+			e.objects = nil
+			m[h] = e
+		}
 	}
-	m[sum] = payloadEntry{data: append([]byte(nil), p...), remote: cleanRemote(remote), expires: now.Add(payloadKeep)}
+	m[sum] = payloadEntry{data: append([]byte(nil), p...), remote: cleanRemote(remote), objects: bytes.Clone(objects), expires: now.Add(payloadKeep)}
 	return success
+}
+
+// oldest returns the hash of the payload that ends first, of those that match. One must match.
+func oldest(m map[[sha512.Size]byte]payloadEntry, match func(payloadEntry) bool) [sha512.Size]byte {
+	var first [sha512.Size]byte
+	var t time.Time
+	for h, e := range m {
+		if match(e) && (t.IsZero() || e.expires.Before(t)) {
+			first, t = h, e.expires
+		}
+	}
+	return first
 }
 
 // cleanRemote returns remote as text, or "" when it is too long, is not UTF-8, or holds a
@@ -796,13 +826,17 @@ func (s *Server) newGroupLocked(st *agentConn, ts []target, data []byte, flags u
 	g := &reqGroup{done: make(chan struct{})}
 	// Any key can sign an sshsig blob, so look up a payload for every key.
 	// A certificate request never carries a payload.
-	var payload, remote *string
+	var payload, remote, objects *string
 	if h := sshsigHash(data); h != nil && !cert {
 		if e, ok := s.payloads[c.UID][[sha512.Size]byte(h)]; ok && start.Before(e.expires) {
 			v := base64.StdEncoding.EncodeToString(e.data)
 			payload = &v
 			if e.remote != "" {
 				remote = &e.remote
+			}
+			if e.objects != nil {
+				v := base64.StdEncoding.EncodeToString(e.objects)
+				objects = &v
 			}
 		}
 	}
@@ -832,6 +866,7 @@ func (s *Server) newGroupLocked(st *agentConn, ts []target, data []byte, flags u
 				Payload:   payload,
 				Remote:    remote,
 				Others:    others,
+				Objects:   objects,
 			},
 			seq:   s.seq,
 			uid:   c.UID,

@@ -466,6 +466,7 @@ final class DeskMemoryTests: XCTestCase {
         XCTAssertEqual([r.relay, r.key, r.id], ["vm", "mac-git", rid("a")])
         XCTAssertNil(r.granted)
 
+        q.owner.onStuck = { _ in .denied }
         q.add("b", to: h, broken: true)
         _ = await q.desk().pollOnce()
         r = try XCTUnwrap(requests().first)
@@ -511,7 +512,10 @@ final class DeskMemoryTests: XCTestCase {
         let from = q.desk()
         let d = DeskSigner(store: q.store, agent: AgentClient(socketPath: sock), approver: q.owner, transport: from.transport, session: from.session)
         (d.presenceProbe, d.unlockedProbe, d.yubiKeyPlugged, d.pinTries) = ({ true }, { true }, { false }, YubiKeyPINTries())
+        (d.askEvery, d.askAtMost) = (0.02, 0.1)
+        q.owner.onStuck = { _ in .timedOut }
         _ = await d.pollOnce()
+        XCTAssertEqual(q.owner.phases, [.noYubiKey(key: "yk-git")], "the other devices have the second one")
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: requests().map { ($0.id, $0.result) }), [rid("a"): .noYubiKey, rid("b"): .leftTo("iphone")])
     }
 
@@ -679,6 +683,10 @@ final class DeskMemoryTests: XCTestCase {
         XCTAssertNil(q.store.hosts.info[fp]?.namedHostKey)
         XCTAssertNil(requests().first?.unknownHostKey, "the owner trusted it before the approval")
         q.owner.onAsk = { _ in .denied }
+        add("denied", named: true)
+        _ = await q.desk().pollOnce()
+        XCTAssertNil(q.store.hosts.info[fp]?.namedHostKey, "only an approved login counts")
+        q.owner.onAsk = { _ in .approved }
         add("named", named: true)
         _ = await q.desk().pollOnce()
         XCTAssertEqual(q.store.hosts.info[fp]?.namedHostKey, true)

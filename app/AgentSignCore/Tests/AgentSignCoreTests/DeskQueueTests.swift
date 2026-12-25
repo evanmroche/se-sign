@@ -119,45 +119,52 @@ final class ScriptedOwner: DeskApprover, @unchecked Sendable {
     private let lock = NSLock()
     private var up = 0
     private(set) var mostUp = 0
+    /// Each question, but not those with a PIN field.
     private(set) var cards: [Review] = []
+    private(set) var asked: [DeskCard] = []
+    /// Each phase that showed after an answer.
+    private(set) var shown: [RequestPhase] = []
     private(set) var timeouts: [TimeInterval] = []
-    private(set) var notes: [String] = []
-    private(set) var notices: [String] = []
+    private(set) var pinSteps: [PINStep] = []
     private(set) var dismissals = 0
-    private var trust: ((String) -> Review?)?
-    private(set) var trustOffered: [Bool] = []
+    private(set) var othersWaiting: [Int] = []
     private var closed = DispatchSemaphore(value: 0)
+    private var press: (CardModel.Button.Action) -> Void = { _ in }
     /// Runs while the card is up. Default: approve.
     var onAsk: (Review) -> DeskAnswer = { _ in .approved }
-    var onPIN: (String) -> DeskPINAnswer = { _ in .timedOut }
+    var onPIN: (PINStep) -> DeskAnswer = { _ in .timedOut }
+    /// A card with nothing but Deny. Default: the owner does nothing.
+    lazy var onStuck: (RequestPhase) -> DeskAnswer = { [unowned self] _ in waitForDismiss(20); return .timedOut }
+    /// A signature failed. Default: the owner does nothing.
+    var onFailure: (SignTrouble) -> DeskAnswer = { _ in .timedOut }
+    /// Runs when a phase after an answer shows.
+    var onShow: (RequestPhase) -> Void = { _ in }
 
     func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
-    private func show<T>(_ body: () -> T) -> T {
-        locked { up += 1; mostUp = max(mostUp, up); closed = DispatchSemaphore(value: 0) }
-        defer { locked { up -= 1 } }
-        return body()
-    }
     /// Keeps the card up until dismiss() or the time is over.
     func waitForDismiss(_ t: TimeInterval) { _ = locked { closed }.wait(timeout: .now() + t) }
 
-    func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
-        show {
-            locked { cards.append(review); timeouts.append(timeout); trustOffered.append(trust != nil) }
-            return onAsk(review)
+    func ask(_ card: DeskCard) -> DeskAnswer {
+        locked {
+            up += 1; mostUp = max(mostUp, up); closed = DispatchSemaphore(value: 0)
+            asked.append(card)
+            if case .pin(let s) = card.phase { pinSteps.append(s) } else { cards.append(card.review); timeouts.append(card.deadline.timeIntervalSinceNow) }
+        }
+        defer { locked { up -= 1 } }
+        switch card.phase {
+        case .pin(let s) where s.hasField: return onPIN(s)
+        case .refused, .changed, .noYubiKey, .pin: return onStuck(card.phase)
+        case .signFailed(let t): return onFailure(t)
+        default: return onAsk(card.review)
         }
     }
-    func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> DeskPINAnswer {
-        show {
-            locked { cards.append(review); notes.append(note) }
-            return onPIN(note)
-        }
+    func show(_ card: DeskCard, press: @escaping (CardModel.Button.Action) -> Void) {
+        locked { shown.append(card.phase); self.press = press }
+        onShow(card.phase)
     }
-    func tellRefused(_ review: Review, reason: String) {
-        show {
-            locked { notices.append(reason) }
-            waitForDismiss(30)
-        }
-    }
+    /// A button of the small panel.
+    func pressNow(_ a: CardModel.Button.Action) { locked { press }(a) }
+    func othersWait(_ count: Int) { locked { othersWaiting.append(count) } }
     /// The desk reads the picked time just before it signs.
     private(set) var durationsRead = 0
     func pickedDuration() -> Int? { locked { durationsRead += 1 }; return nil }
@@ -167,11 +174,12 @@ final class ScriptedOwner: DeskApprover, @unchecked Sendable {
         locked { dismissals += 1; _ = closed.signal() }
         onDismiss()
     }
-    func offerTrust(_ handler: ((String) -> Review?)?) { locked { trust = handler } }
-    /// What "Trust as" on the card does.
-    func trustNow(_ name: String) { _ = locked({ trust })?(name) }
+    /// What the sheet "Trust this host key" on the card does.
+    func trustNow(_ name: String) { _ = try? locked({ asked.last?.trust })?(name) }
+    var trustOffered: [Bool] { locked { asked.map { $0.trust != nil } } }
     var cardCount: Int { locked { cards.count } }
     var titles: [String] { locked { cards.map(\.title) } }
+    var phases: [RequestPhase] { locked { asked.map(\.phase) } }
 }
 
 /// The desk's polls, card queue, and answers, against scripted relays.
@@ -217,6 +225,9 @@ final class DeskQueueTests: XCTestCase {
         d.pinTries = YubiKeyPINTries()
         d.watchInterval = 50_000_000
         d.resendFirst = 0.02
+        d.keyCheckEvery = 0.05
+        d.askEvery = 0.02
+        d.askAtMost = 0.1
         d.enclaveSign = { [self] _, data, _, _ in
             counter.lock(); signatures += 1; counter.unlock()
             return SSHSignature.ecdsaP256Blob(raw: try key.signature(for: data).rawRepresentation)
@@ -298,8 +309,7 @@ final class DeskQueueTests: XCTestCase {
         XCTAssertEqual(lines, ["off: the relay answers again"])
     }
 
-    /// While a card is up: polls and presence go on, and a request of another relay that fails
-    /// its checks is denied at once.
+    /// While a card is up: polls and presence go on, and so does a denial that needs no card.
     func testAnOpenCardHoldsUpNoPollPresenceOrDenial() async throws {
         let a = try relay("a"), b = try relay("b")
         add("one", to: a)
@@ -309,12 +319,12 @@ final class DeskQueueTests: XCTestCase {
         try await wait("the card") { self.owner.cardCount == 1 }
         let before = calls(a, "/v1/requests").count
         d.presenceProbe = { false }
-        add("bad", to: b, broken: true)
+        for id in ["bad", "worse"] { add(id, to: b, broken: true) }
         for _ in 0..<20 {
             d.startPolls()
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(state("bad", b), "denied")
+        XCTAssertEqual(answers(b).count, 1, "one waits for its card")
         XCTAssertGreaterThan(calls(a, "/v1/requests").count, before + 5)
         for h in [a, b] {
             XCTAssertTrue(calls(h, "/v1/presence").contains { String(decoding: $0.body, as: UTF8.self).contains("\"active\":false") })
@@ -347,23 +357,74 @@ final class DeskQueueTests: XCTestCase {
         XCTAssertEqual(owner.mostUp, 1)
     }
 
-    /// A refused request: the denial does not wait for the notice, a card closes the notice, and
-    /// a relay that keeps sending bad requests gets one notice.
-    func testANoticeWaitsForNobody() async throws {
-        let a = try relay("a")
+    /// A relay that keeps sending bad requests gets one card a minute. The others are denied at once,
+    /// and the history has them all. The desk does not answer the one on the card by itself.
+    func testRefusedRequestsGetOneCardAMinute() async throws {
+        let a = try relay("a"), b = try relay("b")
         for i in 0..<5 { add("bad\(i)", to: a, broken: true) }
         let d = desk()
-        let lines = await d.pollOnce()
-        XCTAssertEqual(lines.filter { $0.contains("refused (Payload does not match)") }.count, 5, "\(lines)")
-        XCTAssertEqual(answers(a).count, 5)
-        try await wait("the notice") { self.owner.locked { self.owner.notices.count } == 1 }
-        add("good", to: a)
-        let start = Date()
-        _ = await d.pollOnce()
-        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "the card waited for the notice")
-        XCTAssertEqual(state("good", a), "approved")
-        XCTAssertEqual(owner.notices.count, 1)
-        XCTAssertEqual(owner.mostUp, 1)
+        let hold = DispatchSemaphore(value: 0)
+        owner.onStuck = { _ in hold.wait(); return .denied }
+        d.startPolls()
+        try await wait("the four others") { self.answers(a).count == 4 }
+        XCTAssertEqual(owner.phases, [.refused])
+        XCTAssertEqual(owner.asked[0].review.refusal, .payloadMismatch)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(answers(a).count, 4, "the desk denied the one on the card")
+        // Another relay has its own minute.
+        add("bad", to: b, broken: true)
+        d.startPolls()
+        hold.signal()
+        try await wait("the card of the other relay") { self.owner.phases == [.refused, .refused] }
+        hold.signal()
+        try await wait("all denials") { self.answers(a).count == 5 && self.answers(b).count == 1 }
+        var lines: [String] = []
+        try await wait("the log") {
+            lines += d.takeResults().events.map(\.line)
+            return lines.filter { $0.contains("refused (Payload does not match)") }.count == 6
+        }
+        let results = store.history.entries().compactMap { e -> HistoryEntry.Result? in
+            if case .request(let r) = e.content { return r.result } else { return nil }
+        }
+        XCTAssertEqual(results, Array(repeating: .refused, count: 6))
+    }
+
+    /// Nobody answers the card of a refused request: the desk posts nothing.
+    func testARefusedRequestWithNoAnswerPostsNothing() async throws {
+        let a = try relay("a")
+        add("bad", to: a, broken: true)
+        owner.onStuck = { _ in .timedOut }
+        _ = await desk().pollOnce()
+        XCTAssertEqual(answers(a).count, 0)
+        XCTAssertEqual(state("bad", a), "pending")
+    }
+
+    /// Whatever the panel says, a refused request gets no signature.
+    func testARefusedRequestCannotBeApproved() async throws {
+        let a = try relay("a")
+        add("bad", to: a, broken: true)
+        owner.onStuck = { _ in .approved }
+        _ = await desk().pollOnce()
+        XCTAssertEqual(signatures, 0)
+        XCTAssertEqual(answers(a).count, 0)
+    }
+
+    /// Good requests come before a refused one, so bad ones do not hold them up.
+    func testARefusedRequestWaitsForTheGoodOnes() async throws {
+        let a = try relay("a")
+        add("first", to: a, subject: "first")
+        let d = desk(), hold = DispatchSemaphore(value: 0)
+        owner.onAsk = { r in if r.title == "first" { hold.wait() }; return .approved }
+        owner.onStuck = { _ in .denied }
+        d.startPolls()
+        try await wait("the first card") { self.owner.cardCount == 1 }
+        add("bad", to: a, seconds: 20, broken: true)
+        add("good", to: a, subject: "good", seconds: 50)
+        d.startPolls()
+        try await wait("both wait") { self.owner.locked { self.owner.othersWaiting.last } == 2 }
+        hold.signal()
+        try await wait("the end") { self.state("bad", a) == "denied" }
+        XCTAssertEqual(owner.phases, [.notReady, .notReady, .refused])
     }
 
     /// The desk works on nothing while an update holds the gate, and holds it from the first look
@@ -520,22 +581,33 @@ final class DeskQueueTests: XCTestCase {
         XCTAssertTrue(owner.timeouts.allSatisfy { $0 <= DeskSigner.maxCardTime })
     }
 
-    /// A cancelled Touch ID brings the card back with the reason. It signs again only after
-    /// another Approve.
-    func testACancelledTouchIDShowsTheCardAgain() async throws {
+    /// A signature that fails brings the card back with the reason. It signs again only after
+    /// Try again.
+    func testAFailedSignatureShowsTheCardAgain() async throws {
         let a = try relay("a")
         add("one", to: a)
         let d = desk()
         nonisolated(unsafe) var prompts = 0
-        d.enclaveSign = { _, _, _, _ in prompts += 1; throw KeyError("Touch ID was cancelled") }
-        owner.onAsk = { [owner] _ in owner.cardCount < 3 ? .approved : .denied }
+        d.enclaveSign = { _, _, _, _ in prompts += 1; throw KeyError("The key gave no answer") }
+        owner.onFailure = { [owner] _ in owner.cardCount < 3 ? .approved : .denied }
         _ = await d.pollOnce()
         XCTAssertEqual(prompts, 2)
-        XCTAssertEqual(owner.cardCount, 3)
-        XCTAssertFalse(owner.cards[0].rows.contains { $0.label == "Not signed" })
-        XCTAssertEqual(owner.cards[1].rows.first?.value, "Touch ID was cancelled")
-        XCTAssertEqual(owner.cards[1].rows.first?.style, .warning)
+        let failed = RequestPhase.signFailed(.other("The key gave no answer"))
+        XCTAssertEqual(owner.phases, [.notReady, failed, failed])
         XCTAssertEqual(state("one", a), "denied")
+    }
+
+    /// A cancel is a decision to look again, so the card comes back as it was.
+    func testACanceledPromptShowsTheCardAgain() async throws {
+        let a = try relay("a")
+        add("one", to: a)
+        let d = desk()
+        d.enclaveSign = { _, _, _, _ in throw KeyError("canceled", canceled: true) }
+        owner.onAsk = { [owner] _ in owner.cardCount == 1 ? .approved : .denied }
+        _ = await d.pollOnce()
+        XCTAssertEqual(owner.phases, [.notReady, .notReady])
+        XCTAssertNil(owner.asked[1].notSigned)
+        XCTAssertEqual(owner.shown.first, .waitingForOwner(.biometry))
     }
 
     final class Context: LAContext, @unchecked Sendable {
@@ -561,11 +633,11 @@ final class DeskQueueTests: XCTestCase {
         }
         add("one", to: a)
         var lines = await d.pollOnce()
-        XCTAssertEqual(taken, 1, "the prompt stayed")
+        try await wait("the prompt goes") { taken == 1 }
         XCTAssertTrue(lines.contains { $0.hasSuffix(": approved on iPhone") }, "\(lines)")
         add("two", to: a, seconds: 3)
         lines = await d.pollOnce()
-        XCTAssertEqual(taken, 2, "the prompt outlived the request")
+        try await wait("the second prompt goes") { taken == 2 }
         XCTAssertEqual(answers(a).count, 0)
     }
 
@@ -621,6 +693,9 @@ final class DeskPINTests: XCTestCase {
         d.yubiKeyPlugged = { true }
         d.pinTries = YubiKeyPINTries()
         d.watchInterval = 50_000_000
+        d.keyCheckEvery = 0.05
+        d.askEvery = 0.02
+        d.askAtMost = 0.1
         d.loadYubiKey = { [self] pin, _ in
             loads.append(pin)
             return "Could not add card: agent refused operation"
@@ -632,7 +707,8 @@ final class DeskPINTests: XCTestCase {
     func testWrongPINsAreCountedOverRequests() async throws {
         let a = try q.relay("a")
         let d = desk()
-        q.owner.onPIN = { [q] _ in q.owner.notes.count == 1 ? .pin("111111") : .timedOut }
+        q.owner.onPIN = { [q] _ in q.owner.pinSteps.count == 1 ? .pin("111111") : .timedOut }
+        q.owner.onStuck = { _ in .denied }
         q.add("one", to: a, key: "yk-git")
         _ = await d.pollOnce()
         XCTAssertEqual(loads, ["111111"])
@@ -641,15 +717,16 @@ final class DeskPINTests: XCTestCase {
         q.add("two", to: a, key: "yk-git")
         _ = await d.pollOnce()
         XCTAssertEqual(loads, ["111111", "222222"])
-        XCTAssertTrue(q.owner.notes.last?.contains("1 wrong PIN try") == true, "\(q.owner.notes)")
+        XCTAssertEqual(q.owner.pinSteps, [.first, .wrong, .wrong, .blocked])
         XCTAssertEqual(q.state("two", a), "denied")
-        // No PIN card any more: denied with the reason, or left to the other device.
+        // No PIN any more: a card with Deny, or left to the other device.
         let cards = q.owner.cardCount
         q.add("three", to: a, key: "yk-git")
         q.add("four", to: a, key: "yk-git", others: ["iPhone"])
         let lines = await d.pollOnce()
         XCTAssertEqual(q.owner.cardCount, cards)
         XCTAssertEqual(loads.count, 2)
+        XCTAssertEqual(q.owner.pinSteps.last, .blocked)
         XCTAssertEqual(q.state("three", a), "denied")
         XCTAssertEqual(q.state("four", a), "pending")
         XCTAssertTrue(lines.contains { $0.contains("YubiKey not loaded, left to iPhone") }, "\(lines)")
@@ -657,16 +734,17 @@ final class DeskPINTests: XCTestCase {
     }
 
     /// A failure that never used the PIN costs no try.
+    /// And the card never says that the PIN was wrong.
     func testAFailureBeforeThePINIsNotCounted() async throws {
         let a = try q.relay("a")
         let d = desk()
-        d.loadYubiKey = { [self] pin, _ in loads.append(pin); return YubiKeyLoader.notTried + "no library" }
-        q.owner.onPIN = { [q] _ in q.owner.notes.count <= 3 ? .pin("111111") : .denied }
+        d.loadYubiKey = { [self] pin, _ in loads.append(pin); return YubiKeyLoader.notTried + "a YubiKey PIN has 6 to 8 characters" }
+        q.owner.onPIN = { [q] _ in q.owner.pinSteps.count <= 3 ? .pin("111") : .denied }
         q.add("one", to: a, key: "yk-git")
         _ = await d.pollOnce()
         XCTAssertEqual(loads.count, 3)
         XCTAssertEqual(d.pinTries.failed, 0)
-        XCTAssertFalse(q.owner.notes.last?.contains("wrong PIN") == true, "\(q.owner.notes)")
+        XCTAssertEqual(q.owner.pinSteps, [.first, .notAPIN, .notAPIN, .notAPIN])
     }
 
     /// Deny on the PIN card is a Deny for every device. No answer posts nothing.

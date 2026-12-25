@@ -337,7 +337,7 @@ public enum Keys {
     }
 
     /// Why Face ID or Touch ID cannot be used now. Nil: it can.
-    private static func biometryProblem() -> LAError.Code? {
+    static func biometryProblem() -> LAError.Code? {
         var e: NSError?
         guard !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &e) else { return nil }
         return e.flatMap { LAError.Code(rawValue: $0.code) }

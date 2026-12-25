@@ -4,13 +4,14 @@ import SwiftUI
 
 /// The words for a relay in the list and in its open row. Plain values in and out.
 extension DeskSnapshot.RelayInfo {
-    /// The mark and the second line of the row.
-    func state(_ time: ListTime) -> (level: StatusMark.Level, text: String) {
+    /// The mark and the second line of the row. `behind`: its version, when a newer release is out.
+    func state(_ time: ListTime, behind: String? = nil) -> (level: StatusMark.Level, text: String) {
         if unpaired { return (.danger, "Does not know this Mac. Pair it again.") }
         switch reachable {
         case nil: return (.checking, "Checking")
         case true?:
             if keysStale { return (.notice, "Has an old key list. Agent Sign sends it again.") }
+            if let behind { return (.ok, "Connected. Version \(behind) is behind.") }
             return (.ok, viaLocal ? "Connected on this Mac, without the internet" : "Connected")
         case false?:
             switch trouble {
@@ -70,7 +71,7 @@ struct RelaysPage: View {
             } else {
                 DeskGroup {
                     DeskRows(desk.relays) { DeskNavigation.relayRow($0.rk) } row: { r in
-                        RelayRow(relay: r, isBusy: desk.keyBusy, actions: actions, pair: pair) { removing = r }
+                        RelayRow(relay: r, version: RelayVersion(r.rk, desk.fleet), isBusy: desk.keyBusy, actions: actions, pair: pair) { removing = r }
                     }
                 }
             }
@@ -88,7 +89,30 @@ struct RelaysPage: View {
     private func pair() { navigation.wantsPairing = true }
 }
 
+/// What the page of the updates knows about the version of a relay.
+struct RelayVersion {
+    /// "1.3.2". It is the relay's own report, so it stands only here and in the row.
+    var text: String
+    var isBehind: Bool
+    private var part: PartSnapshot
+    private var fleet: FleetSnapshot
+
+    /// nil: the relay never said it.
+    init?(_ rk: String, _ fleet: FleetSnapshot) {
+        guard let part = fleet.parts.first(where: { $0.id == rk }), !part.version.isEmpty else { return nil }
+        (self.part, self.fleet) = (part, fleet)
+        text = FleetText.version(part.version)
+        isBehind = !FleetText.isDone(part) && fleet.target != nil && ReleaseVersion(part.version)?.commit != nil
+    }
+
+    func state(_ time: ListTime) -> String {
+        if part.phase == .behind, let new = fleet.target?.release { return "Behind. The newest release is \(new)." }
+        return FleetText.row(part, in: fleet, time).state
+    }
+}
+
 private struct RelayRow: View {
+    @EnvironmentObject private var navigation: DeskNavigation
     @Environment(\.now) private var now
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
@@ -98,13 +122,15 @@ private struct RelayRow: View {
     @State private var sent: String?
     @State private var problem: String?
     let relay: DeskSnapshot.RelayInfo
+    let version: RelayVersion?
     let isBusy: Bool
     let actions: DeskActions
     let pair: () -> Void
     let remove: () -> Void
 
     var body: some View {
-        let state = asking ? (.checking, "Checking") : relay.state(ListTime(now: now(), locale: locale, timeZone: timeZone))
+        let time = ListTime(now: now(), locale: locale, timeZone: timeZone)
+        let state = asking ? (.checking, "Checking") : relay.state(time, behind: version.flatMap { $0.isBehind ? $0.text : nil })
         OpenRow(DeskNavigation.relayRow(relay.rk), copies: address) { _ in
             RowLabel(relay.name, state.1) { StatusMark(state.0) } trailing: {
                 if relay.unpaired { RowButton.Room(title: pairAgain) }
@@ -115,6 +141,7 @@ private struct RelayRow: View {
             OpenFact("Relay ID", relay.rk, mono: true, copies: true)
             lastAnswer
             OpenFact("Key list", relay.keyList)
+            if let version { OpenFact("Version", version.text, second: version.state(time)) }
             OpenButtons {
                 action
                 if let sent { Text(verbatim: sent).textRole(.note) }
@@ -143,7 +170,9 @@ private struct RelayRow: View {
     }
 
     @ViewBuilder private var action: some View {
-        if relay.reachable == true {
+        if relay.reachable == true, version?.isBehind == true, !relay.keysStale {
+            Button("Show updates") { navigation.go(.part(relay.rk)) }
+        } else if relay.reachable == true {
             Button("Send keys again", action: send).disabled(isBusy || isSending)
             if isSending { ProgressView().controlSize(.small) }
         } else if !relay.unpaired {

@@ -195,8 +195,11 @@ jobs:
         run: contrib/tests/containers.sh
 
   macos:
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # Apple takes uploads from Xcode 26 or later only. The same version as in the job "ui".
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,15 +251,10 @@ jobs:
           echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Build the iPhone app for the simulator, unsigned
         if: ${{ !cancelled() }}
-        env:
-          # Apple takes uploads from Xcode 26 or later only. The default of this image is 16.4.
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         # No dotfile in CI, so build.sh uses the values in app/build.env.example.
         run: app/build.sh sim | tail -n 60
       - name: Archive the iPhone app as for the App Store, unsigned
         if: ${{ !cancelled() }}
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: app/build.sh archive-check | tail -n 80
 
   ui:

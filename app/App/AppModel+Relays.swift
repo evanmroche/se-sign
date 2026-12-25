@@ -80,23 +80,47 @@ extension AppModel {
     // MARK: Pairing
 
     func openLink(_ url: URL) {
-        do { screens.show(.pair(try PairingLink(url.absoluteString))) } catch { say(PhoneText.badLink(error)) }
+        do {
+            let link = try PairingLink(url.absoluteString)
+            // These two only wait for a link, and this is one.
+            for s in [AppSheet.scan, .paste] { screens.close(s.id) }
+            screens.show(.pair(link))
+        } catch {
+            say(PhoneText.badLink(error))
+        }
     }
 
     /// Returns why it did not work, for the sheet, or nil. The keys come first when there are none.
     func pair(_ link: PairingLink, deviceName: String? = nil) async -> PairError? {
         reloadKeys()
-        if !keys.isReady, let why = await makeMissingKeys(quiet: true) { return PairError(.noKeys, [why.fact, why.sentence].compactMap { $0 }.joined(separator: ". ")) }
+        if !keys.isReady {
+            var why = keyObstacle()
+            if why == nil { why = await makeMissingKeys(quiet: true) }
+            if let why { return PairError(.noKeys, why.fact + (why.sentence.map { (why.fact.hasSuffix(".") ? " " : ". ") + $0 } ?? "")) }
+        }
         do {
             if let deviceName {
                 do { try Store.setDeviceName(deviceName) } catch { throw PairError(.badDeviceName, "\(error)") }
             }
             let done = try await engine.pair(link, transport: Keys.publicPoint(.transport))
             screens.show(.banners(done.relay, done.offer))
+            // The setup has a last screen of its own.
+            if Store.setup?.isOpen != true { screens.show(.paired(done.relay, isFirst: engine.relays.count == 1)) }
+            screens.close(AppSheet.pair(link).id)
             return nil
         } catch {
             return error as? PairError ?? PairError(.other("\(error)"), "\(error)")
         }
+    }
+
+    /// Asks about the banners of a relay, now or again. What it can offer comes from its own answer.
+    func askBanners(rk: String) async {
+        if engine.offer(rk) == nil { await engine.syncPush() }
+        guard let relay = Store.relay(rk: rk) else { return }
+        guard let offer = engine.offer(rk) else {
+            return say(CardText.trouble(.notReached, relay: relay.name, words), .init(title: "Try again", action: .tryAgain))
+        }
+        screens.show(.banners(relay, offer))
     }
 
     // MARK: One relay

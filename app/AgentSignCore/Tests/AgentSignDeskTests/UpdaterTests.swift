@@ -1064,7 +1064,6 @@ final class UpdateWorkerTests: XCTestCase {
         r.parts = [.init(id: FleetPlan.phoneID, name: "iPhone", kind: .phone, detail: FleetPlan.phoneAway)]
         XCTAssertTrue(d.save(r))
         XCTAssertEqual(d.load(), r)
-        XCTAssertEqual(u.phoneNote, "iPhone app: waiting: Connect or unlock your iPhone")
         try sh("mv desk away-desk")
         XCTAssertFalse(d.save(r))
         try sh("mv away-desk desk")
@@ -1077,6 +1076,7 @@ final class UpdateWorkerTests: XCTestCase {
         try sh("mv r away")
         await d.check()
         XCTAssertEqual(d.problem, "The last check for a release failed. The log has the reason")
+        XCTAssertEqual(d.trouble, .checkFailed)
         XCTAssertEqual(d.target, t, "the last answer stays")
     }
 

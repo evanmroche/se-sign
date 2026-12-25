@@ -12,6 +12,9 @@ public enum VersionText {
         return text.isEmpty ? "?" : text
     }
 
+    /// The version as a relay wrote it, with its commit, for the clipboard. "1.4.0+" and 40 letters fit.
+    static func whole(_ v: String) -> String { ShownText.clean(ShownText.oneLine(v), max: 80) }
+
     public static func claim(_ v: String) -> Claim? { Claim(clean(v)) }
 
     /// The numbers of "1.4.0". Nil: no release version, such as a build of the owner.

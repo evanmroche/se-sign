@@ -34,6 +34,8 @@ struct DeskHeadline: Equatable {
             self.init(.danger, "The Mac keys no longer work", .trouble, "the Mac keys no longer work")
         } else if let relay = desk.relays.first(where: \.unpaired) {
             self.init(.danger, "Pair \(relay.name) again", .trouble, "pair \(relay.name) again")
+        } else if let relay = desk.fleet.newerRelay {
+            self.init(.notice, "Update this Mac", .trouble, "too old for \(relay)")
         } else if away.count > 1, away.count == desk.relays.count {
             self.init(.notice, "Cannot reach your relays", .trouble, "cannot reach your relays")
         } else if let relay = away.first {
@@ -110,7 +112,7 @@ enum DeskMenu {
             groups.append([.header("Relays")] + desk.relays.map(relay) + [
                 .header("YubiKey"), .item(.init(title: yubiKey.words, mark: .status(yubiKey.level), action: .open(.keys))),
             ])
-            groups.append(update(desk))
+            groups.append(update(desk, ListTime(now: now, locale: locale, timeZone: timeZone)))
             groups.append([.item(.init(title: "Keys", submenu: keys(desk.keys))),
                            .item(.init(title: "Latest requests", submenu: requests(desk.history, now: now, locale: locale, timeZone: timeZone)))])
         }
@@ -150,9 +152,15 @@ enum DeskMenu {
     }
 
     /// Nothing while a request waits: the request is the only thing to do.
-    private static func update(_ desk: DeskSnapshot) -> [MenuRow] {
-        guard desk.waiting.isEmpty, desk.fleet.release == .available, desk.fleet.canUpdate, !desk.fleet.busy, let target = desk.fleet.target else { return [] }
-        return [.header("Update \(target.release) is ready"), .item(.init(title: "Update everything", action: .updateAll))]
+    private static func update(_ desk: DeskSnapshot, _ time: ListTime) -> [MenuRow] {
+        guard desk.waiting.isEmpty, let n = FleetText.notice(desk.fleet, time) else { return [] }
+        switch n.kind {
+        case .ready: return [.header(n.title), .item(.init(title: "Update everything", action: .updateAll))]
+        case .running: return [.item(.init(title: n.title, second: n.second, action: .open(.updates)))]
+        case .needsYou:
+            return [.item(.init(title: n.title, second: n.second, mark: StatusMark.Level(n.tone).map { .status($0) }, action: .open(n.part.map { .part($0) } ?? .updates)))]
+        case .left, .done: return []
+        }
     }
 
     private static func keys(_ keys: [DeskSnapshot.KeyInfo]) -> [MenuRow] {

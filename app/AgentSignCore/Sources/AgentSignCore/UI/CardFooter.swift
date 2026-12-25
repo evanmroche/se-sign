@@ -42,6 +42,11 @@ public struct CardButton: View {
         .buttonStyle(PressStyle())
         .disabled(!button.isReady)
         .opacity(button.isReady ? 1 : Theme.Opacity.notReady)
+        #if os(macOS)
+        // The desk card takes the keyboard after a click on no control, so it must hear of this one too.
+        // It does nothing for a button that is off.
+        .overlay { if !button.isReady { Color.clear.contentShape(Rectangle()).onTapGesture(perform: action).accessibilityHidden(true) } }
+        #endif
         .modifier(FocusRing(isOn: isFocused, radius: Theme.Radius.control))
         .accessibilityLabel(Text(verbatim: button.spoken))
         .accessibilityIdentifier(identifier)

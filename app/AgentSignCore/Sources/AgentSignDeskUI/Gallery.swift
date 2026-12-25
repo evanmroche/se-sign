@@ -9,6 +9,8 @@ import SwiftUI
 ///       writes <id>__<look>.png and .json. `ids`: IDs or the start of IDs, with commas between them.
 ///       --strict also fails for a listed state that has no sample.
 ///   agent-sign-desk gallery <id> [--look dark]   shows one sample on the screen until it is closed
+///   agent-sign-desk gallery <id> --live          runs the real approval panel on that request, beside a
+///       window of another kind, and prints each answer. `ids`: DeskLiveCard.ids
 ///   agent-sign-desk gallery                      lists the samples
 public enum DeskGallery {
     public static let commands = ["shots", "gallery"]
@@ -16,13 +18,14 @@ public enum DeskGallery {
     @MainActor
     public static func run(_ args: [String]) -> Never {
         Sample.fixProcess()
-        var plain: [String] = [], looks = ["light", "dark"], contrast = false, strict = false
+        var plain: [String] = [], looks = ["light", "dark"], contrast = false, strict = false, live = false
         var rest = args.dropFirst().makeIterator()
         while let a = rest.next() {
             switch a {
             case "--look": looks = (rest.next() ?? "").split(separator: ",").map(String.init)
             case "--contrast": contrast = true
             case "--strict": strict = true
+            case "--live": live = true
             default: plain.append(a)
             }
         }
@@ -34,6 +37,7 @@ public enum DeskGallery {
                 SampleRegistry.all.forEach { print($0.id) }
                 exit(0)
             }
+            if live { showLive(id) }
             guard let sample = SampleRegistry.all.first(where: { $0.id == id }) else { fail("no sample \(id)") }
             show(sample, dark: looks == ["dark"], contrast: contrast)
         }
@@ -84,6 +88,23 @@ public enum DeskGallery {
         shot.window.makeKeyAndOrderFront(nil)
         let closed = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: shot.window, queue: .main) { _ in exit(0) }
         withExtendedLifetime((shot, closed)) { NSApp.run() }
+        exit(0)
+    }
+
+    /// The window with a text field stands for the app that the owner types in.
+    @MainActor
+    private static func showLive(_ id: String) -> Never {
+        let other = NSWindow(contentRect: NSRect(x: 40, y: 80, width: 340, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        other.title = "Another app"
+        let field = NSTextField(frame: NSRect(x: 20, y: 40, width: 300, height: 24))
+        field.setAccessibilityIdentifier("other.field")
+        other.contentView?.addSubview(field)
+        other.makeKeyAndOrderFront(nil)
+        other.makeFirstResponder(field)
+        NSApp.activate(ignoringOtherApps: true)
+        setvbuf(stdout, nil, _IOLBF, 0)
+        guard DeskLiveCard.show(id, seconds: 60, say: { print($0) }) else { fail("no live card \(id). There are: \(DeskLiveCard.ids.joined(separator: ", "))") }
+        withExtendedLifetime(other) { NSApp.run() }
         exit(0)
     }
 

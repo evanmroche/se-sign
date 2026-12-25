@@ -92,8 +92,7 @@ final class DeskTests: XCTestCase {
 
     struct Auto: DeskApprover {
         var approve: Bool
-        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer { approve ? .approved : .denied }
-        func tellRefused(_ review: Review, reason: String) {}
+        func ask(_ card: DeskCard) -> DeskAnswer { approve && card.phase == .notReady ? .approved : .denied }
     }
 
     /// The whole desk path: git signs through agent-sign-git and the relay, the desk checks the
@@ -307,12 +306,11 @@ final class DeskTests: XCTestCase {
         private var _asked = false, _dismissed = false
         var asked: Bool { lock.withLock { _asked } }
         var dismissed: Bool { lock.withLock { _dismissed } }
-        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer {
+        func ask(_ card: DeskCard) -> DeskAnswer {
             lock.withLock { _asked = true }
-            _ = sem.wait(timeout: .now() + timeout)
+            _ = sem.wait(timeout: .now() + card.deadline.timeIntervalSinceNow)
             return .timedOut
         }
-        func tellRefused(_ review: Review, reason: String) {}
         func dismiss() { lock.withLock { _dismissed = true }; sem.signal() }
     }
 
@@ -598,12 +596,11 @@ final class DeskTests: XCTestCase {
 
     final class PINApprover: DeskApprover, @unchecked Sendable {
         var pins: [String]
-        var notes: [String] = []
+        var steps: [PINStep] = []
         init(pins: [String]) { self.pins = pins }
-        func ask(_ review: Review, request: SignRequest, timeout: TimeInterval) -> DeskAnswer { .approved }
-        func tellRefused(_ review: Review, reason: String) {}
-        func askPIN(_ review: Review, request: SignRequest, timeout: TimeInterval, note: String) -> DeskPINAnswer {
-            notes.append(note)
+        func ask(_ card: DeskCard) -> DeskAnswer {
+            guard case .pin(let step) = card.phase else { return .approved }
+            steps.append(step)
             return pins.isEmpty ? .timedOut : .pin(pins.removeFirst())
         }
     }
@@ -694,8 +691,7 @@ final class DeskTests: XCTestCase {
         }
         XCTAssertTrue(log.first?.contains("approved (YubiKey loaded)") == true, "\(log)")
         XCTAssertEqual(tried, ["0000", "123456"])
-        XCTAssertEqual(approver.notes.count, 2, "\(approver.notes)")
-        XCTAssertTrue(approver.notes.last?.contains("locks after 3 wrong PINs") == true, "\(approver.notes)")
+        XCTAssertEqual(approver.steps, [.first, .wrong])
         try await finish(signer)
         XCTAssertEqual(signer.terminationStatus, 0)
     }

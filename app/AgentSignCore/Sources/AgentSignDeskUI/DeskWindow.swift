@@ -15,6 +15,8 @@ public enum DeskPlace: Equatable {
     case relay(String)
     /// An entry of the history.
     case entry(UUID)
+    /// A part on the page of the updates, by its ID.
+    case part(String)
 }
 
 /// The pages, in the order of the sidebar and of Command-1 to Command-6.
@@ -53,8 +55,8 @@ enum DeskTab: String, CaseIterable, Identifiable {
         case .keys: return desk.keys.count
         case .hosts: return Set(desk.hosts.map(\.name)).count
         case .updates:
-            let behind = desk.fleet.parts.filter { $0.state != .current }.count
-            return behind == 0 ? nil : behind
+            let open = FleetText.count(desk.fleet)
+            return open == 0 ? nil : open
         }
     }
 }
@@ -67,6 +69,8 @@ final class DeskNavigation: ObservableObject {
     @Published var open: Set<String>
     /// The page of the relays shows the sheet, and sets this back.
     @Published var wantsPairing = false
+    /// The end of an update that the overview has shown. It says it until the window closes.
+    @Published var seenUpdate: Date?
 
     init(_ tab: DeskTab = .overview, open: Set<String> = []) {
         self.tab = tab
@@ -74,6 +78,7 @@ final class DeskNavigation: ObservableObject {
     }
 
     static func relayRow(_ rk: String) -> String { "relay.\(rk)" }
+    static func partRow(_ id: String) -> String { "part.\(id)" }
     static func historyRow(_ id: UUID) -> String { "history.\(id)" }
 
     func toggle(_ row: String) {
@@ -100,6 +105,9 @@ final class DeskNavigation: ObservableObject {
         case .entry(let id):
             tab = .history
             open.insert(Self.historyRow(id))
+        case .part(let id):
+            tab = .updates
+            open.insert(Self.partRow(id))
         }
     }
 }
@@ -129,6 +137,28 @@ public final class DeskWindowController {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    private static let restartKey = "windowBeforeRestart"
+    /// A restart takes seconds. What is older comes from one that did not happen.
+    static let restartTime: TimeInterval = 300
+
+    /// Before a restart for an update: remembers an open window.
+    public func keepForRestart(in defaults: UserDefaults = .standard, now: Date = Date()) {
+        guard let window, window.isVisible else { return }
+        defaults.set(["at": now.timeIntervalSince1970, "front": window.isKeyWindow ? 1 : 0], forKey: Self.restartKey)
+    }
+
+    /// After that restart: opens the window again on the updates. It never takes the keyboard, and it
+    /// goes over other windows only when it had the keyboard before.
+    public func showAfterRestart(from defaults: UserDefaults = .standard, now: Date = Date()) {
+        guard let kept = defaults.dictionary(forKey: Self.restartKey) as? [String: Double] else { return }
+        defaults.removeObject(forKey: Self.restartKey)
+        guard let at = kept["at"], (0..<Self.restartTime).contains(now.timeIntervalSince1970 - at) else { return }
+        model.actions.refresh()
+        prepare()
+        navigation.go(.updates)
+        if kept["front"] == 1 { window?.orderFrontRegardless() } else { window?.orderFront(nil) }
+    }
+
     /// Makes the window, not on the screen yet.
     func prepare() {
         guard window == nil else { return }
@@ -146,8 +176,12 @@ public final class DeskWindowController {
         w.setFrameAutosaveName("Agent Sign Desk pages")
         // A closed window must not leave YubiKey deletes allowed, also with a dialog open.
         closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w,
-                                                               queue: .main) { _ in
+                                                               queue: .main) { [weak self] _ in
             DeskSettings.turnOffYubiKeyDelete()
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.navigation.seenUpdate = self.model.snapshot.fleet.doneAt
+            }
         }
         window = w
     }
@@ -216,7 +250,7 @@ struct DeskWindowView: View {
         case .relays: RelaysPage(desk: desk, actions: actions)
         case .keys: KeysPage(desk: desk, actions: actions)
         case .hosts: HostsPage(desk: desk, actions: actions)
-        case .updates: DeskPage("Updates") { DeskSection { UpdatesPage(fleet: desk.fleet, actions: actions) } }
+        case .updates: UpdatesPage(desk: desk, actions: actions)
         }
     }
 

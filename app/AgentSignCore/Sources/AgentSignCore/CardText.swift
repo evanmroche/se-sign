@@ -189,6 +189,8 @@ public enum EndReason: Equatable, Sendable {
     case gone
     /// The relay's own text, which this version does not know.
     case other(Claim?)
+    /// The card had an invented request.
+    case sample
 }
 
 /// Every text of the approval card, the banners and the history. Nothing here reads the clock, the
@@ -257,6 +259,11 @@ public enum CardText {
     /// The clock time in the device's own format.
     public static func clock(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
         format(d, locale, timeZone) { $0.dateStyle = .none; $0.timeStyle = .short }
+    }
+
+    /// The same with the seconds.
+    static func exactClock(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
+        format(d, locale, timeZone) { $0.dateStyle = .none; $0.timeStyle = .medium }
     }
 
     /// "12 Jan 2027".
@@ -617,6 +624,7 @@ public enum CardText {
         case .clientLeft: return Words(.gray, "Ended. The program stopped waiting.", "Nothing was sent to it.")
         case .relayStopped: return Words(.gray, "Ended. \(relay) stopped.", "Ask the agent to try again.")
         case .gone: return Words(.gray, "This request is gone.")
+        case .sample: return Words(.gray, "This was a sample. Nothing was signed.")
         case .other: return Words(.gray, "Ended.", "\(relay) gave no reason that Agent Sign knows.")
         }
     }
@@ -670,7 +678,8 @@ public enum CardText {
         case .ended(let r): return ended(r, relay: relay)
         case .signFailed(let t):
             var r = signing(t, relay: relay, w)
-            if t == .noTouch { r.sentence = r.sentence.map { "\($0) \(left)" } }
+            // On a line of its own, or the small panel breaks it in the middle.
+            if t == .noTouch { r.sentence = r.sentence.map { "\($0)\n\(left)" } }
             return r
         case .notConfirmed(timeOver: false):
             return Words(.notice, "Signed, but not confirmed", "\(relay) did not reply. It may have the signature.")

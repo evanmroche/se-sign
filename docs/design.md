@@ -98,10 +98,12 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 `local` is for the desk only (see "Offline fallback").
 
 - The code is valid for 10 minutes and for one use. A new `agent-sign pair` replaces it.
-- The iOS Camera app opens the link in Agent Sign. The app also accepts a pasted link.
+- The iOS Camera app opens the link in Agent Sign. The app has a scanner of its own, which takes only a
+  pairing link and keeps no picture. It also accepts a pasted link.
 - An app that is built with its own `AGENT_SIGN_URL_SCHEME` accepts links with that scheme and with
   `agentsign`.
-- The app shows the relay name, the URL, and `rk`, and asks the owner to confirm.
+- The app shows the relay name and the address, and asks the owner to confirm. The page of the relay shows
+  `rk`.
 - The app and the desk refuse a relay whose name another paired relay has with another `rk`. The
   owner must forget the old one first.
 
@@ -363,7 +365,8 @@ A pairing code stays usable after a `409`, and nothing changes.
   "payload": null,
   "result": null,
   "remote": "https://github.com/acme/widgets.git",
-  "others": ["mac-desk"]
+  "others": ["mac-desk"],
+  "objects": "<b64 git objects>"
 }
 ```
 
@@ -387,6 +390,9 @@ A pairing code stays usable after a `409`, and nothing changes.
   a reported detail.
 - `others`: the other devices that got the same request at the same time (see "Signing with
   whichever device answers first"). Left out when there is none. The card shows them as a reported detail.
+- `objects`: the git objects that the git wrapper sent with the payload, at most 512 KiB before the b64.
+  Left out when there are none. The relay does not read them, and a push never has them. They are a
+  claim until the device has checked their hashes. See "The files that a commit changes".
 
 ## The checks (the app)
 
@@ -519,7 +525,67 @@ The **Repo** row is a reported detail. It shows `remote` as host and path, for e
 `github.com/acme/widgets`. Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd`
 is in a **Folder** row that only the details show.
 
-**Signing**: the app signs `data` with `ecdsaSignatureMessageX962SHA256` (the Secure Enclave
+### The files that a commit changes
+
+A commit holds the hash of its tree and of its parents, so the hash that the owner signs also covers the
+names of the files, their modes, and the hashes of their contents. With the git objects on the way from the
+commit to each changed file, the device finds the changed files itself.
+
+`objects` holds these objects one after the other, each in git's own form: the type (`commit` or `tree`), a
+space, the length in decimal digits, a zero byte, and the content. The hash of these bytes is the ID of the
+object. It holds:
+
+- the commit object of the first parent, if the commit has a parent
+- of the tree of that parent and of the tree of the commit: each tree object on the way to a change. Two
+  folders with the same ID are equal, so nothing under them is sent. For an added or a deleted folder, every
+  tree object under it is sent.
+
+Each object is there once. In place of the objects, the 8 bytes `too many` say that the commit is over a
+limit. That text is a claim, and it can only take the list away.
+
+The device (`CommitProof`) does these steps:
+
+1. It reads `tree` and `parent` from the payload. The payload has passed the checks above, so its SHA-512 is
+   the one in `data`.
+2. It computes the hash of each object: SHA-1 when the IDs in the payload have 40 characters, SHA-256 when
+   they have 64. It finds an object only by this hash.
+3. It takes the first parent, reads its `tree`, and compares the two trees from the top down. A commit with
+   no parent compares with an empty tree.
+4. It reads each tree strictly: known modes only, the order of git, no name twice, and nothing left over. A
+   name is not empty, `.`, or `..`, and has no `/`.
+
+| Result | When |
+|--------|------|
+| A list | Every object on the way was there. Each file has its path, and its kind (file, executable, link, submodule) before and after. |
+| No list | The wrapper sent no objects, the payload is a tag, or the commit is over a limit. The limits are 512 KiB of objects, 2000 changed entries (a changed folder counts too), 100,000 entries read, and a path of 4096 bytes. |
+| The list does not match | An object is missing, broken, there twice, or not needed. |
+
+- The device never shows a part of a list.
+- The result does not refuse the request. The signature covers the payload, and the check of the payload does
+  not need the objects.
+- A renamed file is one deleted and one added file. The list is the one of
+  `git diff --name-status --no-renames <first parent> <commit>`.
+- A path is a text that the agent chose. Its bytes can be anything but a zero byte. The app cleans it before
+  it shows it.
+- For a merge, the list compares with the first parent only. It does not say what the other parents bring.
+- The list says which files changed, not what changed in them. The contents are not sent.
+
+**What SHA-1 means here.** Most repos use SHA-1. No one is known to have found a second object for the ID of an
+object that someone else made. But since 2017 it is possible, at a high cost, to make two objects with one
+ID. An agent that pays for this can show the device one tree and give git another tree with the same ID. Git
+finds the known forms of this attack. The device does not look for them. So in a SHA-1 repo the list is as
+strong as the commit ID itself, and not stronger. The signature is over the SHA-512 of the payload, but the
+payload names the tree by its SHA-1. A SHA-256 repo does not have this gap.
+
+**The ID of the signed commit** (`GitObjectID`). git puts the signature into the object, so the ID exists only
+after the signature. The device computes it from the payload, its public key, and its signature. It armors
+the signature as `ssh-keygen` does, with 70 characters on a line. For a commit it adds the header `gpgsig`, or
+`gpgsig-sha256` in a SHA-256 repo, after the last header. For a tag it adds the armor at the end. In a repo
+with `extensions.compatObjectFormat`, git adds a second signature, so the ID is another one.
+
+### Signing
+
+The app signs `data` with `ecdsaSignatureMessageX962SHA256` (the Secure Enclave
 hashes it with SHA-256), converts the DER signature to `mpint r`, `mpint s`, and posts the
 signature blob.
 
@@ -616,7 +682,7 @@ state per connection.
 | `SIGN_REQUEST` for a paired key | Waits for the device (`timeout_seconds`), then the signature or `FAILURE` |
 | `SIGN_REQUEST` for another key | `FAILURE` |
 | extension `session-bind@openssh.com` | The relay verifies the bind signature, stores the bind on the connection, `SUCCESS`. A bad bind: `FAILURE`. |
-| extension `payload@agent-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
+| extension `payload@agent-sign.evanmroche.com` | Contents: `string payload`, at most 1 MiB, then an optional `string remote`, then an optional `string objects`. Stored for the caller's uid by its SHA-512, for 120 seconds. `SUCCESS`. |
 | extension `cert@agent-sign.evanmroche.com` | One certificate from one key. See "Method `ssh-ca`". |
 | extensions `sign-any@` and `cert-any@agent-sign.evanmroche.com` | See "Signing with whichever device answers first" |
 | anything else (add, remove, lock, other extensions) | `FAILURE` |
@@ -624,7 +690,9 @@ state per connection.
 - After any refused `session-bind`, the connection gets no signature and no certificate, and later
   binds on it get `FAILURE`. The phone would otherwise see an incomplete list of binds.
 - The relay drops a remote that is over 512 bytes, that has control or format characters, or that
-  has the form `<helper>::<address>`. It keeps the payload.
+  has the form `<helper>::<address>`. It keeps the payload. An empty remote means that there is none.
+- The relay drops `objects` over 512 KiB and keeps the payload. It never reads into them. They belong to one
+  payload hash of one uid, like the remote.
 - A client that closes its connection, or its write side, ends its request: state `failed`, result
   `client went away`. The request still counts against the rate limit.
 - A request ends by the wall clock at `expires`, also after the machine slept. Payloads and
@@ -654,6 +722,7 @@ and `chain` still have values.
 | Data to sign | 64 KiB |
 | Key to certify | 16 KiB |
 | Payloads | 16 per uid. The oldest goes first. |
+| Git objects | 512 KiB with one payload. Only the newest 4 payloads of a uid keep theirs. |
 | Candidate names in one list | 8 |
 | HTTP connections | 256 per source address, 4096 in total, 32 for sources that `allow_from` refuses |
 | Journal lines for refusals and connections | 10 per uid in 10 seconds, then one line with the number left out |
@@ -684,7 +753,18 @@ With the payload, the wrapper sends the repo's remote: `origin`, or the only rem
 URL with `git config`, which runs no hooks. It removes the user, password, query, and fragment
 first, so an HTTPS token never leaves the VM. It sends no remote for a remote-helper URL
 (`<helper>::<address>`) or for a URL with no host, except `file://`. It cannot find the credentials
-in them. A relay that refuses the remote gets the payload alone.
+in them.
+
+For a commit, the wrapper also sends the git objects of "The files that a commit changes". It reads them with
+one `git cat-file --batch` in the environment that git gave it, so worktrees and alternates work:
+
+- It never fetches. It sets `GIT_NO_LAZY_FETCH=1`, and `GIT_ALLOW_PROTOCOL=none` for a git before 2.45 that does
+  not know the first one. In a partial clone without the trees, it sends no objects.
+- It sets `GIT_NO_REPLACE_OBJECTS=1`, because a replaced object does not have the hash of its ID.
+- It has 2 seconds for all of it. After any error it sends the payload with no objects, so they never stop a
+  signature.
+
+A relay that refuses the remote or the objects gets the payload alone.
 
 ## Push
 
@@ -1171,8 +1251,9 @@ client does.
 
 - The desk counts the YubiKey keys as available while a Yubico USB device (vendor `0x1050`) is
   plugged in. The ssh-agent does not have to hold them. After 2 failed PIN tries it does not.
-- A request for a YubiKey key that is not in the agent, or a YubiKey signature that fails, shows
-  the card with a PIN field. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
+- A request for a YubiKey key that is not in the agent shows the card with a PIN field. So does a
+  YubiKey that refuses to sign in less than 5 seconds: it did not wait for a touch, so it can have
+  forgotten its PIN. After a longer wait the panel says that no touch came. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
   `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load))
   and signs. The YubiKey then wants a touch.
 - The PIN goes to `ssh-add`'s askpass helper through a pipe: the desk writes it to `ssh-add`'s

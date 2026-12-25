@@ -10,9 +10,11 @@ public struct FormField: View {
     @Binding private var text: String
     private let mono: Bool
     private let isSecret: Bool
+    private let prompt: String
 
-    /// `isSecret`: for a PIN. It shows dots.
-    public init(_ label: String, text: Binding<String>, mono: Bool = false, isSecret: Bool = false) {
+    /// `isSecret`: for a PIN. It shows dots. `prompt`: gray in the empty field.
+    public init(_ label: String, text: Binding<String>, mono: Bool = false, isSecret: Bool = false, prompt: String = "") {
+        self.prompt = prompt
         self.label = label
         _text = text
         self.mono = mono
@@ -45,7 +47,8 @@ public struct FormField: View {
 
 private extension FormField {
     @ViewBuilder var field: some View {
-        if isSecret { SecureField("", text: $text) } else { TextField("", text: $text) }
+        let prompt = Text(verbatim: prompt).foregroundColor(Theme.Ink.secondary)
+        if isSecret { SecureField("", text: $text, prompt: prompt) } else { TextField("", text: $text, prompt: prompt) }
     }
 }
 

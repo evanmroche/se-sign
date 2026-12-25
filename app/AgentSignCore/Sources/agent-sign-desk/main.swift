@@ -227,13 +227,12 @@ func keyCommand(_ a: [String]) async {
 
 /// Polls every paired relay every 2 seconds. `onPoll` gets what the desk did since the last call,
 /// and which relays answered. Only this loop calls it, so the calls come in order. `onStart` gets the
-/// signer once, before the first poll.
-func run(onStart: @Sendable (DeskSigner) -> Void, onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) async {
+/// signer once, before the first poll. `approver` shows the cards.
+func run(approver: PanelApprover, onStart: @Sendable (DeskSigner) -> Void, onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) async {
     // With no agent, the Mac's own keys still work. YubiKey requests then fail with a reason.
     let t: TransportSigner
     do { t = try store.transport() } catch { die("\(error)") }
     print("YubiKey agent: \(sock.isEmpty ? "none" : sock)")
-    let approver = PanelApprover(usesPassword: { name in store.keys.contains { $0.name == name && $0.protection == .password } })
     let desk = DeskSigner(store: store, agent: AgentClient(socketPath: sock), approver: approver, transport: t)
     // The desk holds the gate from the first look at a request to its answer. An update waits for
     // that, and while it replaces the app, the desk starts no poll and shows no card.
@@ -259,7 +258,7 @@ func updateCommand(_ a: [String]) {
     case nil:
         // The setting of the app, also when this command does not run in its bundle.
         let automatic = UserDefaults(suiteName: launchAgentLabel)?.bool(forKey: DeskSettings.autoKey) ?? UserDefaults.standard.bool(forKey: DeskSettings.autoKey)
-        print(FleetPlan.report(r, automatic: automatic))
+        print(FleetPlan.report(r, automatic: automatic, delivery: PhoneDelivery.load(store.dir), done: store.data.update))
         if !deskRuns() { print("Agent Sign Desk does not run, so this is the last known state.") }
         return
     case "now" where a.count == 1:
@@ -429,22 +428,30 @@ func startApp(showWindow: Bool) -> Never {
     }
     let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet, store: store)
     let window = DeskWindowController(model: state.model)
-    state.model.actions.showRequest = {
-        // The card is the only panel of this kind, and only while a request waits.
-        NSApp.windows.first { $0 is DeskNSPanel && $0.isVisible }?.makeKeyAndOrderFront(nil)
-    }
+    let approver = PanelApprover(hooks: .init(playsSound: { UserDefaults.standard.bool(forKey: DeskSettings.soundKey) },
+                                              openApp: { window.show(.keys) }, unexpected: { window.show(.history) }))
+    state.model.actions.showRequest = { approver.showRequest() }
+    updater.willRestart = { window.keepForRestart() }
     let shortcut = RequestShortcut(pressed: { state.model.actions.showRequest() })
     state.model.actions.showPairing = { window.show(.pair) }
-    state.model.actions.showSample = { SampleRequest.show() }
+    state.model.actions.showSample = { if state.model.snapshot.waiting.isEmpty { DeskSampleRequest.show() } }
     let open: @MainActor (DeskPlace) -> Void = { window.show($0) }
     let settings = SettingsWindowController(model: state.model, shortcut: shortcut, open: open)
+    state.model.actions.showPhoneSettings = { settings.showPhone(addKey: $0) }
     let menu = MenuBarController(model: state.model, iconDir: store.dir, open: open, openSettings: { settings.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() }, onSettings: { settings.show() },
                                    onQuit: { DeskQuit.quit(waiting: state.model.snapshot.waiting.count) })
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
     Task.detached {
-        await run(onStart: { signer in
+        await run(approver: approver, onStart: { signer in
+            signer.onWaiting = { list in
+                Task { @MainActor in
+                    // A real request is never under a sample.
+                    if !list.isEmpty { DeskSampleRequest.close() }
+                    state.waiting(list)
+                }
+            }
             Task { @MainActor in
                 state.model.actions.tryAgain = { signer.tryAgain() }
                 state.model.actions.lastAnswer = { signer.lastAnswer($0) }
@@ -463,7 +470,7 @@ func startApp(showWindow: Bool) -> Never {
     } else {
         fleet.start()
     }
-    if showWindow { window.show() }
+    if showWindow { window.show() } else if !rolledBack { window.showAfterRestart() }
     if !rolledBack, state.isNew, !UserDefaults.standard.bool(forKey: DeskSettings.startedKey) {
         // The first start: the owner sees the setup. Once, because launchd starts the desk at each login.
         UserDefaults.standard.set(true, forKey: DeskSettings.startedKey)
@@ -472,32 +479,6 @@ func startApp(showWindow: Bool) -> Never {
     // The delegate is weak in NSApplication: keep it and the others alive.
     withExtendedLifetime((delegate, menu, settings, shortcut, notice, state, updater, fleet, feed)) { app.run() }
     exit(0)
-}
-
-/// The real approval window with an invented request. It signs nothing.
-enum SampleRequest {
-    @MainActor private static var isOpen = false
-
-    /// Nothing while another one is open.
-    @MainActor
-    static func show(_ onAnswer: @escaping @Sendable (DeskAnswer) -> Void = { _ in }) {
-        guard !isOpen else { return }
-        isOpen = true
-        Thread.detachNewThread {
-            let review = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
-                                title: "Sample request (signs nothing)",
-                                rows: [.init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
-                                       .init("arrow.triangle.branch", "Repo", "github.com/example/project", .vmSays)],
-                                body: [], unknownHostKey: nil, relayName: "Sample")
-            let request = try! JSONDecoder().decode(SignRequest.self, from: Data("""
-            {"id":"sample","relay":"Sample","rk":"","state":"pending","created":0,"expires":0,"key":"yk-git",
-             "public_key":"","data":""}
-            """.utf8))
-            let answer = PanelApprover().ask(review, request: request, timeout: 60)
-            Task { @MainActor in isOpen = false }
-            onAnswer(answer)
-        }
-    }
 }
 
 /// True when Finder, Spotlight, or `open` started the app: in its bundle, with no arguments,
@@ -531,9 +512,9 @@ case "try":
     // Opens the real approval window with a sample request, and prints the answer. Signs nothing.
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    SampleRequest.show { answer in
+    DeskSampleRequest.show { answer in
         switch answer {
-        case .approved: print("answer: Approve")
+        case .approved, .pin: print("answer: Approve")
         case .denied: print("answer: Deny")
         case .timedOut: print("no answer")
         }

@@ -180,10 +180,10 @@ struct FleetSteps {
             switch code {
             case 0: return .done
             case 3: return .stopped(.needsYou, "The desk cannot update the relay on this Mac: \(why)", next: "Start that relay. Then choose Retry", .away)
-            case 4: return .stopped(.needsYou, "The desk cannot update the relay on this Mac: \(why)", next: byHand, .failed)
+            case 4: return .stopped(.needsYou, "The desk cannot update the relay on this Mac: \(why)", next: byHand, .asRoot)
             case 6: return .waiting(Self.open)
             case 7: return .stopped(.failed, "The relay on this Mac did not keep the update: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Retry", .wentBack)
-            case 8: return .stopped(.needsYou, "The relay on this Mac does not run: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Retry", .failed)
+            case 8: return .stopped(.needsYou, "The relay on this Mac does not run: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Retry", .away)
             default: return .failed("The relay on this Mac did not take the update: \(why)", next: Self.logNext)
             }
         }
@@ -333,7 +333,7 @@ struct FleetSteps {
         return withTree { tree in
             if let o = phoneBusy { return o }
             let pem: String
-            do { pem = try key.open(set.auto ? nil : "Send Agent Sign \(target.release) (\(number)) to TestFlight") } catch {
+            do { pem = try key.open(set.auto ? nil : PhoneDelivery.sendReason(target.release, number)) } catch {
                 UpdateWorker.log("the upload key did not open: \(error.localizedDescription)")
                 // With the consent, the desk tries again by itself, so this has its own reason and a later try.
                 return set.auto ? .needsYou("Nothing was sent: the upload key did not open", next: "Unlock this Mac. If that does not help, add the upload key again", .keyClosed)
@@ -415,6 +415,7 @@ final class DeskFleet: FleetWorker {
     var checked: Bool { updater.checked }
     var delivery: PhoneDelivery { .load(store.dir) }
     var problem: String? { updater.unavailableReason ?? updater.checkProblem }
+    var trouble: FleetPlan.Trouble? { updater.trouble }
     func relays() -> [FleetPlan.Paired] { store.relays.map { .init(id: $0.rk, name: $0.name, local: $0.localURL != nil) } }
 
     private func client(_ id: String) throws -> RelayClient {
@@ -554,9 +555,6 @@ final class DeskFleet: FleetWorker {
             if !saveFailed { log("cannot write rollout.json: \(error.localizedDescription)") }
             saveFailed = true
         }
-        // The window shows this line. It is empty while the iPhone is up to date.
-        let note = r.parts.first { $0.id == FleetPlan.phoneID && $0.state != .current }.map { "iPhone app: \(FleetPlan.words($0))" }
-        if updater.phoneNote != note { updater.phoneNote = note }
         return !saveFailed
     }
 

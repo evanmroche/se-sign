@@ -17,7 +17,8 @@ protocol FleetWorker: AnyObject {
     var target: FleetPlan.Target? { get }
     /// This process has checked the branch, and the last check that ended did not refuse it.
     var checked: Bool { get }
-    /// Why the desk cannot find a newer release now.
+    /// Why the desk cannot find a newer release now, and the raw text about it.
+    var trouble: FleetPlan.Trouble? { get }
     var problem: String? { get }
     func relays() -> [FleetPlan.Paired]
     func status(_ relay: String) async throws -> RelayStatus
@@ -164,7 +165,7 @@ final class FleetState: ObservableObject {
         if devices != known { devices = known }
         var actions: [FleetPlan.Action] = []
         change {
-            $0.problem = worker.problem
+            ($0.trouble, $0.problem) = (worker.trouble, worker.problem)
             actions = FleetPlan.step(&$0, target: target, seen: seen, automatic: worker.automatic, checked: worker.checked, delivery: worker.delivery,
                                      running: Set(running.keys), now: now)
         }
@@ -308,7 +309,7 @@ final class FleetState: ObservableObject {
 
     /// Publishes only a changed value. The setting changes the text without a change of the rollout.
     private func show() {
-        let text = FleetPlan.overall(rollout, automatic: worker.automatic)
+        let text = FleetPlan.overall(rollout, automatic: worker.automatic, delivery: worker.delivery, now: worker.now).title
         if overall != text { overall = text }
         if parts != rollout.parts { parts = rollout.parts }
     }

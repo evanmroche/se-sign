@@ -132,8 +132,8 @@ public extension CardText {
 /// Times in the lists of both apps, in the form of the owner's device.
 public struct ListTime {
     private let now: Date
-    private let locale: Locale
-    private let calendar: Calendar
+    let locale: Locale
+    let calendar: Calendar
 
     public init(now: Date, locale: Locale, timeZone: TimeZone) {
         self.now = now
@@ -161,6 +161,20 @@ public struct ListTime {
         let day = day(d)
         return "\(day == "Yesterday" ? "yesterday" : day), \(clock(d))"
     }
+
+    /// Inside a sentence, for something that just ended: "today, 09:12", then as `moment`.
+    public func recent(_ d: Date) -> String { calendar.isDate(d, inSameDayAs: now) ? "today, \(clock(d))" : moment(d) }
+
+    /// An end that is near: "27 Jan".
+    public func shortDay(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = locale
+        f.timeZone = calendar.timeZone
+        f.setLocalizedDateFormatFromTemplate("dMMM")
+        return f.string(from: d)
+    }
+
+    public var instant: Date { now }
 
     /// How long something still lasts: "14 min", "7 h 59 min". Never more than there is.
     public func left(until end: Date) -> String {

@@ -242,6 +242,9 @@ public final class PhoneEngine: ObservableObject {
                    env: Store.apnsEnv, topic: services.topic)
     }
 
+    /// What a relay can do about banners, from its own last answer. Nil: it never gave one.
+    public func offer(_ rk: String) -> BannerOffer? { statuses[rk].map { .of($0.status.push, topic: services.topic) } }
+
     private func took(_ status: RelayStatus, from relay: Relay) {
         guard Store.relay(rk: relay.rk) != nil else { return }
         statuses[relay.rk] = (status, services.now())
@@ -260,7 +263,7 @@ public final class PhoneEngine: ObservableObject {
 
     // MARK: What the screens show
 
-    public func snapshot(keys: PhoneKeys, notices: NoticeSettings?, app: AppLife, time: TimeWords = TimeWords()) -> HomeSnapshot {
+    public func snapshot(keys: PhoneKeys, keyReading: HomeSnapshot.KeyReading = .done, words: DeviceWords = .iPhone, notices: NoticeSettings?, app: AppLife, time: TimeWords = TimeWords()) -> HomeSnapshot {
         let records = Store.relayRecords, lines = keys.signing.isEmpty ? [:] : lastLines, entries = Store.entries
         let states = relays.map { r in
             let rk = r.rk, record = records[rk]
@@ -269,7 +272,7 @@ public final class PhoneEngine: ObservableObject {
                               keyFault: keyFaults[rk], unsentKeys: r.keysStale == true ? record?.unsentKeys(lines) : nil, status: statuses[rk]?.status)
         }
         let given = entries.filter { if case .request(let q) = $0.content { return q.kind == .access && q.result == .approved } else { return false } }
-        return HomeSnapshot(deviceName: Store.deviceName ?? services.deviceName, keys: keys, relays: states, waiting: waiting.items,
+        return HomeSnapshot(deviceName: Store.deviceName ?? services.deviceName, words: words, keys: keys, keyReading: keyReading, relays: states, waiting: waiting.items,
                             clockAhead: Dictionary(uniqueKeysWithValues: relays.compactMap { r in RelayClient.clockAhead(r.rk).map { (r.rk, $0) } }),
                             access: Store.openAccess(now: time.now), accessGiven: given.count, notices: notices, app: app,
                             trustedHosts: Set(Store.hosts.names.values).count, historyEntries: entries.count, setupState: Store.setup ?? SetupState(), time: time)

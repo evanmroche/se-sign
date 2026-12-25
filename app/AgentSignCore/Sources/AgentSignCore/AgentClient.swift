@@ -40,7 +40,11 @@ public struct AgentClient {
         let reply = try roundTrip(w.data)
         var r = SSHReader(reply)
         let code = try r.byte()
-        guard code == 14 else { throw KeyError(code == 5 ? "The YubiKey did not sign (no touch, or refused)." : "agent error \(code)") }
+        guard code == 14 else {
+            var e = KeyError(code == 5 ? "The YubiKey did not sign (no touch, or refused)." : "agent error \(code)")
+            e.trouble = code == 5 ? .noTouch : .agentFailed(e.description)
+            throw e
+        }
         return try r.string()
     }
 
@@ -64,7 +68,11 @@ public struct AgentClient {
         let ok = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard ok == 0 else { throw WireError("cannot reach the ssh-agent at \(socketPath)") }
+        guard ok == 0 else {
+            var e = KeyError("cannot reach the ssh-agent at \(socketPath)")
+            e.trouble = .agentUnreachable
+            throw e
+        }
         var frame = SSHWriter()
         frame.string(body)
         try writeAll(fd, frame.data)

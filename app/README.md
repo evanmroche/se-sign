@@ -90,7 +90,9 @@ Agent Sign Desk does these steps for you
 
 ## On the iPhone
 
-- **Pair:** open the relay's link with the Camera, or paste it. Compare the name, the URL, and `rk`.
+- **First start:** three steps make the keys, pair a relay, and choose banners. You can skip each step.
+- **Pair:** scan the relay's code in the app or with the Camera, or paste the link. Compare the name and the
+  address.
   The app refuses a relay whose name another paired relay has. Forget the old one first.
 - **New key…** makes one more key of a kind, with a label. **Delete key…** asks for Face ID or the
   passcode, and for the key's name.
@@ -346,8 +348,9 @@ source. There are no release downloads.
   after 5 minutes, then twice as long each time, up to 6 hours.
 - **Install updates automatically** is off by default. Turn it on under **Updates** in the window. When it is
   off, the desk checks and shows what is behind, but installs nothing by itself.
-- **Check for updates** works with the setting on or off. It offers **Install and restart** when a
-  release changes the desk. That button updates every part, the relays first.
+- **Check now** works with the setting on or off. **Update everything** shows when a part is behind. It
+  updates every part, the relays first.
+- When the desk restarts itself, an open window comes back on the page **Updates**.
 - After its start, the desk installs nothing on this Mac before one good check.
 - Updates need an install with `./install.sh --mac`. It writes the clone, the branch, and the
   installed commit to `source.json`, and copies `allowed_signers` of HEAD next to it. This copy is
@@ -379,7 +382,7 @@ These files are in `~/.config/agent-sign/desk/`:
 5. It pins the `allowed_signers` of the new commit, but only when that file also verifies the
    commit. When a file error stops this, the next start tries again.
 
-When a step fails, the installed app stays as it was, and Settings shows the error.
+When a step fails, the installed app stays as it was, and the page **Updates** shows it.
 
 #### Automatic rollback
 
@@ -387,19 +390,18 @@ The desk keeps the replaced app at `.agent-sign-desk-previous.app` until the new
 The new app can crash 3 times in a row before that, with less than 5 minutes between the starts.
 Then the next start puts the previous app back. A start after **Quit** or a logout does not count.
 
-Automatic checks then skip that commit, and Settings shows `Skipped <commit>: it crashed at launch`.
-**Check for updates** offers it again, with a warning. So does `agent-sign-desk update retry desk`. A newer
-release or `./install.sh --mac` clears the mark.
+Automatic checks then skip that commit. The row **This Mac** says that the old version is back, and offers
+**Try <version> again**. `agent-sign-desk update retry desk` does the same. A newer release or
+`./install.sh --mac` clears the mark.
 
-#### Messages in Settings
+#### Messages on the page Updates
 
 | Message | What to do |
 |---------|------------|
-| `Installed app and source.json disagree` | Nothing. The desk checks against the commit of the installed app. |
-| `iPhone app: ...` | The state of the iPhone row, and the next step. `agent-sign-desk update` shows all rows. |
-| `This version has a new LaunchAgent` | Run `./install.sh --mac` in the clone |
-| `The trusted signing keys are not the ones in this version's allowed_signers` | Sign the next release with a key that is in both files |
-| the same, `and they do not verify this version` | Run `./install.sh --mac --repin`, but only if you trust that version |
+| `The app and its update record do not agree` | Run `./install.sh --mac` in the clone. Updates still work. |
+| `This version has a new start file` | Run `./install.sh --mac` in the clone |
+| `The trusted signers differ` | Sign the next release with a key that is in both files. **Details** has the reason. |
+| the same, and the details say `they do not verify this version` | Run `./install.sh --mac --repin`, but only if you trust that version |
 
 `~/Library/Logs/agent-sign-desk.log` has one `update:` line for each step.
 

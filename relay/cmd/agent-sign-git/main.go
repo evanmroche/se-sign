@@ -1,7 +1,7 @@
 // Command agent-sign-git is git's gpg.ssh.program. For "-Y sign" it sends the
 // payload file (the one file argument) to the agent with the
-// payload@agent-sign.evanmroche.com extension, so the phone can show the commit
-// and the repo's remote, then runs ssh-keygen with the same arguments. When agent-sign.prefer (or
+// payload@agent-sign.evanmroche.com extension, so the phone can show the commit,
+// the files that it changes, and the repo's remote, then runs ssh-keygen with the same arguments. When agent-sign.prefer (or
 // $AGENT_SIGN_PREFER) is set, it asks the relay to sign with whichever of those
 // keys the owner approves first (sign-any@agent-sign.evanmroche.com) and writes the
 // signature file itself. When the relay can ask for none of them, ssh-keygen signs with the
@@ -90,16 +90,22 @@ func preference() string {
 // gitConfig runs "git config" with args in the current folder and returns its output.
 // "git config" reads config files only: it runs no hooks.
 func gitConfig(args ...string) (string, error) {
-	git := "/usr/bin/git"
-	if _, err := os.Stat(git); err != nil {
-		if git, err = exec.LookPath("git"); err != nil {
-			return "", err
-		}
+	git, err := gitPath()
+	if err != nil {
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, git, append([]string{"config"}, args...)...).Output()
 	return string(out), err
+}
+
+func gitPath() (string, error) {
+	const git = "/usr/bin/git"
+	if _, err := os.Stat(git); err == nil {
+		return git, nil
+	}
+	return exec.LookPath("git")
 }
 
 // remote returns the URL of the repo's remote "origin", or of its only remote, without
@@ -184,7 +190,8 @@ func isSign(args []string) bool {
 	return false
 }
 
-// sendPayload sends the payload and the repo's remote.
+// sendPayload sends the payload, the repo's remote, and the git objects that show which files a
+// commit changes. A relay that refuses them gets the payload alone.
 func sendPayload(path string) error {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -203,18 +210,28 @@ func sendPayload(path string) error {
 	msg := []byte{agentExt}
 	msg = sshwire.AppendString(msg, []byte(extPayload))
 	msg = sshwire.AppendString(msg, payload)
-	if r := remote(); r != "" {
+	alone := len(msg)
+	r, objects := remote(), commitObjects(payload)
+	if r != "" || objects != nil {
 		msg = sshwire.AppendString(msg, []byte(r))
 	}
+	if objects != nil {
+		msg = sshwire.AppendString(msg, objects)
+	}
+	taken, err := sendOne(msg)
+	if err == nil && !taken && len(msg) > alone {
+		taken, err = sendOne(msg[:alone])
+	}
+	if err == nil && !taken {
+		err = errors.New("the agent refused the payload")
+	}
+	return err
+}
+
+// sendOne reports whether the agent took msg. Only a one-byte SSH_AGENT_SUCCESS counts.
+func sendOne(msg []byte) (bool, error) {
 	reply, err := roundTrip(msg, 15*time.Second)
-	if err != nil {
-		return err
-	}
-	// Only a one-byte SSH_AGENT_SUCCESS counts.
-	if len(reply) != 1 || reply[0] != agentSuccess {
-		return errors.New("the agent refused the payload")
-	}
-	return nil
+	return err == nil && len(reply) == 1 && reply[0] == agentSuccess, err
 }
 
 // errNoSignAny means the relay asked no device: none can use the keys now, or a limit applies.
