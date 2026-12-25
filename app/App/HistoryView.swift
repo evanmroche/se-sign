@@ -109,6 +109,13 @@ struct EntryPage: View {
             Section {
                 HistoryResultRow(page: page)
                 if let why = page.reason { NameText(why).textRole(.value) }
+                if let id = page.signed {
+                    HStack(spacing: 0) {
+                        FactRow(id, isOpen: true)
+                        CopyButton(id.value.whole, name: "the ID of the \(id.label.lowercased())")
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.xs, bottom: 0, trailing: Theme.Space.xs))
+                }
             }
             ForEach(page.groups) { g in
                 Section {
@@ -121,7 +128,7 @@ struct EntryPage: View {
                     ListHeader(g.title)
                 }
             }
-            if !page.claims.isEmpty { ClaimsSection(claims: page.claims, relay: page.relay) }
+            if !page.claims.isEmpty { ClaimsSection(claims: page.claims) }
             Section {
                 NavigationLink(value: help) { ListRow(lead: .symbol(.unknown), title: CardText.unexpectedLink) }
                 if page.unknownHostKey != nil, let trust {

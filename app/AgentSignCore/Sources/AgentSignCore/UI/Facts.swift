@@ -205,8 +205,10 @@ private struct RowBody: View {
     let isOpen: Bool
     let spoken: String
     let isFocused: Bool
-    var origin: Origin?
+    var isCommand = false
     let showAll: () -> Void
+
+    private static let commandLines = 3
 
     /// A fingerprint or a hash is too wide to stand beside its label.
     private var above: Bool { size.isAccessibilitySize || (mono && value.whole.count > 32) }
@@ -221,14 +223,18 @@ private struct RowBody: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let origin { StartedByView(origin, whole: isOpen) } else { drawnValue }
+                    if isCommand {
+                        FoldedText([value.whole], limit: Self.commandLines, role: .note, mono: true, color: color, isOpen: isOpen, isFocused: isFocused, showAll: showAll)
+                    } else {
+                        drawnValue
+                    }
                     if let second { NameText(second).textRole(.note) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(CopyMenu(text: value.whole))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: spoken))
-                if value.isCut, !isOpen, origin == nil {
+                if value.isCut, !isOpen, !isCommand {
                     CardLink(text: CardText.moreCharacters(value.more), isFocused: isFocused, action: showAll)
                         .padding(.top, 2)
                 }
@@ -333,19 +339,17 @@ public struct FactGroup: View {
 }
 
 /// What a program on the relay can change: beside a rule, gray, and never on a surface. Every place
-/// that shows a claim uses this group, with its title and its last line.
+/// that shows a claim uses this group, with its title.
 public struct ClaimGroup: View {
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
     private let rows: [ClaimRow]
-    private let relay: String
     private let focused: CardControl?
     private let isOpen: (ClaimRow) -> Bool
     private let showAll: (ClaimRow) -> Void
 
-    public init(_ rows: [ClaimRow], relay: String, focused: CardControl? = nil, isOpen: @escaping (ClaimRow) -> Bool = { _ in false },
+    public init(_ rows: [ClaimRow], focused: CardControl? = nil, isOpen: @escaping (ClaimRow) -> Bool = { _ in false },
                 showAll: @escaping (ClaimRow) -> Void = { _ in }) {
         self.rows = rows
-        self.relay = relay
         self.focused = focused
         self.isOpen = isOpen
         self.showAll = showAll
@@ -354,49 +358,60 @@ public struct ClaimGroup: View {
     public var body: some View {
         // The values start on the line of the checked values above.
         let start = Theme.Size.claimRule + Theme.Size.claimGap
-        VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                GroupHeader(CardText.claimsTitle)
-                ForEach(rows.indices, id: \.self) { i in
-                    let row = rows[i]
-                    // The steps are there only with details on, and with them every name is whole.
-                    let open = isOpen(row) || rows.contains { $0.label == Origin.steps }
-                    if row.label == Origin.steps, let origin = row.origin {
-                        StepList(origin.programs)
-                    } else {
-                        RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
-                                column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
-                                isOpen: open, spoken: Self.spoken(row, isOpen: open),
-                                isFocused: focused == .fold(.claim(row.label)), origin: row.origin) { showAll(row) }
-                    }
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            GroupHeader(CardText.claimsTitle)
+            ForEach(rows.indices, id: \.self) { i in
+                let row = rows[i]
+                // The steps are there only with details on, and with them every name is whole.
+                let open = isOpen(row) || rows.contains { $0.label == Origin.steps }
+                if let origin = row.steps {
+                    StepList(origin.programs)
+                } else {
+                    RowBody(label: row.label, value: row.cut, second: row.second?.text, mono: row.mono, color: Theme.Ink.secondary,
+                            column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
+                            isOpen: open, spoken: Self.spoken(row, isOpen: open),
+                            isFocused: focused == .fold(.claim(row.label)), isCommand: row.isCommand) { showAll(row) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, start)
-            .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
-            NameText(CardText.claimsLine(relay)).textRole(.note)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, start)
+        .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
     }
 
     static func spoken(_ row: ClaimRow, isOpen: Bool) -> String {
-        if let origin = row.origin { return "\(CardText.spokenClaim) \(origin.spoken)" }
-        return "\(CardText.spokenClaim) \(row.label), \(isOpen ? row.value.text : row.cut.shown)"
+        // A command is read whole: only its picture is folded.
+        [CardText.spokenClaim + " " + row.label, isOpen || row.isCommand ? row.value.text : row.cut.shown, row.second?.text].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+/// The rows of `ClaimGroup` where nothing else has details: the steps and the whole command line stay
+/// behind the same link as on the card.
+public struct ReportedDetails: View {
+    private let rows: [ClaimRow]
+    @State private var showsDetails = false
+    @State private var open: Set<String> = []
+
+    public init(_ rows: [ClaimRow]) { self.rows = rows }
+
+    public var body: some View {
+        let shown = rows.filter { showsDetails || !$0.detail }
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if !shown.isEmpty { ClaimGroup(shown, isOpen: { showsDetails || open.contains($0.label) }, showAll: { open.insert($0.label) }) }
+            if rows.contains(where: \.detail) {
+                CardLink(text: showsDetails ? CardText.hideDetails : CardText.showDetails, chevron: showsDetails) { showsDetails.toggle() }
+            }
+        }
     }
 }
 
 /// The message of a commit or a tag, on its own surface and always with its label, so it cannot
 /// pass as a row of ours. It is folded after 6 drawn lines.
 public struct MessageBlock: View {
-    /// More than a screen can draw in 6 lines.
-    private static let headCharacters = 3000
-    @Environment(\.dynamicTypeSize) private var size
     private let lines: [String]
     private let isOpen: Bool
     private let isFocused: Bool
     private let showAll: () -> Void
-    @State private var wholeHeight: CGFloat = 0
-    @State private var oneLine: CGFloat = 0
-    @State private var twoLines: CGFloat = 0
 
     public init(_ lines: [String], isOpen: Bool = false, isFocused: Bool = false, showAll: @escaping () -> Void = {}) {
         self.lines = lines
@@ -409,26 +424,61 @@ public struct MessageBlock: View {
         CheckedSurface {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Message").textRole(.note)
-                if isOpen { LongText(lines: lines).textRole(.value) } else { folded }
-                if !isOpen, hidden > 0 {
-                    CardLink(text: CardText.moreLines(hidden), isFocused: isFocused, action: showAll).padding(.top, 2)
-                }
+                FoldedText(lines, limit: CardModel.foldedLines, role: .value, isOpen: isOpen, isFocused: isFocused, showAll: showAll)
             }
             .modifier(CopyMenu(text: lines.joined(separator: "\n")))
             .padding(Theme.rowPadding)
         }
     }
+}
 
-    private var firstLines: String { lines.prefix(CardModel.foldedLines).joined(separator: "\n") }
+/// A text that folds after some drawn lines, with a link that says how many more there are.
+struct FoldedText: View {
+    /// More than a screen can draw in 6 lines.
+    private static let headCharacters = 3000
+    @Environment(\.dynamicTypeSize) private var size
+    private let lines: [String]
+    private let limit: Int
+    private let role: TextRole
+    private let mono: Bool
+    private let color: Color?
+    private let isOpen: Bool
+    private let isFocused: Bool
+    private let showAll: () -> Void
+    @State private var wholeHeight: CGFloat = 0
+    @State private var oneLine: CGFloat = 0
+    @State private var twoLines: CGFloat = 0
+
+    init(_ lines: [String], limit: Int, role: TextRole, mono: Bool = false, color: Color? = nil, isOpen: Bool, isFocused: Bool, showAll: @escaping () -> Void) {
+        self.lines = lines
+        self.limit = limit
+        self.role = role
+        self.mono = mono
+        self.color = color
+        self.isOpen = isOpen
+        self.isFocused = isFocused
+        self.showAll = showAll
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if isOpen { LongText(lines: lines).textRole(role, mono: mono, color: color) } else { folded }
+            if !isOpen, hidden > 0 {
+                CardLink(text: CardText.moreLines(hidden), isFocused: isFocused, action: showAll).padding(.top, 2)
+            }
+        }
+    }
+
+    private var firstLines: String { lines.prefix(limit).joined(separator: "\n") }
     private var head: String { String(firstLines.prefix(Self.headCharacters)) }
 
     private var drawnHead: String { LongText.breakable(head, over: size.isAccessibilitySize ? 12 : 24) }
 
     private var folded: some View {
         Text(verbatim: drawnHead)
-            .textRole(.value)
+            .textRole(role, mono: mono, color: color)
             .accessibilityLabel(Text(verbatim: head))
-            .lineLimit(CardModel.foldedLines)
+            .lineLimit(limit)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(alignment: .top) {
                 // Lines that wrap count too, so this measures the drawn text.
@@ -439,7 +489,7 @@ public struct MessageBlock: View {
                     Text(verbatim: "X").onGeometryChange(for: CGFloat.self) { $0.size.height } action: { oneLine = $0 }
                     Text(verbatim: "X\nX").onGeometryChange(for: CGFloat.self) { $0.size.height } action: { twoLines = $0 }
                 }
-                .textRole(.value)
+                .textRole(role, mono: mono)
                 .hidden()
             }
     }
@@ -448,13 +498,13 @@ public struct MessageBlock: View {
     private var hidden: Int {
         // Two lines are a little more than twice as high as one.
         let step = twoLines - oneLine
-        return Self.hiddenLines(of: lines.count, drawn: step > 0 ? Int(((wholeHeight - oneLine) / step).rounded()) + 1 : 0,
-                         measured: head.count, of: firstLines.count)
+        return Self.hiddenLines(of: lines.count, limit: limit, drawn: step > 0 ? Int(((wholeHeight - oneLine) / step).rounded()) + 1 : 0,
+                                measured: head.count, of: firstLines.count)
     }
 
-    static func hiddenLines(of count: Int, drawn: Int, measured: Int, of characters: Int) -> Int {
+    static func hiddenLines(of count: Int, limit: Int, drawn: Int, measured: Int, of characters: Int) -> Int {
         let drawnAll = measured < characters ? drawn * characters / max(measured, 1) : drawn
-        return max(0, count - CardModel.foldedLines) + max(0, drawnAll - CardModel.foldedLines)
+        return max(0, count - limit) + max(0, drawnAll - limit)
     }
 }
 #endif

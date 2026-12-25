@@ -70,9 +70,10 @@ extension CardModel {
         out += times.filter(\.isEnabled).map { .time($0.seconds) }
         out += grants.filter(\.isShown).compactMap(\.notice?.toggle).filter(\.isEnabled).map { .toggle($0.danger) }
         if message.count > Self.foldedLines, !isOpen(.message) { out.append(.fold(.message)) }
+        if (files?.count ?? 0) > ChangedFilesView.folded, !isOpen(.files) { out.append(.fold(.files)) }
         out += checked.filter { $0.value.isCut && !isOpen(.checked($0.label)) }.map { .fold(.checked($0.label)) }
         if trustLink != nil { out.append(.trust) }
-        out += claims.filter { $0.cut.isCut && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
+        out += claims.filter { ($0.isCommand ? $0.value.text.count > 150 : $0.cut.isCut) && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
         if hasDetails { out.append(.details) }
         if footer.link != nil { out.append(.unexpected) }
         return out + footer.buttons.filter(\.isReady).map { .button($0.action) }
@@ -294,7 +295,7 @@ public struct ApprovalCardView<Extra: View>: View {
         return s
     }
 
-    private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil || model.gitLine != nil }
+    private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil }
     private var hasMiddle: Bool { openedSubject != nil || model.from != nil || hasChecked || model.reason != nil || !model.claims.isEmpty || model.hasDetails }
 
     private var scrollingPart: some View {
@@ -303,16 +304,17 @@ public struct ApprovalCardView<Extra: View>: View {
                 VStack(alignment: .leading, spacing: Theme.Size.blockGap) {
                     if isCompact { top }
                     if let s = openedSubject { subject(s) }
+                    if hasChecked { checked }
+                    // In a commit the text and the files come first.
                     if let from = model.from {
                         VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
                             GroupHeader(model.fromTitle)
                             FactGroup([from])
                         }
                     }
-                    if hasChecked { checked }
                     if let reason = model.reason { FactGroup([reason], isOpen: { _ in true }) }
                     if !model.claims.isEmpty {
-                        ClaimGroup(model.claims, relay: model.header.relay ?? "", focused: focused,
+                        ClaimGroup(model.claims, focused: focused,
                                    isOpen: { model.isOpen(.claim($0.label)) }, showAll: { actions.open(.claim($0.label)) })
                     }
                     if model.hasDetails {
@@ -343,11 +345,13 @@ public struct ApprovalCardView<Extra: View>: View {
                 if !model.message.isEmpty {
                     MessageBlock(model.message, isOpen: model.isOpen(.message), isFocused: focused == .fold(.message)) { actions.open(.message) }
                 }
+                if let files = model.files {
+                    ChangedFilesView(files, isOpen: model.isOpen(.files), isFocused: focused == .fold(.files)) { actions.open(.files) }
+                }
                 if !model.checked.isEmpty || model.trustLink != nil {
                     FactGroup(model.checked, link: model.trustLink, focused: focused, isOpen: { model.isOpen(.checked($0.label)) },
                               showAll: { actions.open(.checked($0.label)) }, openLink: actions.trust)
                 }
-                if let line = model.gitLine { NameText(line).textRole(.note) }
             }
         }
     }

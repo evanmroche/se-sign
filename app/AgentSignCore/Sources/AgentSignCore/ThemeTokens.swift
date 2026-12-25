@@ -138,6 +138,14 @@ public enum Symbols: String, CaseIterable, Sendable {
     case camera
     case pushService = "cloud"
 
+    // What a commit does to a file.
+    case addedFile = "plus.square"
+    case changedFile = "pencil"
+    case deletedFile = "minus.square"
+    case executable = "play.square"
+    case link
+    case submodule = "shippingbox"
+
     // Pages and lists.
     case history = "clock.arrow.circlepath"
     case requests = "list.bullet"

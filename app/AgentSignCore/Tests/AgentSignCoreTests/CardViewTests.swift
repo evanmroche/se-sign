@@ -213,10 +213,10 @@ final class CardViewTests: XCTestCase {
     }
 
     func testTheCountOfHiddenLines() {
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 3, drawn: 4, measured: 10, of: 10), 0)
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 200, drawn: 6, measured: 10, of: 10), 194)
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 1, drawn: 9, measured: 10, of: 10), 3)
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 1, drawn: 50, measured: 3000, of: 6000), 94)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 3, limit: 6, drawn: 4, measured: 10, of: 10), 0)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 200, limit: 6, drawn: 6, measured: 10, of: 10), 194)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 1, limit: 6, drawn: 9, measured: 10, of: 10), 3)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 1, limit: 6, drawn: 50, measured: 3000, of: 6000), 94)
     }
 
     func testFingerprintsAndHashesBreakInOnePlace() {
@@ -230,8 +230,7 @@ final class CardViewTests: XCTestCase {
     func testTheOrderOfVoiceOver() throws {
         let d = draw(checks.login())
         let order = ["SSH login, build-vm", "Log in to an unknown host as root", "Unknown host key. ", "I expect a new host", "From, dev on build-vm", "Host key, ", "Trust this key…",
-                     "Reported details", "Reported: Host, server", "Reported: started by Claude Code, which used ssh to log in.",
-                     "A program on build-vm can change these.", "Show details", "48 seconds left", "Deny", "Approve login"]
+                     "Reported details", "Reported: Agent, Claude Code, ~/project", "Reported: Host, server", "Show details", "48 seconds left", "Deny", "Approve login"]
         var from = 0
         for text in order {
             let i = try XCTUnwrap(d.elements[from...].firstIndex { $0.label.hasPrefix(text) }, "\(text) is missing, or comes too early: \(d.elements.map(\.label))")

@@ -1,34 +1,6 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// Which program asked: its name, and what it did in plain words. Only `ClaimGroup` draws it, because
-/// a program can change its name.
-struct StartedByView: View {
-    @Environment(\.dynamicTypeSize) private var size
-    private let origin: Origin
-    private let whole: Bool
-
-    /// `whole`: a long name is not cut.
-    init(_ origin: Origin, whole: Bool = false) {
-        self.origin = origin
-        self.whole = whole
-    }
-
-    var body: some View {
-        // Gray as every claim: in black it would look like something that this device checked.
-        let gray = Theme.Ink.secondary
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Space.s))
-        layout {
-            Image(origin.main == .notKnown ? .unknown : .program).textRole(.value, color: gray)
-            VStack(alignment: .leading, spacing: 2) {
-                LongText(origin.name(whole: whole)).textRole(.value, color: gray).fontWeight(.medium)
-                NameText(origin.did).textRole(.note)
-            }
-        }
-    }
-}
-
 /// Every program between the first one and the request, from top to bottom. A thin line joins the
 /// numbers.
 struct StepList: View {

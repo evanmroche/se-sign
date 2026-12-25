@@ -303,6 +303,7 @@ public final class RequestController: ObservableObject {
         attempt = nil
         sent = .approve
         if review?.kind == .access { state.accessUntil = SSHCertificate.end(of: signature) }
+        state.signedID = request.flatMap { GitObjectID.of($0, signature: signature) }
         state.phase = .sending(.approve)
         do {
             settle(try await services.relay.answer(requestID, approve: true, signature: signature))

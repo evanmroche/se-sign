@@ -96,6 +96,21 @@ public struct SampleState: Equatable {
     card.git.longsubject both off
     card.git.subjectblank both yes
     card.git.remote both yes
+    card.files.one both yes
+    card.files.kinds both yes
+    card.files.small iphone yes
+    card.files.many both yes
+    card.files.many.open both yes
+    card.files.long both yes
+    card.files.long.open both yes
+    card.files.hostile both yes
+    card.files.first both yes
+    card.files.merge both yes
+    card.files.details both yes
+    card.files.none both yes
+    card.files.toomany both yes
+    card.files.mismatch both yes
+    phase.approved.commitid both no
     card.login.trusted both yes
     card.login.details both yes
     card.login.hostcheck both yes
@@ -118,13 +133,16 @@ public struct SampleState: Equatable {
     card.access.phone.8h.on iphone yes
     card.access.desk mac yes
     card.access.desk.8h mac off
-    card.startedby.agent both yes
-    card.startedby.script both yes
-    card.startedby.shell both yes
-    card.startedby.unknown both yes
-    card.startedby.steps both yes
-    card.startedby.hostile both yes
-    card.startedby.long both yes
+    card.agent.command both yes
+    card.agent.shell both yes
+    card.agent.folder both yes
+    card.agent.long both yes
+    card.agent.details both yes
+    card.agent.hostile both yes
+    card.agent.program both yes
+    card.agent.none both yes
+    card.agent.longname both yes
+    card.agent.steps both no
     card.others both yes
     card.nocaller both yes
     card.more both yes
@@ -295,6 +313,7 @@ public struct SampleState: Equatable {
     detail.history.500 iphone no
     detail.history.old iphone no
     detail.history.entry iphone no
+    detail.history.commit iphone no
     detail.unexpected iphone no
     detail.unexpected.login iphone no
     detail.unexpected.git iphone no
