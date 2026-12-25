@@ -130,7 +130,7 @@ public struct PairingLink: Equatable, Sendable {
         for item in c.queryItems ?? [] { q[item.name] = item.value }
         guard let v = q["v"] else { throw WireError("pairing link has no version") }
         guard v == "1" else { throw WireError("unsupported pairing link version") }
-        // The name becomes the certificate principal, so it is kept simple (security review M3).
+        // The name becomes the certificate principal, so it is kept simple.
         guard let name = q["name"], KeyNames.isValidRelayName(name) else {
             throw WireError("pairing link name must be 1 to 32 of a-z, 0-9, and -")
         }
