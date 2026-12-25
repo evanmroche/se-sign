@@ -113,7 +113,7 @@ public enum FleetText {
         // The release.
         switch f.release {
         case .noSigners: return Line(kind: .noSigners, tone: .notice, title: "Updates are off", sentence: "The list of trusted signers is missing.", command: install)
-        case .unavailable: return Line(kind: .unavailable, tone: .notice, title: "This Mac cannot update itself", sentence: notInstalled, command: install)
+        case .unavailable: return Line(kind: .unavailable, tone: .notice, title: "This Mac cannot update itself", sentence: "It was not installed from a release.", command: install)
         case .checking where !runs: return Line(kind: .checking, tone: .busy, title: "Checking for updates")
         // After a restart, an update that goes on, or that just ended, says more.
         case .unchecked where f.target == nil || !(open.isEmpty ? isNew : f.started):
@@ -196,7 +196,7 @@ public enum FleetText {
         return Line(kind: .current, tone: .ok, title: upToDate, sentence: old.map { "The last check was \(time.moment($0))." } ?? "")
     }
 
-    private static let install = "./install.sh --mac", notInstalled = "It was not installed from a release."
+    private static let install = "./install.sh --mac"
 
     /// "Agent Sign tries again at 10:05. ". Empty with no time that is still to come.
     private static func at(_ what: String, _ next: Date?, _ time: ListTime) -> String {
@@ -284,7 +284,8 @@ public enum FleetText {
         }
 
         if p.kind == .mac, f.release == .unavailable {
-            return Row(.notice, "Cannot update itself", "\(notInstalled) \(Line.commandLead)", command: install)
+            // The line above has the command.
+            return Row(.notice, "Cannot update itself")
         }
 
         switch p.phase {
@@ -538,7 +539,10 @@ public enum FleetText {
 
     /// The first part that needs a person. Its row is open when the page appears.
     static func firstThatNeedsYou(_ f: FleetSnapshot, _ time: ListTime) -> PartSnapshot? {
-        f.parts.first { [.notice, .danger].contains(row($0, in: f, time).tone) }
+        f.parts.first { p in
+            let row = row(p, in: f, time)
+            return [.notice, .danger].contains(row.tone) && (row.sentence != nil || !row.buttons.isEmpty)
+        }
     }
 
     // MARK: - The switch
