@@ -541,7 +541,6 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(early.notices.map(\.fact), ["Refused: the login does not say which server it is for"])
         XCTAssertNil(early.reason)
         XCTAssertTrue(early.hasDetails)
-        XCTAssertEqual(early.footer.keys, "Click the card to use Return or Esc.")
         XCTAssertEqual(early.claims.map(\.label), ["Agent"])
         XCTAssertNil(card(checks.git(Data("hi".utf8))).act)
         // The content that was on the screen stays, with the reason over it.
@@ -555,7 +554,7 @@ final class CardModelTests: XCTestCase {
         let desk = card(checks.git(Data("hi".utf8)), .refused, .mac) { $0.hasKeyboard = true }
         XCTAssertEqual(desk.footer.buttons.map(\.action), [.deny])
         XCTAssertEqual(desk.footer.returnKey, .deny)
-        XCTAssertEqual(desk.footer.keys, "Return and Esc deny.")
+        XCTAssertEqual(desk.footer.buttons.map(\.keys), [[.esc, .enter]])
     }
 
     /// A label has room for 11 characters. A monospaced value has its label above it.
@@ -658,23 +657,34 @@ final class CardModelTests: XCTestCase {
     // MARK: The desk
 
     func testDeskKeys() {
-        let plain = checks.login(pins: [fp: "web-01"]), danger = checks.login()
+        let plain = checks.login(pins: [fp: "web-01"]), danger = checks.login(), refused = checks.login { $0.binds = [] }
         let click: (inout CardState) -> Void = { $0.hasKeyboard = true }
-        XCTAssertEqual(card(plain, .ready, .mac).footer.keys, "Click the card to use Return and Esc.")
+        func keys(_ m: CardModel) -> [[CardModel.Button.Key]] { m.footer.buttons.map(\.keys) }
+        // Only while the card has the keyboard.
+        XCTAssertEqual(keys(card(plain, .ready, .mac)), [[], []])
         XCTAssertNil(card(plain, .ready, .mac).footer.returnKey)
+        XCTAssertEqual(keys(card(plain, .ready, .mac, change: click)), [[.esc], [.enter]])
         XCTAssertEqual(card(plain, .ready, .mac, change: click).footer.returnKey, .approve)
+        // The sign is there while the button waits, and Return does nothing yet.
+        XCTAssertEqual(keys(card(plain, .notReady, .mac, change: click)), [[.esc], [.enter]])
         XCTAssertNil(card(plain, .notReady, .mac, change: click).footer.returnKey)
-        XCTAssertEqual(card(plain, .notReady, .mac) { $0.typing = true }.footer.keys, "Stop typing to answer.")
+        XCTAssertEqual(card(plain, .notReady, .mac) { $0.typing = true; $0.waiting = 2 }.footer.right, "Stop typing to answer.")
         XCTAssertEqual(card(plain, .notReady, .mac).footer.buttons.map(\.isReady), [false, false])
         XCTAssertEqual(card(plain, .notReady).footer.buttons.map(\.isReady), [true, false], "Deny works at once on the iPhone")
         // Return never approves a card with a switch, also when every switch is on.
         let on = card(danger, .ready, .mac) { $0.hasKeyboard = true; $0.choices.set(.unknownHost, true) }
         XCTAssertEqual(on.approve?.isReady, true)
         XCTAssertNil(on.footer.returnKey)
-        XCTAssertEqual(on.footer.keys, "Esc denies.")
+        XCTAssertEqual(keys(on), [[.esc], []])
         XCTAssertEqual(card(plain, .pin(.first), .mac, change: click).footer.returnKey, .unlock)
+        XCTAssertEqual(keys(card(plain, .pin(.first), .mac, change: click)), [[.esc], [.enter]])
         XCTAssertEqual(card(plain, .pin(.blocked), .mac, change: click).footer.buttons.map(\.action), [.deny])
-        XCTAssertNil(card(plain).footer.keys)
+        XCTAssertEqual(keys(card(plain, .pin(.blocked), .mac, change: click)), [[.esc]])
+        XCTAssertEqual(keys(card(refused, .ready, .mac, change: click)), [[.esc, .enter]])
+        XCTAssertEqual(card(refused, .ready, .mac, change: click).footer.returnKey, .deny)
+        XCTAssertEqual(keys(card(plain, change: click)), [[], []], "an iPhone has none")
+        XCTAssertEqual(CardText.keyHint([.esc, .enter]), "Press Escape or Return.")
+        XCTAssertEqual(CardText.keyHint([]), "")
     }
 
     // MARK: Time and memory

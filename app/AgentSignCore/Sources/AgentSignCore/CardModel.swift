@@ -292,6 +292,9 @@ public struct CardModel: Equatable {
         public var spoken: String
         public var look: Look
         public var isReady: Bool
+        /// The keys that press it while the desk card has the keyboard, for a small sign on it.
+        public var keys: [Key] = []
+        public enum Key: String, Sendable { case esc, enter }
         /// Only on Approve. The view leaves it out when there is no room.
         public var symbol: String?
         /// Fixed, whatever the text says.
@@ -340,8 +343,6 @@ public struct CardModel: Equatable {
         public var result: Result?
         public var buttons: [Button] = []
         public var link: String?
-        /// The last line of the desk card: the keys that work now.
-        public var keys: String?
         /// What Return does now. Nil: nothing.
         public var returnKey: Button.Action?
         /// Seconds until the card closes by itself. Nil: it stays.
@@ -644,6 +645,7 @@ public struct CardModel: Equatable {
     var toggles: [Switch] { (notices + grants.filter(\.isShown).compactMap(\.notice)).compactMap(\.toggle) }
 
     private func right(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase) -> String? {
+        if s.typing { return CardText.stopTyping }
         if phase == .ready || phase == .notReady {
             if !s.choices.warningsSeen, pinnedLine != nil { return CardText.readWarning }
             if subjectUnread(s) { return v?.kind == .tag ? CardText.readTagName : CardText.readSubject }
@@ -709,23 +711,21 @@ public struct CardModel: Equatable {
     }
 
     private func addKeys(_ f: inout Footer, _ s: CardState, _ phase: RequestPhase) {
-        let keys: CardText.DeskKeys
-        if s.typing, phase.showsTime { f.keys = CardText.stopTyping; return }
+        guard s.hasKeyboard else { return }
+        // What Return is for. The button can still be off.
+        let enter: Button.Action?
         switch phase {
-        case .notReady, .ready:
-            keys = toggles.isEmpty ? .returnAndEsc : .escOnly
-        case .refused, .changed: keys = .refused
-        case .pin(let step): keys = step.hasField ? .pin : .escOnly
-        case .noYubiKey, .signFailed: keys = .escOnly
+        // Return never approves a card with a switch.
+        case .notReady, .ready: enter = toggles.isEmpty ? .approve : nil
+        case .refused, .changed: enter = .deny
+        case .pin(let step): enter = step.hasField ? .unlock : nil
+        case .noYubiKey, .signFailed: enter = nil
         default: return
         }
-        f.keys = CardText.deskKeys(keys, hasKeyboard: s.hasKeyboard)
-        guard s.hasKeyboard else { return }
-        switch keys {
-        case .returnAndEsc: f.returnKey = f.buttons.contains { $0.action == .approve && $0.isReady } ? .approve : nil
-        case .refused: f.returnKey = s.holds ? nil : .deny
-        case .pin: f.returnKey = s.holds ? nil : .unlock
-        case .escOnly: break
+        for i in f.buttons.indices {
+            let action = f.buttons[i].action
+            f.buttons[i].keys = (action == .deny ? [.esc] : []) + (action == enter ? [.enter] : [])
+            if action == enter, f.buttons[i].isReady, !s.holds { f.returnKey = enter }
         }
     }
 }

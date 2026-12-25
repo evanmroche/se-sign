@@ -153,6 +153,8 @@ public enum Theme {
         public static let groupHeaderGap: CGFloat = 6
         public static let buttonGap: CGFloat = 10
         public static let timeButtonGap: CGFloat = 8
+        /// Room in a button for the sign of a key, on the Mac.
+        public static let keyRoom: CGFloat = 24
         /// The least height of the part of the card that scrolls. With less room, everything
         /// between the header and the footer scrolls.
         public static let cardMiddle: CGFloat = 88
@@ -167,7 +169,7 @@ public enum Theme {
         public static let cardWidth: CGFloat = 460, smallPanelWidth: CGFloat = 360, trustSheetWidth: CGFloat = 440
         public static let button: CGFloat = 36, timeButton: CGFloat = 32
         public static let hitArea: CGFloat = 28
-        public static let footerMin: CGFloat = 82
+        public static let footerMin: CGFloat = 74
         public static let switchTrack = CGSize(width: 38, height: 22)
         #else
         public static let leadGap: CGFloat = 11

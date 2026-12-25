@@ -253,7 +253,7 @@ final class DeskCardControllerTests: XCTestCase {
         click(c) { c.clickedCard() }
         XCTAssertEqual(wantedKeyboard, [true])
         XCTAssertEqual(c.focus, .button(.deny))
-        XCTAssertEqual(c.model.footer.keys, "Return approves. Esc denies.")
+        XCTAssertEqual(c.model.footer.buttons.map(\.keys), [[.esc], [.enter]])
         now += 0.4
         c.key(.enter)
         c.key(.escape)
@@ -292,7 +292,7 @@ final class DeskCardControllerTests: XCTestCase {
         let c = make(commit())
         for k in [DeskCardController.Key.enter, .escape, .space] { c.key(k) }
         XCTAssertEqual(answers, [])
-        XCTAssertEqual(c.model.footer.keys, "Click the card to use Return and Esc.")
+        XCTAssertEqual(c.model.footer.buttons.map(\.keys), [[], []])
     }
 
     func testReturnAndEsc() {
@@ -324,7 +324,7 @@ final class DeskCardControllerTests: XCTestCase {
         c.actions.set(.unknownHost, true)
         wait(c, 1)
         XCTAssertTrue(c.model.approve!.isReady)
-        XCTAssertEqual(c.model.footer.keys, "Esc denies.")
+        XCTAssertEqual(c.model.footer.buttons.map(\.keys), [[.esc], []])
         c.key(.enter)
         XCTAssertEqual(answers, [])
         c.key(.escape)
@@ -523,8 +523,8 @@ final class DeskCardControllerTests: XCTestCase {
         XCTAssertFalse(w.panel.canBecomeKey)
         XCTAssertTrue(screen.contains(w.panel.frame), "\(w.panel.frame)")
         XCTAssertEqual(w.panel.title, "Approval: \(c.model.oneLine)")
-        // Deny is at the left in the footer: over the line for the keys.
-        let y = Theme.Size.cardPadding + 15 + Theme.Space.s + Theme.Size.button / 2
+        // Deny is at the left, at the end of the card.
+        let y = Theme.Size.cardPadding + Theme.Size.button / 2
         send(w.panel, .leftMouseDown, CGPoint(x: 120, y: y))
         send(w.panel, .leftMouseUp, CGPoint(x: 120, y: y))
         XCTAssertEqual(answers, [.denied])
@@ -540,7 +540,7 @@ final class DeskCardControllerTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         wantedKeyboard = []
         c.onKeyboard = { self.wantedKeyboard.append($0) }
-        let y = Theme.Size.cardPadding + 15 + Theme.Space.s + Theme.Size.button / 2
+        let y = Theme.Size.cardPadding + Theme.Size.button / 2
         for x in [120.0, 340] {
             send(w.panel, .leftMouseDown, CGPoint(x: x, y: y))
             send(w.panel, .leftMouseUp, CGPoint(x: x, y: y))

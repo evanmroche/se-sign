@@ -725,25 +725,13 @@ public enum CardText {
         }
     }
 
-    // MARK: The last line of the desk card
+    // MARK: The keys of the desk card
 
     public static let stopTyping = "Stop typing to answer."
 
-    public enum DeskKeys: Equatable, Sendable {
-        case returnAndEsc, escOnly, refused, pin
-    }
-
-    public static func deskKeys(_ k: DeskKeys, hasKeyboard: Bool) -> String {
-        switch (k, hasKeyboard) {
-        case (.returnAndEsc, false): return "Click the card to use Return and Esc."
-        case (.returnAndEsc, true): return "Return approves. Esc denies."
-        case (.escOnly, false): return "Click the card to use Esc."
-        case (.escOnly, true): return "Esc denies."
-        case (.refused, false): return "Click the card to use Return or Esc."
-        case (.refused, true): return "Return and Esc deny."
-        case (.pin, false): return "Click the field to type the PIN."
-        case (.pin, true): return "Return unlocks. Esc denies."
-        }
+    /// For VoiceOver, on a button that a key presses.
+    static func keyHint(_ keys: [CardModel.Button.Key]) -> String {
+        keys.isEmpty ? "" : "Press \(keys.map { $0 == .esc ? "Escape" : "Return" }.joined(separator: " or "))."
     }
 
     // MARK: Banners
