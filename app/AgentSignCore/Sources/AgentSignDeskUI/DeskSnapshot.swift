@@ -21,6 +21,8 @@ public struct DeskSnapshot: Equatable {
     public var access: [Access]
     /// Newest last. At most `maxRecent`.
     public var recent: [Recent]
+    /// What this Mac did, newest first. It is on disk, so a restart keeps it.
+    public var history: [HistoryEntry]
     /// True after the first poll.
     public var polled: Bool
     /// The result of the last key change.
@@ -34,7 +36,7 @@ public struct DeskSnapshot: Equatable {
 
     public init(device: String = "mac-desk", version: String = "", relays: [RelayInfo] = [], keys: [KeyInfo] = [],
                 yubiKey: YubiKeyInfo = YubiKeyInfo(), hosts: [HostInfo] = [], waiting: [Waiting] = [], access: [Access] = [],
-                recent: [Recent] = [], polled: Bool = false, keyMessage: String? = nil, keyBusy: Bool = false,
+                recent: [Recent] = [], history: [HistoryEntry] = [], polled: Bool = false, keyMessage: String? = nil, keyBusy: Bool = false,
                 unreadableFile: String? = nil, fleet: FleetSnapshot = FleetSnapshot()) {
         self.device = device
         self.version = version
@@ -45,6 +47,7 @@ public struct DeskSnapshot: Equatable {
         self.waiting = waiting
         self.access = access
         self.recent = recent
+        self.history = history
         self.polled = polled
         self.keyMessage = keyMessage
         self.keyBusy = keyBusy
@@ -69,9 +72,15 @@ public struct DeskSnapshot: Equatable {
         public var unpaired: Bool
         /// The relay does not have the newest key list yet.
         public var keysStale: Bool
+        /// The names of the keys that it does not have as they are now. nil: not known.
+        public var unsentKeys: [String]?
+        /// The name of this Mac there. nil: paired before the desk stored it.
+        public var device: String?
+        public var paired: Date?
 
         public init(name: String, url: String, rk: String, reachable: Bool? = nil, viaLocal: Bool = false, lastAnswer: Date? = nil,
-                    problem: String? = nil, unpaired: Bool = false, keysStale: Bool = false) {
+                    problem: String? = nil, unpaired: Bool = false, keysStale: Bool = false,
+                    unsentKeys: [String]? = nil, device: String? = nil, paired: Date? = nil) {
             self.name = name
             self.url = url
             self.rk = rk
@@ -81,6 +90,9 @@ public struct DeskSnapshot: Equatable {
             self.problem = problem
             self.unpaired = unpaired
             self.keysStale = keysStale
+            self.unsentKeys = unsentKeys
+            self.device = device
+            self.paired = paired
         }
 
         public var reachText: String {
@@ -153,10 +165,16 @@ public struct DeskSnapshot: Equatable {
         public var id: String { fingerprint }
         public var fingerprint: String
         public var name: String
+        /// nil: trusted before this version.
+        public var trusted: Date?
+        /// The relay whose request it was trusted on, if any.
+        public var relay: String?
 
-        public init(fingerprint: String, name: String) {
+        public init(fingerprint: String, name: String, trusted: Date? = nil, relay: String? = nil) {
             self.fingerprint = fingerprint
             self.name = name
+            self.trusted = trusted
+            self.relay = relay
         }
     }
 

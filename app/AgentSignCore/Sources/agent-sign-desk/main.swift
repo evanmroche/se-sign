@@ -420,7 +420,7 @@ func startApp(showWindow: Bool) -> Never {
         if updater.crashedBefore != nil { fleet.retry(FleetPlan.deskID) }
         fleet.updateAll()
     }
-    let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet)
+    let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet, store: store)
     let window = DeskWindowController(model: state.model)
     let menu = MenuBarController(model: state.model, iconDir: store.dir, openWindow: { window.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() })

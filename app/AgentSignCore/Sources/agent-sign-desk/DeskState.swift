@@ -16,6 +16,13 @@ final class DeskState {
     private let agentSocket: String
     private var reachable: [String: Bool] = [:]
     private var agentReading = false
+    private var diskReading = false
+    private var historyStamp: Date?
+    /// The number of YubiKeys at the last read of the serial. nil: read it at the next chance.
+    private var serialFor: Int?
+    private var serialReading = false
+    /// For tests: replaces ykman. Off the main thread.
+    var readSerial: @Sendable () -> String? = { try? YubiKeyManager.serial() }
 
     init(store: DeskStore, agentSocket: String = "") {
         self.store = store
@@ -27,7 +34,69 @@ final class DeskState {
         model.actions.prepareDeleteFromYubiKey = { [unowned self] in await prepareDeleteFromYubiKey($0) }
         model.actions.perform = { [unowned self] in await perform($0, typed: $1, pin: $2) }
         model.actions.createMacKey = { [unowned self] in await createMacKey(kind: $0, label: $1) }
+        model.actions.pair = { [unowned self] in await pair($0, device: $1) }
+        model.actions.removeRelay = { [unowned self] in await removeRelay($0) }
+        model.actions.sendKeys = { [unowned self] in await sendKeys($0) }
+        model.actions.setDeviceName = { [unowned self] name in edit { try store.setDevice(name) } }
+        model.actions.trustHost = { [unowned self] fp, name in edit { try store.trust(fp, as: name) } }
+        model.actions.renameHost = { [unowned self] fps, name in edit { try store.renameHost(fps, to: name) } }
+        model.actions.removeHost = { [unowned self] fps in edit { try store.removeHosts(fps) } }
+        model.actions.exportHistory = { CardText.export(store.history.entries(), withKey: true) }
+        model.actions.readYubiKey = { [unowned self] in
+            serialFor = nil
+            refresh()
+        }
         refresh()
+    }
+
+    /// Reads the history, when it changed, and asks for the state of the keys, off the main thread.
+    private func refreshFromDisk() {
+        guard !diskReading else { return }
+        diskReading = true
+        let store = store, last = historyStamp
+        Task.detached { () async -> Void in
+            let stamp = store.history.stamp, dead = store.deadKeys()
+            let entries = stamp != last ? store.history.entries() : nil
+            await MainActor.run {
+                self.diskReading = false
+                self.historyStamp = stamp
+                self.dead = dead
+                if let entries { self.model.set(\.history, entries) }
+                self.showKeys()
+            }
+        }
+    }
+
+    private var dead: Set<String> = []
+
+    private func showKeys() {
+        model.set(\.keys, store.keys.map {
+            .init(name: $0.name, fingerprint: (try? SSHPublicKey(line: $0.line))?.fingerprint ?? "?", publicKey: $0.line,
+                  isEnclave: $0.isEnclave, protection: $0.protectionText, dead: dead.contains($0.name))
+        })
+    }
+
+    /// Reads the serial once after a YubiKey came or went. Not while the desk works on a request:
+    /// ykman and the ssh-agent cannot use the YubiKey at the same time.
+    private func refreshSerial(_ count: Int) {
+        guard serialFor != count, !serialReading else { return }
+        guard count == 1 else {
+            serialFor = count
+            model.set(\.yubiKey.serial, nil)
+            return
+        }
+        guard PollGate.shared.isIdle, YubiKeyManager.ykman != nil else { return }
+        serialReading = true
+        serialFor = count
+        let read = readSerial
+        Task.detached { () async -> Void in
+            let serial = read()
+            await MainActor.run {
+                self.serialReading = false
+                // Another YubiKey can be there since then.
+                if self.serialFor == 1 { self.model.set(\.yubiKey.serial, serial) }
+            }
+        }
     }
 
     /// Reads the agent's keys off the main thread: the agent can wait for a YubiKey touch.
@@ -52,18 +121,68 @@ final class DeskState {
     /// key change runs at a time: a second click while one runs does nothing (keyBusy is set
     /// on the main actor before the first await, so two clicks cannot both pass).
     private func change(_ work: @escaping @Sendable () async throws -> DeskKeyManager.Outcome) async -> String {
-        guard !model.snapshot.keyBusy else { return Self.busyText }
+        let text: String
+        switch await alone(work) {
+        case .success(let o): text = o.text
+        case .failure(let e as NotNow): return e.description
+        case .failure(let e): text = "\(e)"
+        }
+        model.set(\.keyMessage, text)
+        return text
+    }
+
+    /// Nothing was started.
+    private struct NotNow: Error, CustomStringConvertible { let description: String }
+
+    /// Runs `work` off the main thread, with no other change of the keys or the relays, and reads
+    /// everything again.
+    private func alone<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async -> Result<T, Error> {
+        guard !model.snapshot.keyBusy else { return .failure(NotNow(description: Self.busyText)) }
         // An update must not replace the app in the middle of a key change.
-        guard PollGate.shared.enterKeyChange() else { return "An update is replacing the app. Try again after the restart." }
+        guard PollGate.shared.enterKeyChange() else {
+            return .failure(NotNow(description: "An update is replacing the app. Try again after the restart."))
+        }
         defer { PollGate.shared.leaveKeyChange() }
         model.set(\.keyBusy, true)
-        let text = await Task.detached { () async -> String in
-            do { return try await work().text } catch { return "\(error)" }
+        let r = await Task.detached { () async -> Result<T, Error> in
+            do { return .success(try await work()) } catch { return .failure(error) }
         }.value
-        model.set(\.keyMessage, text)
         model.set(\.keyBusy, false)
         refresh()
-        return text
+        return r
+    }
+
+    // MARK: Relays and hosts
+
+    private func pair(_ link: PairingLink, device: String) async -> Result<DeskKeyManager.Paired, PairError> {
+        let m = keyManager
+        let r = await alone { () async throws -> DeskKeyManager.Paired in
+            let p = try await m.pair(link, device: device)
+            _ = await m.syncAfter(p)
+            return p
+        }
+        return r.mapError { $0 as? PairError ?? PairError(.other("\($0)"), "\($0)") }
+    }
+
+    private func removeRelay(_ rk: String) async -> Result<DeskKeyManager.Removal, DeskKeyRules.Refusal> {
+        let m = keyManager, store = store
+        let r = await alone { try await m.remove(DeskKeyRules.relay(rk, in: store.relaysForWrite())) }
+        return r.mapError { $0 as? DeskKeyRules.Refusal ?? DeskKeyRules.Refusal("\($0)") }
+    }
+
+    private func sendKeys(_ rk: String) async -> String? {
+        let m = keyManager
+        switch await alone({ await m.sync(rk: rk) }) {
+        case .success(let r): return r.failed.first?.value ?? (r.synced.isEmpty ? "This Mac is not paired with that relay." : nil)
+        case .failure(let e): return "\(e)"
+        }
+    }
+
+    /// A short change of a file. Returns why it did not work, or nil.
+    private func edit(_ work: () throws -> Void) -> String? {
+        defer { refresh() }
+        do { try work() } catch { return "\(error)" }
+        return nil
     }
 
     /// Runs a confirmed action. Returns the text for the owner.
@@ -118,18 +237,27 @@ final class DeskState {
 
     /// Reads the paired relays, the keys, and the YubiKey again.
     func refresh() {
+        let data = store.data, hosts = store.hosts, now = Date()
+        let lines = Dictionary(store.keys.map { ($0.name, $0.line) }, uniquingKeysWith: { $1 })
         model.set(\.device, store.device)
-        model.set(\.relays, store.relays.map {
-            .init(name: $0.name, url: $0.url.absoluteString, rk: $0.rk, reachable: reachable[$0.rk],
-                  viaLocal: $0.localURL != nil && RelayClient.lastRoute($0.rk) == .local, keysStale: $0.keysStale == true)
+        model.set(\.relays, store.relays.map { r in
+            let up = reachable[r.rk], record = data.relays[r.rk], fault = up == false ? record?.fault : nil
+            return .init(name: r.name, url: r.url.absoluteString, rk: r.rk, reachable: up,
+                         viaLocal: r.localURL != nil && RelayClient.lastRoute(r.rk) == .local, lastAnswer: up == true ? nil : record?.lastAnswer,
+                         problem: fault?.text, unpaired: fault?.trouble(relay: r.name) == .unpaired, keysStale: r.keysStale == true,
+                         unsentKeys: record?.unsentKeys(lines), device: r.device, paired: r.paired)
         })
-        model.set(\.keys, store.keys.map {
-            .init(name: $0.name, fingerprint: (try? SSHPublicKey(line: $0.line))?.fingerprint ?? "?", publicKey: $0.line,
-                  isEnclave: $0.isEnclave, protection: $0.protectionText)
-        })
-        model.set(\.hosts, store.pins.map { .init(fingerprint: $0.key, name: $0.value) }
+        showKeys()
+        let info = hosts.info
+        model.set(\.hosts, hosts.names.map { .init(fingerprint: $0.key, name: $0.value, trusted: info[$0.key]?.trusted, relay: info[$0.key]?.relay) }
             .sorted { ($0.name, $0.fingerprint) < ($1.name, $1.fingerprint) })
-        model.set(\.yubiKey.count, YubiKeyLoader.pluggedInCount())
+        model.set(\.access, OpenAccess.open(data.access, now: now).map { .init(id: $0.id, relay: $0.relay, until: $0.until) })
+        model.set(\.unreadableFile, store.unreadableFile)
+        let count = YubiKeyLoader.pluggedInCount()
+        model.set(\.yubiKey.count, count)
+        model.set(\.yubiKey.hasYkman, YubiKeyManager.ykman != nil)
+        refreshSerial(count)
+        refreshFromDisk()
         refreshAgent()
     }
 

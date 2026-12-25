@@ -26,6 +26,30 @@ public struct DeskActions {
     public var perform: @MainActor (KeyAction, _ typed: String, _ pin: String) async -> String = { _, _, _ in "" }
     public var createMacKey: @MainActor (KeyKind, _ label: String) async -> String = { _, _ in "" }
 
+    // Relays and this Mac. The same functions as on the command line.
+    /// The name is the one that the owner typed for this Mac.
+    public var pair: @MainActor (PairingLink, _ device: String) async -> Result<DeskKeyManager.Paired, PairError> = { _, _ in
+        .failure(PairError(.other(""), ""))
+    }
+    /// Asks the relay to remove this Mac, and removes the relay here whatever it answers.
+    public var removeRelay: @MainActor (_ rk: String) async -> Result<DeskKeyManager.Removal, DeskKeyRules.Refusal> = { _ in
+        .failure(DeskKeyRules.Refusal(""))
+    }
+    /// Sends the key list to one relay. nil: it has it now. Else why not.
+    public var sendKeys: @MainActor (_ rk: String) async -> String? = { _ in nil }
+    /// The name for the next pairings. nil: saved. Else why not. So also for the hosts below.
+    public var setDeviceName: @MainActor (String) -> String? = { _ in nil }
+
+    // Trusted hosts.
+    public var trustHost: @MainActor (_ fingerprint: String, _ name: String) -> String? = { _, _ in nil }
+    public var renameHost: @MainActor (_ fingerprints: [String], _ name: String) -> String? = { _, _ in nil }
+    public var removeHost: @MainActor (_ fingerprints: [String]) -> String? = { _ in nil }
+
+    /// The whole history as text.
+    public var exportHistory: @MainActor () -> String = { "" }
+    /// Reads the serial again. For the settings page: a poll never does it.
+    public var readYubiKey: @MainActor () -> Void = {}
+
     public init() {}
 }
 

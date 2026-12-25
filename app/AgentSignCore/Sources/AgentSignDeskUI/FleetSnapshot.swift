@@ -12,6 +12,8 @@ public struct FleetSnapshot: Equatable {
     public var checkedAt: Date?
     /// When the last update of every part ended.
     public var doneAt: Date?
+    /// How many parts it changed.
+    public var doneParts: Int
     /// "Install updates automatically".
     public var automatic: Bool
     /// In the order of the update. A row never moves.
@@ -31,7 +33,7 @@ public struct FleetSnapshot: Equatable {
     public var phoneNote: String?
 
     public init(release: ReleasePhase = .unchecked, target: ReleaseTarget? = nil, version: String = "", checkedAt: Date? = nil,
-                doneAt: Date? = nil, automatic: Bool = false, parts: [PartSnapshot] = [], otherDevices: [OtherDevice] = [],
+                doneAt: Date? = nil, doneParts: Int = 0, automatic: Bool = false, parts: [PartSnapshot] = [], otherDevices: [OtherDevice] = [],
                 notes: Set<FleetNote> = [], busy: Bool = false, unavailable: String? = nil, installable: String? = nil,
                 summary: String = "", phoneNote: String? = nil) {
         self.release = release
@@ -39,6 +41,7 @@ public struct FleetSnapshot: Equatable {
         self.version = version
         self.checkedAt = checkedAt
         self.doneAt = doneAt
+        self.doneParts = doneParts
         self.automatic = automatic
         self.parts = parts
         self.otherDevices = otherDevices
