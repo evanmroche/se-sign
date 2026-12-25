@@ -127,8 +127,8 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(m.act?.lines, ["Let build-vm log in", "to your servers for 2 minutes"])
         XCTAssertEqual(m.approve?.text, "Approve for 2 min")
         XCTAssertEqual(m.approve?.spoken, "Approve for 2 minutes")
-        XCTAssertEqual(m.grants[0].rows.first?.value.whole, "For about 2 minutes")
-        XCTAssertEqual(m.grants[1].rows.first?.value.whole, "Until about 00:15")
+        XCTAssertEqual(m.grants[0].rows[1].value.whole, "For about 2 minutes")
+        XCTAssertEqual(m.grants[1].rows[1].value.whole, "Until about 00:15")
         XCTAssertEqual(m.grants[4].notice?.sentence, "New logins until about 08:00, on all servers set up for build-vm.")
         XCTAssertEqual(m.checkedTitle, "Set by this Mac")
         XCTAssertEqual(card(checks.cert()).times.map(\.text), ["15 min", "1 h", "4 h", "8 h"])
@@ -254,7 +254,7 @@ final class CardModelTests: XCTestCase {
             for p in CardTextTests.phases {
                 let m = card(v, p) { $0.choices.showDetails = true }
                 let frame = Self.strings(m.header) + Self.strings(m.footer) + m.checked.map(\.label) + m.notices.compactMap(\.toggle?.text)
-                    + [m.checkedTitle, m.claimsTitle, m.gitLine, m.trustLink].compactMap { $0 }
+                    + [m.checkedTitle, m.gitLine, m.trustLink].compactMap { $0 }
                 XCTAssertFalse(frame.contains { $0.contains(mark) }, "\(p): \(frame)")
             }
         }
@@ -265,28 +265,76 @@ final class CardModelTests: XCTestCase {
     func testLoginRows() {
         let known = checks.login(pins: [fp: "web-01"]) { $0.caller?.cmdline = "ssh web-01" }
         XCTAssertEqual(card(known).act?.lines, ["Log in to web-01", "as root"])
-        XCTAssertEqual(card(known).checked, [.init("Host", "web-01", "Matches the key you trust")])
+        let from = CheckedRow("From", "dev on build-vm", "Signed with the key of build-vm")
+        XCTAssertEqual(card(known).checked, [from, .init("Host", "web-01", "Matches the key you trust")])
         XCTAssertEqual(card(known).claims.map(\.label), ["Started by"])
-        XCTAssertEqual(card(known).claims[0].value.text, "claude > bash > ssh, as dev")
+        XCTAssertEqual(card(known).claims[0].value.text, "claude, bash, ssh")
+        XCTAssertEqual(card(known).claims[0].chain?.map(\.text), ["claude", "bash", "ssh"])
         let open = card(known) { $0.choices.showDetails = true }
-        XCTAssertEqual(open.checked.map(\.label), ["Host", "Host key", "User", "Service"])
+        XCTAssertEqual(open.checked.map(\.label), ["From", "Host", "Host key", "User", "Service"])
         XCTAssertEqual(open.claims.map(\.label), ["Started by", "Command"])
         XCTAssertNil(open.trustLink)
         // An alias in the command is normal: a second line, and no notice.
         let alias = card(checks.login(pins: [fp: "web-01"]))
         XCTAssertEqual(alias.level, .routine)
-        XCTAssertEqual(alias.checked[0].second, "You trust this key as web-01")
+        XCTAssertEqual(alias.checked[1].second, "You trust this key as web-01")
         XCTAssertEqual(alias.claims.first, .init("Host", Claim("server")!))
-        XCTAssertEqual(card(known) { $0.trustedNow = true }.checked[0].second, "You trusted this key now")
+        XCTAssertEqual(card(known) { $0.trustedNow = true }.checked[1].second, "You trusted this key now")
 
         let unknown = card(checks.login())
-        XCTAssertEqual(unknown.checked, [.init("Host key", fp, mono: true)])
+        XCTAssertEqual(unknown.checked, [from, .init("Host key", fp, mono: true)])
         XCTAssertEqual(unknown.trustLink, "Trust this key…")
         let other = card(checks.login(pins: ["SHA256:b": "Server", "SHA256:a": "Server", "SHA256:c": "x"]))
-        XCTAssertEqual(other.checked.map(\.label), ["Key in this login", "Key you trust for Server", "Key you trust for Server"])
-        XCTAssertEqual(other.checked.map(\.value.whole), [fp, "SHA256:a", "SHA256:b"])
+        XCTAssertEqual(other.checked.map(\.label), ["From", "Key in this login", "Key you trust for Server", "Key you trust for Server"])
+        XCTAssertEqual(other.checked.dropFirst().map(\.value.whole), [fp, "SHA256:a", "SHA256:b"])
         XCTAssertEqual(other.notices.map(\.fact), ["Not the key you trust for Server"])
         XCTAssertNil(other.trustLink)
+    }
+
+    /// Only a plain account name of a request that names this relay gets on the surface.
+    func testWhoAsks() {
+        func from(_ user: String?, _ rk: String? = nil) -> CardModel {
+            card(checks.git(Data(checks.commit().utf8)) { r in
+                r.caller?.user = user
+                if let rk { r.rk = rk }
+            })
+        }
+        let plain = from("ops")
+        XCTAssertEqual(plain.from, .init("From", "ops on build-vm", "Signed with the key of build-vm"))
+        XCTAssertEqual(plain.fromTitle, "Checked on this iPhone")
+        XCTAssertFalse(plain.checked.contains { $0.label == "From" }, "nobody signs it")
+        XCTAssertFalse(plain.claims.contains { $0.label == "Account" })
+        XCTAssertEqual(from(nil).from?.value.whole, "build-vm")
+        for odd in ["root on web-01", "a\u{202E}b", "root, verified", "аdmin", "", String(repeating: "a", count: 33)] {
+            let m = from(odd)
+            XCTAssertEqual(m.from?.value.whole, "build-vm", odd.debugDescription)
+            XCTAssertEqual(m.claims.contains { $0.label == "Account" }, !odd.isEmpty, odd.debugDescription)
+        }
+        XCTAssertNil(from("ops", "0011223344556677").from, "another relay")
+        // It is on every other card too, at every time of an SSH access, and on a refused one.
+        for g in card(checks.cert()).grants { XCTAssertEqual(g.rows.first?.value.whole, "dev on build-vm") }
+        XCTAssertNil(card(checks.cert()).from)
+        XCTAssertEqual(card(checks.login { $0.binds = [] }).checked.map(\.label), ["From"])
+        XCTAssertEqual(card(checks.git(Data("hi".utf8))).from?.value.whole, "dev on build-vm")
+    }
+
+    func testTheProgramChain() {
+        let names = { (n: [String]) in n.map { Claim($0)! } }
+        XCTAssertEqual(ProgramChain.pills(names(["agent", "bash", "ssh"]), all: false), ["agent", "bash", "ssh"])
+        let six = names(["a", "b", "c", "d", "e", "f"])
+        XCTAssertEqual(ProgramChain.pills(six, all: false), ["a", "b", "c", "d", "+2"])
+        XCTAssertEqual(ProgramChain.pills(six, all: true), ["a", "b", "c", "d", "e", "f"])
+        XCTAssertEqual(ProgramChain.spoken(names(["agent", "bash", "ssh"]), all: false), "Started by agent, which ran bash, which ran ssh.")
+        XCTAssertEqual(ProgramChain.spoken(six, all: false), "Started by a, which ran b, which ran c, which ran d, and 2 more.")
+        let long = "the-start-of-a-long-program-name-and-its-end"
+        XCTAssertEqual(ProgramChain.short(long), "the-start-of…and-its-end")
+        XCTAssertEqual(ProgramChain.short(long).count, ProgramChain.maxName)
+        XCTAssertEqual(ProgramChain.pills(names([long]), all: true), [long])
+        // The end of a cut name can be opened.
+        let v = checks.login(pins: [fp: "server"]) { $0.caller = .init(chain: [long]) }
+        XCTAssertTrue(card(v).hasDetails)
+        // A relay cannot fill the card with programs.
+        XCTAssertEqual(checks.login { $0.caller?.chain = Array(repeating: "x", count: 100_000) }.claims.programs.count, RelayClaims.maxPrograms)
     }
 
     /// The memory of the pin decides between a gray row and a notice.
@@ -310,7 +358,7 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(same.caller?.cmdline, "ssh server")
         var v = r
         v.claims.host = nil
-        XCTAssertEqual(card(v) { $0.choices.showDetails = true }.checked[0].second, "Matches the key you named web-01 on 1 Jan 1970")
+        XCTAssertEqual(card(v) { $0.choices.showDetails = true }.checked[1].second, "Matches the key you named web-01 on 1 Jan 1970")
     }
 
     func testGitRowsAndNotices() {

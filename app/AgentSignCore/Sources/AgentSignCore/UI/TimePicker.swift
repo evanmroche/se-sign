@@ -100,12 +100,13 @@ public struct GrantBlock: View {
     }
 
     @ViewBuilder private func form(_ g: CardModel.Grant) -> some View {
-        if let n = g.notice {
-            NoticeBlock([n], focused: focused, set: set)
-        } else {
-            VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-                GroupHeader(title)
-                FactGroup(g.rows)
+        VStack(alignment: .leading, spacing: Theme.Size.blockGap) {
+            if let n = g.notice { NoticeBlock([n], focused: focused, set: set) }
+            if !g.rows.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
+                    GroupHeader(title)
+                    FactGroup(g.rows)
+                }
             }
         }
     }

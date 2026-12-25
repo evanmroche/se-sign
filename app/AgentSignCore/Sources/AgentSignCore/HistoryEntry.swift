@@ -34,6 +34,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         public var granted: Int?
         /// When this device first saw the request.
         public var asked: Date
+        /// Who asked: the account and the relay.
+        public var from: CheckedRow?
         public var checkedTitle: String
         public var checked: [CheckedRow]
         public var claims: [ClaimRow]
@@ -70,16 +72,17 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         s.choices.showDetails = true
         let card = CardModel(v, relay: relay.name, state: s, words: words)
         let grant = card.grants.first { $0.seconds == granted }?.rows.filter { $0.label == "Where" } ?? []
-        var checked = grant + card.checked
+        let from = CardModel.fromRow(v)
+        var checked = grant + card.checked.filter { $0 != from }
         for i in checked.indices { checked[i].value = CutText(ShownText.clean(checked[i].value.whole, max: Self.maxStored)) }
         let claims = card.claims.compactMap { row in
-            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail) }
+            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail, chain: row.chain) }
         }
         let why = v.refusal.map { CardText.refusal($0, relay: relay.name, words).fact }
         self.init(id: id, date: date, .request(.init(
             id: r.id, act: CardText.oneLine(v), kind: v.kind, level: RiskLevel.of(v, picked: granted), result: result,
             reason: reason ?? why, relay: relay.name, rk: relay.rk, device: relay.device, key: r.key,
-            granted: result == .approved ? granted : nil, asked: asked, checkedTitle: card.checkedTitle,
+            granted: result == .approved ? granted : nil, asked: asked, from: from, checkedTitle: card.checkedTitle,
             checked: checked, claims: claims, unknownHostKey: v.refusal == nil ? v.unknownHostKey : nil)))
     }
 

@@ -205,6 +205,7 @@ private struct RowBody: View {
     let isOpen: Bool
     let spoken: String
     let isFocused: Bool
+    var chain: [Claim]?
     let showAll: () -> Void
 
     /// A fingerprint or a hash is too wide to stand beside its label.
@@ -220,14 +221,14 @@ private struct RowBody: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 VStack(alignment: .leading, spacing: 2) {
-                    drawnValue
+                    if let chain { ProgramChain(chain, all: isOpen) } else { drawnValue }
                     if let second { NameText(second).textRole(.note) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(CopyMenu(text: value.whole))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: spoken))
-                if value.isCut, !isOpen {
+                if value.isCut, !isOpen, chain == nil {
                     CardLink(text: CardText.moreCharacters(value.more), isFocused: isFocused, action: showAll)
                         .padding(.top, 2)
                 }
@@ -286,7 +287,7 @@ public struct FactRow: View {
     }
 
     /// The rows whose value holds a name that the owner or this device gave.
-    private static let ours: Set<String> = ["Host", "Where", "New logins"]
+    private static let ours: Set<String> = ["From", "Host", "Where", "New logins"]
 
     public var body: some View {
         RowBody(label: row.label, value: row.value, second: row.second, mono: row.mono, isOurs: Self.ours.contains(row.label),
@@ -331,23 +332,20 @@ public struct FactGroup: View {
     }
 }
 
-/// What only the relay says: beside a rule, gray, and never on a surface. Every place that shows a
-/// claim uses this group.
+/// What a program on the relay can change: beside a rule, gray, and never on a surface. Every place
+/// that shows a claim uses this group, with its title and its last line.
 public struct ClaimGroup: View {
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
-    private let title: String
-    private let spoken: String
     private let rows: [ClaimRow]
+    private let relay: String
     private let focused: CardControl?
     private let isOpen: (ClaimRow) -> Bool
     private let showAll: (ClaimRow) -> Void
 
-    /// `title`: `CardText.claimsTitle`. `spoken`: `CardText.spokenClaim`, before each row.
-    public init(title: String, spoken: String, rows: [ClaimRow], focused: CardControl? = nil, isOpen: @escaping (ClaimRow) -> Bool = { _ in false },
+    public init(_ rows: [ClaimRow], relay: String, focused: CardControl? = nil, isOpen: @escaping (ClaimRow) -> Bool = { _ in false },
                 showAll: @escaping (ClaimRow) -> Void = { _ in }) {
-        self.title = title
-        self.spoken = spoken
         self.rows = rows
+        self.relay = relay
         self.focused = focused
         self.isOpen = isOpen
         self.showAll = showAll
@@ -356,19 +354,27 @@ public struct ClaimGroup: View {
     public var body: some View {
         // The values start on the line of the checked values above.
         let start = Theme.Size.claimRule + Theme.Size.claimGap
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            GroupHeader(title)
-            ForEach(rows.indices, id: \.self) { i in
-                let row = rows[i]
-                RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
-                        column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
-                        isOpen: isOpen(row), spoken: "\(spoken) \(row.label), \(isOpen(row) ? row.value.text : row.cut.shown)",
-                        isFocused: focused == .fold(.claim(row.label))) { showAll(row) }
+        VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                GroupHeader(CardText.claimsTitle)
+                ForEach(rows.indices, id: \.self) { i in
+                    let row = rows[i], open = isOpen(row)
+                    RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
+                            column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
+                            isOpen: open, spoken: Self.spoken(row, isOpen: open),
+                            isFocused: focused == .fold(.claim(row.label)), chain: row.chain) { showAll(row) }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, start)
+            .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
+            NameText(CardText.claimsLine(relay)).textRole(.note)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, start)
-        .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
+    }
+
+    static func spoken(_ row: ClaimRow, isOpen: Bool) -> String {
+        if let chain = row.chain { return "\(CardText.spokenClaim) \(ProgramChain.spoken(chain, all: isOpen))" }
+        return "\(CardText.spokenClaim) \(row.label), \(isOpen ? row.value.text : row.cut.shown)"
     }
 }
 
