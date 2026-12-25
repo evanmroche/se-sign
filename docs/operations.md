@@ -35,7 +35,7 @@ Do the parts in this order. Each part links to its full steps.
 1. **Tools.** On the Mac, install Xcode, XcodeGen, and Go 1.26.12 or later. Clone the repo.
 2. **Settings.** Copy `app/build.env.example` to `~/.config/agent-sign/build.env` and put in your
    values.
-3. **iPhone app.** Run `./install.sh --phone`. Open the app, allow notifications, and create the
+3. **iPhone app.** Run `./install.sh --phone`. Open the app and create the
    keys.
 4. **HTTPS.** Make a name for the relay that the phone can reach over https. Use a private network
    such as Tailscale, with a reverse proxy in front of port 7443.
@@ -59,6 +59,7 @@ Do the parts in this order. Each part links to its full steps.
 7. **Push.** Do the steps in [relay/README.md](../relay/README.md#push).
 8. **Pair the phone.** Run `sudo agent-sign pair` on the server and open the link in Agent Sign. Compare
    the relay's name, URL, and `rk` before you tap **Pair**. `pair` prints the `rk` under the link.
+   Then turn on banners for this relay.
 9. **Mac, optional.** Run `./install.sh --mac`, then pair it with a new link:
    `~/.local/bin/agent-sign-desk pair '<link>'`.
 10. **Install the public keys.** Tap a key in the app to copy its line. "Where each key is trusted"
@@ -325,8 +326,8 @@ sudo rm /var/lib/agent-sign/pairing.json
 sudo systemctl start agent-sign
 ```
 
-On each device, forget the old relay first. On the iPhone, swipe the relay to the left and tap
-**Forget**. On the desk, run `agent-sign-desk forget <relay>`. Then run `sudo agent-sign pair` and open
+On each device, forget the old relay first. On the iPhone, open the relay and tap
+**Remove**. On the desk, run `agent-sign-desk forget <relay>`. Then run `sudo agent-sign pair` and open
 the link. The signing keys stay the same, so you change nothing on servers or GitHub.
 
 ## A second way in
@@ -390,7 +391,7 @@ each use, and they do not leave the phone. A new iPhone has new keys, also after
 backup:
 
 1. Install the app and create the keys.
-2. Make sure that you unpaired the old phone. iOS calls both `iPhone`, so the relay else answers
+2. Make sure that you unpaired the old phone. When both have the same name, the relay else answers
    `device name iPhone is taken by another device`.
 3. Pair each relay, and install the new public keys.
 
@@ -440,7 +441,7 @@ This is the safe way, and it needs no gap. A label makes a second key of the sam
 ### All keys of the iPhone at once
 
 A new Face ID enrolment makes the signing keys unusable. **Replace all keys** makes new keys with
-the same names and destroys the old ones. The relays get the new public keys at once. Servers and
+the same names, and then destroys the old ones. The relays get the new public keys at once. Servers and
 GitHub do not.
 
 1. Tap **Replace all keys**.
@@ -494,9 +495,9 @@ device again. `agent-sign health` lists the devices that still have the old name
 | Everything from one relay | `sudo systemctl disable --now agent-sign` |
 | Updates | `sudo agent-sign-update disable`, and the setting in the desk |
 
-An unpair on the relay does not remove the relay from the device. On the iPhone, use **Forget**. The
-iPhone's **Forget** does not tell the relay, so run `agent-sign unpair` too.
-`agent-sign-desk forget <relay>` does both, and says what to do when the relay does not answer.
+An unpair on the relay does not remove the relay from the device. **Remove** on the iPhone and
+`agent-sign-desk forget <relay>` on the Mac do both. When the relay does not answer, they show the command
+to run there.
 
 **After a window with root rights,** a session can have given itself lasting access. No time limit
 takes that away. Check `authorized_keys`, cron, and systemd units on the server. Use a target user
@@ -513,7 +514,7 @@ these problems:
 - An APNs key does not load: `push is off`, `push is off for builds from Xcode`, or `push is off for
   builds from TestFlight and the App Store`.
 - The last push to a device failed, or Apple refused its token.
-- `no banners for "<device>": the app has not sent its address`. Open the app, and allow notifications.
+- `no banners for "<device>": the app has not sent its address`. Open the app, and turn on banners for this relay.
 - `"<device>" runs a build from Xcode, and this relay has no sandbox key`.
 - `pairing.json` does not hold the last change.
 - The relay was renamed after a device paired.
@@ -636,12 +637,12 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | Symptom | Cause and fix |
 |---------|---------------|
 | `bad pairing code` | The link is over 10 minutes old, already used, or replaced by a newer one. Run `agent-sign pair` again. |
-| `device name ... is taken by another device` | An older device has that name. Run `sudo agent-sign unpair <name>`, then use the same link. On a Mac, you can also give another name: `--device mac-2`. |
+| `device name ... is taken by another device` | An older device has that name. Run `sudo agent-sign unpair <name>`, then use the same link. You can also type another name for the new device. In a terminal on the Mac: `--device mac-2`. |
 | `key name ... is held by another device` | Two devices have a key with one name. Delete it on one of them, or use a label. |
 | `the relay holds 4 devices already` | Unpair one |
 | `did not confirm the keys that this device sent` | Something between the device and the relay changed the keys. Run `sudo agent-sign unpair`, which removes every device. Find the cause, then pair each device again. |
 | `is newer than this app` | Update the app on this device |
-| `A different relay named ... is already paired` | Forget the old relay on the device first |
+| `A different relay named ... is already paired` | Remove the old relay on the device first |
 | `answered without a valid relay signature` | Something between the device and the relay changed the answer, for example a login page or a redirect |
 
 ### No notification, or no card
@@ -655,7 +656,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | `Cannot reach <relay>`, and the relay is on your Wi-Fi | On the iPhone: Settings, Agent Sign, Local Network |
 | The banner says only `A request is waiting. Open Agent Sign.` | The iPhone was not unlocked since its restart. Unlock it once. |
 | Push times out | A firewall blocks the APNs hosts on port 443 |
-| `health` is `ok`, but the phone is quiet | Check notifications and Focus on the phone. When you are at the Mac, the phone waits 15 seconds on purpose. |
+| `health` is `ok`, but the phone is quiet | Check that banners are on for this relay, then notifications and Focus on the phone. When you are at the Mac, the phone waits 15 seconds on purpose. |
 | The request is in the app, but no banner came | Push is off or late. Approve it in the app. |
 | No card on the Mac | Look at the desk's menu. The relay must be **Connected**. A card shows only for a key that the desk holds. |
 
@@ -667,9 +668,9 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | `unauthorized` | The relay does not know this device: it was unpaired, or the relay has another pairing now. Pair again. |
 | `result=refused(rate limit for uid)` | One user made more than half of `rate.max` requests in the window. Look for an agent in a loop. Wait, or raise `rate.max`. |
 | `result=refused(no candidate key can sign now)` | No paired device can sign now: the YubiKey is out, or the Mac is locked |
-| `Approve` fails on the iPhone with a system error | Your Face ID enrolment changed. See "Replace a key". |
-| `Host key` shows in red | The app does not know this server. Compare the fingerprint with those on the server: `for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $k; done`. |
-| `<name> is already trusted with another key` | The server has a new or a second host key, or another server uses the name. Compare before you trust it. |
+| `This key no longer works` | Your Face ID enrolment changed. See "Replace a key". |
+| `Unknown host key` | The app does not know this server. Compare the fingerprint with those on the server: `for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $k; done`. |
+| `Not the key you trust for <name>` | The server has a new or a second host key, or another server uses the name. Compare before you trust it. |
 | `The relay was renamed to ...` | Pair the device again, or put the old name back |
 | `the clock of this device is ahead of the relay's clock` | As for the clocks above |
 
@@ -692,7 +693,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | `no flock` | Install the package `util-linux` |
 | `ssh server` fails at once | There is no open window. Run `agent-sign-unlock`. |
 | `Permission denied (publickey)` after an approval | The `cert-authority` line is wrong: the key, `principals=`, or `from=`. Or the server's clock is wrong. |
-| A session ends early | A **One time** session ends at `ONCE_MAX`. Pick a time window for longer work, or raise the value in both files. |
+| A session ends early | A session from an approval for 2 minutes ends at `ONCE_MAX`. Pick a longer time for longer work, or raise the value in both files. |
 | `no Accepted line found` in the cap's output | Check `SSHD_UNIT`, sshd's `LogLevel` (`INFO` or higher), and the journal. Only `MAX_AGE` applies until then. |
 | `ca.fp has no CA fingerprint` | Pin the fingerprint again. See `contrib/README.md`. |
 
@@ -778,6 +779,6 @@ app/desk/install.sh --remove
 The desk's keys stay in `~/.config/agent-sign/desk`. Delete that folder to destroy the Mac's keys. With an
 upload key, first run `agent-sign-desk phone key --remove`, and revoke the key in App Store Connect.
 
-**iPhone.** Forget each relay and delete the app. iOS can keep the keys of a deleted app in the
+**iPhone.** Remove each relay and delete the app. iOS can keep the keys of a deleted app in the
 keychain, so delete the keys in the app first. The app does not delete its last signing key while a
 relay is paired.
