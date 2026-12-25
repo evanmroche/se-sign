@@ -34,7 +34,7 @@ public struct RowLabel<Lead: View, Trailing: View>: View {
             lead.frame(width: column)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: Theme.drawnName(title)).textRole(.row)
-                    .lineLimit(lines)
+                    .lineLimit(large ? nil : lines)
                     .accessibilityLabel(Text(verbatim: title))
                 if let second { NameText(second).textRole(.note) }
                 if large { trailing }

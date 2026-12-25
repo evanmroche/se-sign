@@ -130,8 +130,8 @@ struct ShowsEnd: ViewModifier {
     }
 
     private func scroll(_ v: UIView) {
-        if let s = v as? UICollectionView, s.contentSize.height > s.bounds.height {
-            s.setContentOffset(CGPoint(x: 0, y: s.contentSize.height - s.bounds.height + s.adjustedContentInset.bottom), animated: false)
+        if let s = v as? UICollectionView, case let end = s.contentSize.height - s.bounds.height + s.adjustedContentInset.bottom, end > -s.adjustedContentInset.top {
+            s.setContentOffset(CGPoint(x: 0, y: end), animated: false)
         }
         v.subviews.forEach(scroll)
     }

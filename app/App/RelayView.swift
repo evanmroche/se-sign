@@ -78,7 +78,7 @@ struct RelayPage: View {
             StateRow(line: isRemoving ? StateLine(.busy, "Removing") : page.connection)
             StateRow(line: page.keyList)
             if let v = page.version { StateRow(line: v) }
-            if page.hasTrouble { ActionRow("Try again") { act(.tryAgain) } }
+            if page.hasTrouble, !isRemoving { ActionRow("Try again") { act(.tryAgain) } }
         } footer: {
             if let f = page.footer { ListFooter(f) }
         }
@@ -89,7 +89,7 @@ struct RelayPage: View {
             } else {
                 StateRow(line: page.banners)
             }
-            switch page.bannerAction {
+            switch isRemoving ? nil : page.bannerAction {
             case .turnOn?: ActionRow("Turn on…") { act(.turnBannersOn) }
             case .askToTurnOff?: ActionRow("Turn off…") { asks = .bannersOff }
             case .sendAddress?: ActionRow("Send now") { act(.sendAddress) }

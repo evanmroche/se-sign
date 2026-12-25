@@ -94,7 +94,7 @@ public struct RelayPageModel: Equatable {
 
     /// The page behind a banner that did not go out. The relay does not tell this iPhone why.
     public static func failingHelp(_ name: String) -> [HelpStep] {
-        [HelpStep("On \(name), read the reason", "It says why the last banner did not go out, and what to do.", .init("sudo agent-sign health")),
+        [HelpStep("On \(name), read the reason", nil, .init("sudo agent-sign health")),
          HelpStep("Send the push address again", "Apple can refuse an old one.")]
     }
 

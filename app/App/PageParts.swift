@@ -200,7 +200,7 @@ struct StepRow: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             ForEach(step.values) { v in
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: CommandRow.whole(v.example)).textRole(.note, mono: true, color: Theme.Ink.primary)
+                    Text(verbatim: v.example).textRole(.note, mono: true, color: Theme.Ink.primary)
                         .accessibilityLabel(Text(verbatim: v.example))
                     NameText(v.meaning).textRole(.note)
                 }
