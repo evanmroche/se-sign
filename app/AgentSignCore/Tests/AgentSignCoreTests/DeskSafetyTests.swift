@@ -145,7 +145,7 @@ final class DeskSafetyTests: XCTestCase {
         }
     }
 
-    /// A login to a revoked host key is refused: no card, and the denial goes out. Also for a host
+    /// A login to a revoked host key is refused: the card has only Deny. Also for a host
     /// that the owner trusted before, and for a host certificate around that key.
     func testARevokedHostKeyIsRefused() async throws {
         let q = DeskQueueTests()
@@ -180,6 +180,7 @@ final class DeskSafetyTests: XCTestCase {
         KnownHosts.files = [file]
         try "server \(hostKey.line(comment: ""))\n".write(toFile: file, atomically: true, encoding: .utf8)
         q.owner.onAsk = { _ in .denied }
+        q.owner.onStuck = { _ in .denied }
         let d = q.desk()
         add("plain")
         _ = await d.pollOnce()
@@ -194,14 +195,15 @@ final class DeskSafetyTests: XCTestCase {
         lines += await d.pollOnce()
         add("certified", hostKey: String(cert))
         lines += await d.pollOnce()
-        XCTAssertEqual(q.owner.cardCount, 1, "only the first login got a card")
-        XCTAssertEqual(q.owner.trustOffered, [true])
+        XCTAssertEqual(q.owner.phases, [.notReady, .refused], "one card a minute for refused requests")
+        XCTAssertEqual(q.owner.asked[1].review.refusal, .revoked(file: file))
+        XCTAssertEqual(q.owner.trustOffered, [true, false])
         XCTAssertEqual(lines.filter { $0.contains("refused (\(file) marks the host key as revoked)") }.count, 3, "\(lines)")
         for id in ["revoked", "pinned", "certified"] {
             XCTAssertEqual(FakeRelays.locked { a.requests[rid(id)]?.state }, "denied", id)
         }
 
-        // Revoked while the card is up: the card does not come back after a signature that failed.
+        // Revoked while the card is up: Approve makes no signature.
         try "".write(toFile: file, atomically: true, encoding: .utf8)
         q.owner.onAsk = { _ in
             try? "@revoked * \(hostKey.line(comment: ""))\n".write(toFile: file, atomically: true, encoding: .utf8)
@@ -210,7 +212,8 @@ final class DeskSafetyTests: XCTestCase {
         d.enclaveSign = { _, _, _, _ in throw KeyError("no touch") }
         add("during")
         lines = await d.pollOnce()
-        XCTAssertEqual(q.owner.cardCount, 2)
+        XCTAssertEqual(q.owner.phases.suffix(2), [.notReady, .refused])
+        XCTAssertFalse(q.owner.shown.contains(.waitingForOwner(.biometry)))
         XCTAssertEqual(lines.filter { $0.contains("marks the host key as revoked") }.count, 1, "\(lines)")
         XCTAssertEqual(FakeRelays.locked { a.requests[rid("during")]?.state }, "denied")
     }

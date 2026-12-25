@@ -1161,8 +1161,9 @@ client does.
 
 - The desk counts the YubiKey keys as available while a Yubico USB device (vendor `0x1050`) is
   plugged in. The ssh-agent does not have to hold them. After 2 failed PIN tries it does not.
-- A request for a YubiKey key that is not in the agent, or a YubiKey signature that fails, shows
-  the card with a PIN field. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
+- A request for a YubiKey key that is not in the agent shows the card with a PIN field. So does a
+  YubiKey that refuses to sign in less than 5 seconds: it did not wait for a touch, so it can have
+  forgotten its PIN. After a longer wait the panel says that no touch came. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
   `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load))
   and signs. The YubiKey then wants a touch.
 - The PIN goes to `ssh-add`'s askpass helper through a pipe: the desk writes it to `ssh-add`'s
