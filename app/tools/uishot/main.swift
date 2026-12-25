@@ -6,6 +6,8 @@
 // uishot sheet <out.png> <columns> <cell width> <png>...   one labelled overview picture
 // uishot ocr <png>                           the text that can be read in the picture
 // uishot frames <movie> <out dir> <step ms>  pictures from a recording
+// uishot strip <dir> <out dir> <step ms> <cell width> [columns]   one strip for each recorded change (`agent-sign-desk
+//                                            motion`, the iPhone gallery), and a line that says when the pixels changed
 import AppKit
 import AVFoundation
 import ImageIO
@@ -174,6 +176,64 @@ func frames(_ movie: String, _ dir: String, _ step: Double) async {
     } catch { die("\(error)") }
 }
 
+/// `<name>__<ms + 1000>.png` and `<name>__marks.txt` of one folder.
+func strips(_ dir: String, _ outDir: String, _ step: Int, _ cell: Int, _ columns: Int) {
+    let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".png") }.sorted()
+    var groups: [String: [(ms: Int, path: String)]] = [:]
+    for f in files {
+        let stem = String(f.dropLast(4)), parts = stem.components(separatedBy: "__")
+        guard let last = parts.last, let n = Int(last) else { continue }
+        groups[parts.dropLast().joined(separator: "__"), default: []].append((n - 1000, "\(dir)/\(f)"))
+    }
+    if groups.isEmpty { die("no frames in \(dir)") }
+    try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+    for (name, shots) in groups.sorted(by: { $0.key < $1.key }) {
+        let marks = ((try? String(contentsOfFile: "\(dir)/\(name)__marks.txt", encoding: .utf8)) ?? "").split(separator: "\n").map { l -> (Int, String) in
+            let p = l.split(separator: " ", maxSplits: 1)
+            return (Int(p[0]) ?? 0, p.count > 1 ? String(p[1]) : "")
+        }
+        // The changes, as runs with less than 90 ms of rest in them.
+        var runs: [(from: Int, to: Int)] = [], green: Int?, last: CGContext?
+        for (i, s) in shots.enumerated() {
+            let c = draw(load(s.path)), n = c.width * c.height
+            let p = c.data!.bindMemory(to: UInt8.self, capacity: n * 4)
+            var changed = 0, greens = 0
+            let q = last.flatMap { $0.width == c.width && $0.height == c.height ? $0.data!.bindMemory(to: UInt8.self, capacity: n * 4) : nil }
+            for k in stride(from: 0, to: n * 4, by: 4) {
+                if let q, abs(Int(p[k]) - Int(q[k])) + abs(Int(p[k + 1]) - Int(q[k + 1])) + abs(Int(p[k + 2]) - Int(q[k + 2])) > 12 { changed += 1 }
+                if Int(p[k + 1]) > Int(p[k]) + 60, Int(p[k + 1]) > Int(p[k + 2]) + 30 { greens += 1 }
+            }
+            if green == nil, greens > 20 { green = s.ms }
+            if changed > 8 {
+                let from = shots[i - 1].ms
+                if let r = runs.last, from - r.to < 90 { runs[runs.count - 1].to = s.ms } else { runs.append((from, s.ms)) }
+            }
+            last = c
+        }
+        print("\(name): changes \(runs.map { "\($0.from) to \($0.to)" }.joined(separator: ", ")) ms; green \(green.map { "from \($0) ms" } ?? "never"); marks \(marks.map { "\($0.1) \($0.0)" }.joined(separator: ", "))")
+        let end = (runs.last?.to ?? 0) + 2 * step
+        var picked: [(label: String, path: String)] = [], before = Int.min
+        for t in stride(from: -step, through: end, by: step) {
+            guard let s = shots.min(by: { abs($0.ms - t) < abs($1.ms - t) }), s.ms > before else { continue }
+            let new = marks.filter { $0.0 > before && $0.0 <= s.ms && before != .min }.map(\.1)
+            picked.append(((["\(s.ms) ms"] + new).joined(separator: ", "), s.path))
+            before = s.ms
+        }
+        // `sheet` writes the name of the file over each picture.
+        let tmp = NSTemporaryDirectory() + "uishot-\(getpid())"
+        try? FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        let links = picked.enumerated().map { i, p -> String in
+            let folder = "\(tmp)/\(i)"
+            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            let link = "\(folder)/\(p.label.replacingOccurrences(of: "/", with: ":")).png"
+            try? FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: URL(fileURLWithPath: p.path).path)
+            return link
+        }
+        sheet("\(outDir)/\(name).png", columns, cell, links)
+        try? FileManager.default.removeItem(atPath: tmp)
+    }
+}
+
 let a = Array(CommandLine.arguments.dropFirst())
 switch (a.first, a.count) {
 case ("winid", 2): winid(Int(a[1]) ?? -1)
@@ -181,6 +241,7 @@ case ("diff", 4), ("diff", 5): diff(a[1], a[2], a[3], a.count == 5 ? Int(a[4]) ?
 case ("sheet", 5...): sheet(a[1], max(Int(a[2]) ?? 4, 1), Int(a[3]) ?? 400, Array(a[4...]))
 case ("check", 2): check(a[1])
 case ("ocr", 2): lines(a[1]).forEach { print($0) }
+case ("strip", 5), ("strip", 6): strips(a[1], a[2], max(Int(a[3]) ?? 50, 1), Int(a[4]) ?? 300, a.count == 6 ? Int(a[5]) ?? 6 : 6)
 case ("frames", 4): await frames(a[1], a[2], Double(a[3]) ?? 50)
-default: die("usage: uishot check|winid|diff|sheet|ocr|frames ...")
+default: die("usage: uishot check|winid|diff|sheet|ocr|frames|strip ...")
 }
