@@ -58,7 +58,7 @@ private func sample(_ id: String, ends: [String] = [], _ make: @escaping @MainAc
 }
 
 final class DeskCardSamples: SampleSet {
-    static let commit = { @MainActor in R.commit { $0.caller = nil } }
+    static let commit = { @MainActor in R.commit { $0.caller?.chain = nil } }
     static let access = { @MainActor in R.access("yk-ca") }
 
     static func revoked() -> Review {
