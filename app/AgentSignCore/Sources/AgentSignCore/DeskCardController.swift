@@ -56,6 +56,8 @@ final class DeskCardController: ObservableObject {
     private var clickWasUsed = false
     private var lastOwnClick = -TimeInterval.infinity
     private var sheetIsOpen = false
+    /// The next card takes the place of this one at its end, so this one does not go first.
+    var waitsForNext = false
 
     init(_ card: DeskCard, senses: Senses = Senses(), defaults: UserDefaults = .standard) {
         self.card = card
@@ -129,7 +131,7 @@ final class DeskCardController: ObservableObject {
     func tick() {
         look()
         update()
-        if state.phase.isEnd, let s = model.footer.closesAfter, senses.now() - phaseSince >= s { onClose() }
+        if state.phase.isEnd, !waitsForNext, let s = model.footer.closesAfter, senses.now() - phaseSince >= s { onClose() }
     }
 
     /// Reads the last press in any app.

@@ -28,7 +28,7 @@ public struct RequestCard: View {
 
     public var body: some View {
         WantedHeight {
-            ApprovalCardView(controller.card, space: space, note: controller.phase.isEnd ? nil : note, actions: actions)
+            ApprovalCardView(controller.card, space: space, note: note, hidesNote: controller.phase.isEnd, actions: actions)
             Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
         }
         // Another request is another card, so its controls and its wait start new.
@@ -69,11 +69,14 @@ public struct NotificationCard: View {
             if let c = cards.current {
                 RequestCard(c, space: space, open: open, onHeight: onHeight)
                     .id(ObjectIdentifier(c))
-                    .transition(lessMotion ? .opacity : .push(from: .trailing))
+                    .transition(lessMotion ? .opacity.animation(.easeInOut(duration: 0.2)) : Self.next)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: cards.current.map(ObjectIdentifier.init))
         .background(Theme.cardPage)
+    }
+
+    private static var next: AnyTransition {
+        .asymmetric(insertion: .offset(x: Theme.Space.m).combined(with: .opacity).animation(.easeOut(duration: 0.25)), removal: .opacity.animation(.easeOut(duration: 0.12)))
     }
 }
 

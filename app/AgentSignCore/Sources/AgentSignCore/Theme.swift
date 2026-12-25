@@ -123,8 +123,11 @@ public enum Theme {
     /// Draws the look of Increase Contrast without the setting, for tests and pictures: the Mac gives
     /// no window that look on its own. Set it before the view is made.
     public static var moreContrast = false
+    /// The same for Reduce Motion, also where no view is. nil: the setting.
+    public static var lessMotion: Bool?
     #else
     static let moreContrast = false
+    static let lessMotion: Bool? = nil
     #endif
 
     // MARK: Sizes
@@ -341,7 +344,7 @@ extension EnvironmentValues {
 
     /// The setting Reduce Motion. A test can set it.
     public var lessMotion: Bool {
-        get { self[LessMotionKey.self] ?? accessibilityReduceMotion }
+        get { self[LessMotionKey.self] ?? Theme.lessMotion ?? accessibilityReduceMotion }
         set { self[LessMotionKey.self] = newValue }
     }
 
