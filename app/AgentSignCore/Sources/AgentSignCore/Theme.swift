@@ -209,11 +209,14 @@ public enum Theme {
     /// The name of a relay, host, or device as it is drawn: a name of 16 characters or less never breaks
     /// at a hyphen (U+2011 takes its place). For drawing only. Give VoiceOver, the clipboard, a search, and every
     /// comparison the real name, and never use it for a command or a monospaced value.
-    public static func drawnName(_ name: String) -> String {
+    /// `breaks`: a short name may break after a hyphen too.
+    public static func drawnName(_ name: String, breaks: Bool = false) -> String {
         // A long name must break somewhere, and after a hyphen is better than inside a number.
         name.split(separator: " ", omittingEmptySubsequences: false).map { word in
-            word.replacingOccurrences(of: "-", with: word.count > longName ? "\u{2011}\u{200B}" : "\u{2011}")
+            word.replacingOccurrences(of: "-", with: breaks || word.count > longName ? "\u{2011}\u{200B}" : "\u{2011}")
         }.joined(separator: " ")
+        // "8 h" is one thing.
+        .replacingOccurrences(of: #"(?<=\d) (?=(h|min|s)\b)"#, with: "\u{A0}", options: .regularExpression)
     }
 
     // MARK: Settings
@@ -224,15 +227,6 @@ public enum Theme {
     /// The UserDefaults key of the desk's menu bar icon toggle.
     public static let showMenuBarIconKey = "showMenuBarIcon"
 
-    // MARK: Older names, for the screens that still use them
-
-    public static let online = Dot.ok
-    public static let idle = Dot.idle
-    /// These two also color words, so they take the darker ink.
-    public static let warning = Ink.warning
-    public static let danger = Ink.danger
-    public static let accent = Fill.accent
-    public static let cornerRadius = Radius.block
 }
 
 // MARK: - Type
@@ -374,62 +368,6 @@ public struct Hairline: View {
             .frame(height: 1 / max(displayScale, 1))
             .padding(.horizontal, inset)
             .accessibilityHidden(true)
-    }
-}
-
-/// A small round status dot. New screens use `StatusMark`.
-public struct StatusDot: View {
-    let color: Color
-    let size: CGFloat
-    public init(_ color: Color, size: CGFloat = 8) {
-        self.color = color
-        self.size = size
-    }
-    public var body: some View {
-        Circle().fill(color).frame(width: size, height: size)
-    }
-}
-
-/// A small gray section label above a grouped list.
-public struct SectionLabel: View {
-    let text: String
-    public init(_ text: String) { self.text = text }
-    public var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
-    }
-}
-
-/// A grouped, rounded list: rows on one surface, separated by hairlines.
-public struct GroupedList<Content: View>: View {
-    let content: Content
-    public init(@ViewBuilder content: () -> Content) { self.content = content() }
-    public var body: some View {
-        VStack(spacing: 0) { content }
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous).strokeBorder(Theme.hairline))
-    }
-}
-
-/// The "Show details" / "Hide details" control. Bind it to an @AppStorage(Theme.showDetailsKey).
-public struct DetailsToggle: View {
-    @Binding var on: Bool
-    public init(on: Binding<Bool>) { _on = on }
-    public var body: some View {
-        Button {
-            withAnimation(.snappy(duration: 0.2)) { on.toggle() }
-        } label: {
-            HStack(spacing: 4) {
-                Text(on ? "Hide details" : "Show details")
-                Icon(.unfold, .accessory).rotationEffect(.degrees(on ? 180 : 0))
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Theme.Ink.link)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(on ? "Hide details" : "Show details")
     }
 }
 #endif

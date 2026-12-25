@@ -61,8 +61,7 @@ public struct NoticeBlock: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: n.spoken))
+        .speaks(n.spoken)
     }
 
     private func toggle(_ t: CardModel.Switch, number: Int) -> some View {

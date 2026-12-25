@@ -24,7 +24,9 @@ struct ChangedFilesView: View {
     var body: some View {
         CheckedSurface {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Size.labelGap) {
+                let header = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Size.labelGap))
+                header {
                     Text("Changes").textRole(.note).frame(width: size.isAccessibilitySize ? nil : Theme.Size.labelColumn * scale, alignment: .leading)
                     Text(verbatim: CardText.filesChanged(files.count)).textRole(.value)
                 }
@@ -47,8 +49,7 @@ struct ChangedFilesView: View {
         ForEach(0..<n, id: \.self) { i in
             row(files[i])
                 .modifier(CopyMenu(text: files[i].path))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: files[i].spoken))
+                .speaks(files[i].spoken)
         }
     }
 
@@ -79,7 +80,7 @@ struct ChangedFilesView: View {
             ForEach(f.forms.indices, id: \.self) { i in
                 let form = f.forms[i]
                 (Text(verbatim: FileLine.drawn(form.folder)).foregroundColor(Theme.Ink.secondary) + Text(verbatim: FileLine.drawn(form.name)))
-                    .textRole(.value).lineLimit(1)
+                    .textRole(.value)
             }
         }
     }

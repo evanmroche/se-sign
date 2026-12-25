@@ -11,7 +11,7 @@ struct HostsPage: View {
     let page: HostsModel
 
     var body: some View {
-        PageList(title: "Trusted hosts") {
+        PageList(title: "Trusted hosts", empty: page.rows.isEmpty ? (.trustedHost, HostsModel.empty) : nil) {
             if !page.rows.isEmpty {
                 Section {
                     ForEach(page.rows) { row in
@@ -20,7 +20,6 @@ struct HostsPage: View {
                 }
             }
         }
-        .overlay { if page.rows.isEmpty { EmptyPage(symbol: .trustedHost, words: HostsModel.empty) } }
     }
 }
 
@@ -33,7 +32,7 @@ struct EmptyPage: View {
         ContentUnavailableView {
             Label(words.fact, symbol: symbol, in: .empty)
         } description: {
-            Text(verbatim: words.sentence ?? "").foregroundStyle(Theme.Ink.secondary)
+            if let s = words.sentence { Text(verbatim: s).foregroundStyle(Theme.Ink.secondary) }
         }
     }
 }
@@ -67,6 +66,7 @@ struct HostPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .contextMenu { Button("Copy") { UIPasteboard.general.string = k.fingerprint } }
+                    .speaks("Host key, \(k.fingerprint), \(k.text)")
                 }
             } header: {
                 ListHeader("Host keys")

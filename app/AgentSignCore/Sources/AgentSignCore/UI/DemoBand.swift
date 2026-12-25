@@ -28,8 +28,7 @@ public struct DemoBand: View {
         .background { stripes }
         .overlay(alignment: .top) { edge }
         .overlay(alignment: .bottom) { edge }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: ["Demo", text].compactMap { $0 }.joined(separator: ". ")))
+        .speaks(["Demo", text].compactMap { $0 }.joined(separator: ". "))
         .accessibilityIdentifier("demo.band")
     }
 

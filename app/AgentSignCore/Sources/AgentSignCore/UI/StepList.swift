@@ -36,8 +36,7 @@ struct StepList: View {
         .background(alignment: .leading) {
             if !isLast { Theme.controlBorder.opacity(0.5).frame(width: 1).padding(.top, line).frame(width: column) }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: Origin.spokenStep(i, name)))
+        .speaks(Origin.spokenStep(i, name))
     }
 
     @ViewBuilder private func words(_ name: String) -> some View {

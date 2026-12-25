@@ -222,8 +222,7 @@ public struct ApprovalCardView<Extra: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .dynamicTypeSize(Theme.TextLimit.header)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: demo == nil ? model.header.spoken : "\(model.header.kind), Demo"))
+        .speaks(demo == nil ? model.header.spoken : "\(model.header.kind), Demo")
     }
 
     @ViewBuilder private var relay: some View {
@@ -270,8 +269,7 @@ public struct ApprovalCardView<Extra: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(lines.indices, id: \.self) { NameText(lines[$0]).textRole(.act) }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: (demo == nil ? "" : "Demo. ") + lines.joined(separator: " ")))
+        .speaks((demo == nil ? "" : "Demo. ") + lines.joined(separator: " "))
         .accessibilityAddTraits(.isHeader)
         .accessibilityFocused($spokenFocus, equals: .act)
     }

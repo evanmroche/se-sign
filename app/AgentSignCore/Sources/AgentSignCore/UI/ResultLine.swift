@@ -45,8 +45,7 @@ public struct ResultLine: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: [words.fact, words.sentence].compactMap { $0 }.joined(separator: ". ")))
+                .speaks([words.fact, words.sentence].compactMap { $0 }.joined(separator: ". ").replacingOccurrences(of: " s left", with: " seconds left"))
                 .accessibilityIdentifier("card.result")
                 if let command = words.command { CommandRow(command).padding(.top, Theme.Space.xs) }
                 if let link {

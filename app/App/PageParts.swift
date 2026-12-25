@@ -10,6 +10,8 @@ struct PageList<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var size
     let title: String
     var isInline = false
+    /// What the page says when it has no rows.
+    var empty: (symbol: Symbols, words: Words)?
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -17,8 +19,11 @@ struct PageList<Content: View>: View {
         let ownTitle = !isInline && size.isAccessibilitySize
         List {
             if ownTitle { BareSection { NameText(title).textRole(.pageTitle).accessibilityAddTraits(.isHeader) } }
+            // Over the page it would cover the title.
+            if ownTitle, let empty { BareSection { EmptyPage(symbol: empty.symbol, words: empty.words) } }
             content
         }
+        .overlay { if !ownTitle, let empty { EmptyPage(symbol: empty.symbol, words: empty.words) } }
         .listStyle(.insetGrouped)
         .listSectionSpacing(Theme.Space.xl)
         // A list with no rows would be white.
@@ -83,7 +88,7 @@ struct FactLineRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
                         label
                         Spacer(minLength: 0)
-                        value.lineLimit(1)
+                        value
                     }
                     stacked
                 }
@@ -92,8 +97,7 @@ struct FactLineRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .contextMenu { Button("Copy") { UIPasteboard.general.string = fact.value } }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(fact.label), \(fact.value)" + (fact.isBad ? ", problem" : "")))
+        .speaks("\(fact.label), \(fact.value)" + (fact.isBad ? ", problem" : ""))
     }
 
     private var stacked: some View {
