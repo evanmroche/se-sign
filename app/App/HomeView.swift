@@ -43,6 +43,7 @@ struct HomePage: View {
             }
         }
         .listStyle(.insetGrouped)
+        .contentMargins(.top, Theme.Space.s, for: .scrollContent)
         .navigationTitle("Agent Sign")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

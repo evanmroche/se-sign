@@ -48,18 +48,55 @@ struct PasteForm: View {
                 FieldNote([why.fact, why.sentence].compactMap { $0 }.joined(separator: " "), isError: true)
             }
             layout {
-                // The button of iOS: a tap is the permission, so iOS asks no question.
-                PasteButton(payloadType: String.self) { if let s = $0.first { text = s.trimmingCharacters(in: .whitespacesAndNewlines) } }
-                    .labelStyle(.titleOnly)
-                    .buttonBorderShape(.roundedRectangle(radius: Theme.Radius.control))
-                    .controlSize(.large)
-                    .tint(link == nil ? Theme.Fill.accent : Theme.Dot.idle)
-                    .frame(maxWidth: size.isAccessibilitySize ? .infinity : nil, minHeight: Theme.Size.button)
+                PasteControl { text = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 SheetButton("Continue", isReady: link != nil) { if let link { use(link) } }
             }
             .padding(.top, Theme.Space.xs)
         }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) } }
+    }
+}
+
+/// The paste button of iOS: a tap is the permission, so iOS asks no question. The one of SwiftUI does not
+/// take the size and the colors of our buttons.
+private struct PasteControl: UIViewRepresentable {
+    let paste: (String) -> Void
+
+    func makeCoordinator() -> Receiver { Receiver(paste) }
+
+    func makeUIView(context: Context) -> UIPasteControl {
+        let c = UIPasteControl.Configuration()
+        c.displayMode = .labelOnly
+        c.cornerStyle = .fixed
+        c.cornerRadius = Theme.Radius.control
+        c.baseForegroundColor = UIColor(Theme.Ink.primary)
+        c.baseBackgroundColor = UIColor(Theme.Fill.neutral)
+        let v = UIPasteControl(configuration: c)
+        v.target = context.coordinator
+        return v
+    }
+
+    func updateUIView(_ v: UIPasteControl, context: Context) { context.coordinator.took = paste }
+
+    func sizeThatFits(_ size: ProposedViewSize, uiView: UIPasteControl, context: Context) -> CGSize? {
+        CGSize(width: size.replacingUnspecifiedDimensions().width, height: Theme.Size.button)
+    }
+
+    final class Receiver: UIResponder {
+        var took: (String) -> Void
+
+        init(_ took: @escaping (String) -> Void) {
+            self.took = took
+            super.init()
+            pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            _ = itemProviders.first { $0.canLoadObject(ofClass: NSString.self) }?.loadObject(ofClass: NSString.self) { text, _ in
+                guard let text = text as? String else { return }
+                DispatchQueue.main.async { self.took(text) }
+            }
+        }
     }
 }
 

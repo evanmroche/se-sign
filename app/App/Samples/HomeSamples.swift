@@ -64,7 +64,7 @@ final class HomeSamples: SampleSet {
             },
             home("home.ended") { h in
                 let r = H.requests
-                h.waiting = [HistoryEntry.Result.approvedOn("mac-desk"), .expired, .denied].enumerated().map { i, end in
+                h.waiting = [HistoryEntry.Result.denied, .expired, .approvedOn("mac-desk")].enumerated().map { i, end in
                     var w = r[i]
                     w.end = .init(end, at: Sample.now)
                     return w
