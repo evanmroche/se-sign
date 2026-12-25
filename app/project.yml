@@ -174,3 +174,34 @@ targets:
       - package: AgentSignCore
       - sdk: UserNotificationsUI.framework
       - sdk: UserNotifications.framework
+  # The pictures and checks of the samples (build.sh ui). No other build makes it.
+  AgentSignUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+      # The list of the states. The tests do not link the package.
+      - path: AgentSignCore/Sources/AgentSignCore/Samples/SampleState.swift
+        group: UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${AGENT_SIGN_BUNDLE_ID}.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: AgentSign
+schemes:
+  AgentSign:
+    build:
+      targets:
+        AgentSign: all
+    archive:
+      config: Store
+  AgentSignUITests:
+    build:
+      targets:
+        AgentSign: [test]
+        AgentSignUITests: [test]
+    test:
+      config: Debug
+      targets: [AgentSignUITests]

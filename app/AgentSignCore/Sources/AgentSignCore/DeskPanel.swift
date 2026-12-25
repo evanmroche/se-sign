@@ -44,8 +44,6 @@ public struct DeskCardView: View {
     /// The shared "Show details" setting. Off: the first rows, the caller, every warning, and the
     /// first two message lines. On: every row and the whole message.
     @AppStorage(Theme.showDetailsKey) private var showDetails = false
-    /// True when the card is drawn to an image, not shown in a window.
-    @Environment(\.deskCardSnapshot) private var snapshot
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -222,19 +220,10 @@ public struct DeskCardView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill").foregroundStyle(.secondary).frame(width: 22)
                     // A secure field: the PIN is never shown, and it goes to ssh-add through a pipe.
-                    if snapshot {
-                        // ImageRenderer cannot draw an AppKit text field, so a preview gets a drawn one.
-                        Text("YubiKey PIN").font(.callout).foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                            .padding(.horizontal, 6)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline))
-                    } else {
-                        SecureField("YubiKey PIN", text: $pin)
-                            .textFieldStyle(.roundedBorder)
-                            .focused($pinFocused)
-                            .onSubmit(submitPIN)
-                    }
+                    SecureField("YubiKey PIN", text: $pin)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($pinFocused)
+                        .onSubmit(submitPIN)
                 }
                 HStack(spacing: 10) {
                     Button { onAnswer(false) } label: {
@@ -286,8 +275,7 @@ public struct DeskCardView: View {
     }
 }
 
-/// A large rounded button, drawn in SwiftUI so it looks the same in the window and in rendered
-/// previews.
+/// A large rounded button, drawn in SwiftUI, so it looks the same on each macOS.
 struct CardButton: ButtonStyle {
     let fill: Color
     func makeBody(configuration: Configuration) -> some View {
@@ -395,21 +383,9 @@ public final class PanelApprover: DeskApprover {
                                     onPIN: { p in pin?(p); finish(.approved) },
                                     onDuration: { self.picked = $0 }, duration: start)
             let host = NSHostingView(rootView: view)
-            let p = DeskNSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
-                                // Borderless: only the card shows, with no title bar buttons. Deny,
-                                // Esc, and the timeout close it.
-                                styleMask: [.borderless, .nonactivatingPanel],
-                                backing: .buffered, defer: false)
+            let p = DeskNSPanel(card: host)
             p.onClose = { finish(.denied) }
             self.closeCurrent = { finish(.timedOut) }
-            p.isMovableByWindowBackground = true
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.level = .floating
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            p.hasShadow = true
-            p.contentView = host
-            p.setContentSize(host.fittingSize)
             resize = { [weak p, weak host] in
                 guard let p, let host else { return }
                 var f = p.frame
@@ -440,38 +416,29 @@ public final class PanelApprover: DeskApprover {
 }
 
 /// A panel that can take keyboard focus (for Esc), and reports its close button as Deny.
-final class DeskNSPanel: NSPanel {
+public final class DeskNSPanel: NSPanel {
     var onClose: (() -> Void)?
-    override var canBecomeKey: Bool { true }
-    override func close() {
+
+    /// The floating panel around a card, not on the screen yet.
+    public init(card host: NSView) {
+        // Borderless: only the card shows, with no title bar buttons. Deny, Esc, and the timeout
+        // close it.
+        super.init(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isMovableByWindowBackground = true
+        isOpaque = false
+        backgroundColor = .clear
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        hasShadow = true
+        contentView = host
+        setContentSize(host.fittingSize)
+    }
+
+    override public var canBecomeKey: Bool { true }
+    override public func close() {
         onClose?()
         super.close()
-    }
-}
-
-private struct DeskCardSnapshotKey: EnvironmentKey { static let defaultValue = false }
-extension EnvironmentValues {
-    /// True when a card is drawn to an image (previews and tests).
-    var deskCardSnapshot: Bool {
-        get { self[DeskCardSnapshotKey.self] }
-        set { self[DeskCardSnapshotKey.self] = newValue }
-    }
-}
-
-/// Renders the card to a PNG, for previews and tests.
-@MainActor
-public enum DeskCardRenderer {
-    public static func png(_ review: Review, mode: DeskCardView.Mode, hint: String, showDetails: Bool = false) -> Data? {
-        // A private store, so a preview never changes the owner's "Show details" setting.
-        let store = UserDefaults(suiteName: "agent-sign-desk-preview") ?? .standard
-        store.set(showDetails, forKey: Theme.showDetailsKey)
-        let r = ImageRenderer(content: DeskCardView(review: review, mode: mode, hint: hint, onAnswer: { _ in })
-            .defaultAppStorage(store)
-            .environment(\.deskCardSnapshot, true)
-            .environment(\.colorScheme, .dark).padding(24).background(Color.black.opacity(0.85)))
-        r.scale = 2
-        guard let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
-        return rep.representation(using: .png, properties: [:])
     }
 }
 #endif

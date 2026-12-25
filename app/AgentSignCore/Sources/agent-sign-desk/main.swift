@@ -48,6 +48,10 @@ setvbuf(stdout, nil, _IOLBF, 0)
 // launchd never rotates the LaunchAgent's log, and starts a desk that fails again and again.
 DeskLog.trim(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/agent-sign-desk.log").path)
 let args = Array(CommandLine.arguments.dropFirst())
+#if DEBUG
+// The pictures of the samples. Before the store: they use nothing of this Mac's desk.
+if let command = args.first, DeskGallery.commands.contains(command) { DeskGallery.run(args) }
+#endif
 /// Safe from any thread: it holds only the path of its folder, and each write takes the lock in it.
 nonisolated(unsafe) let store = DeskStore()
 RelayClient.appVersion = ReleaseVersion.app.text
@@ -624,56 +628,6 @@ case "try":
         exit(0)
     }
     app.run()
-case "preview":
-    // Renders sample cards to PNG files, to see the window without a request.
-    let out = args.count > 1 ? args[1] : "."
-    let rows: [Review.Row] = [
-        .init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
-        .init("arrow.triangle.branch", "Repo", "github.com/example/project", .vmSays),
-        .init("folder.fill", "Folder", "/home/agent/project", .vmSays),
-        .init("terminal", "Caller", "git < bash < agent, as agent", .vmSays),
-    ]
-    let git = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
-                     title: "Fix the pod timer drift", rows: rows, body: ["The timer now uses the monotonic clock."],
-                     unknownHostKey: nil, relayName: "build-vm")
-    let access = Review(method: "yk-ca", status: .approvable, kindLabel: "SSH ACCESS", icon: "clock.badge.checkmark",
-                        verb: "SSH access", title: "SSH access for build-vm",
-                        rows: [.init("lock.open.fill", "Allows", "New SSH logins until the time ends. One time: new SSH logins for 2 minutes. The server's session cap decides how long they stay open."),
-                               .init("terminal", "Caller", "agent-sign < agent-sign-unlock, as agent", .vmSays)],
-                        body: [], unknownHostKey: nil, relayName: "build-vm",
-                        durations: SSHCertCheck(keyName: "yk-ca").durations)
-    var refused = git
-    refused.status = .refused("Payload does not match")
-    // A git signature with a warning row (an extra header).
-    var gitWarn = git
-    gitWarn.rows.append(.init("exclamationmark.triangle.fill", "Header", "mergetag (1)", .warning))
-    // An SSH login with every warning and danger row, and more plain rows than the compact view shows.
-    let login = Review(method: "yk-login", status: .approvable, kindLabel: "SSH LOGIN", icon: "terminal", verb: "Log in",
-                       title: "root@unknown host",
-                       rows: [.init("person.fill", "User", "root"),
-                              .init("key.fill", "Key", "yk-login"),
-                              .init("number", "Session", "4f1c…a9e2", .mono),
-                              .init("exclamationmark.shield.fill", "Host", "Unknown host key", .danger),
-                              .init("key.horizontal", "Host key", "SHA256:q3Zx8kP1mNw2vR7tYb5cL0dF4gH6jK9sA1eU3iO8pQ", .danger),
-                              .init("exclamationmark.triangle.fill", "Service", "sftp-connection", .warning),
-                              .init("arrow.triangle.branch", "Path", "Through a forwarded agent", .danger),
-                              .init("terminal", "Caller", "ssh < bash < agent, as agent", .vmSays)],
-                       body: [], unknownHostKey: nil, relayName: "build-vm")
-    let yk = "Approve, then touch the YubiKey."
-    let cards: [(String, Review, DeskCardView.Mode, String, Bool)] = [
-        ("desk-card-git.png", git, .ask, yk, false),
-        ("desk-card-access.png", access, .ask, yk, false),
-        ("desk-card-refused.png", refused, .refused("Payload does not match"), "", false),
-        ("desk-card-pin.png", gitWarn, .pin("The YubiKey is not loaded. Enter its PIN to load it and approve."), "", false),
-        ("desk-card-login.png", login, .ask, yk, false),
-        ("desk-card-login-details.png", login, .ask, yk, true),
-    ]
-    for (name, v, mode, hint, details) in cards {
-        if let d = DeskCardRenderer.png(v, mode: mode, hint: hint, showDetails: details) {
-            try? d.write(to: URL(fileURLWithPath: out).appendingPathComponent(name))
-            print("wrote \(out)/\(name)")
-        }
-    }
 case "list":
     for r in store.relays {
         print("relay \(r.name)  \(r.url.absoluteString)  rk \(r.rk)\(r.localURL.map { "  local \($0.absoluteString)" } ?? "")\(r.keysStale == true ? "  (key changes not sent yet)" : "")")
