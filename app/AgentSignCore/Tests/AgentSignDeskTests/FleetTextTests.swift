@@ -386,19 +386,21 @@ final class FleetTextTests: XCTestCase {
         XCTAssertEqual(notice(fleet { $0.doneAt = self.now - 60; $0.doneParts = 1 })?.second, "1 part updated today, 09:40.")
 
         func menu(_ f: FleetSnapshot, waiting: Bool = false) -> [MenuRow] {
-            var s = DeskSnapshot(relays: [.init(name: "vm", url: "https://vm.example.com", rk: "rk1", reachable: true)], polled: true, fleet: f)
+            var s = DeskSnapshot(relays: [.init(name: "vm", url: "https://vm.example.com", rk: "rk1", reachable: true)], keys: [.init(name: "mac-git", fingerprint: "", isEnclave: true)], polled: true, fleet: f)
             if waiting { s.waiting = [.init(id: "r", relay: "vm", act: "x", expires: now + 30)] }
             return DeskMenu.rows(s, now: now, locale: Locale(identifier: "en_GB"), timeZone: .gmt).filter {
-                if case .item(let i) = $0 { return i.title.hasPrefix("Update") } else if case .header(let t) = $0 { return t.hasPrefix("Update") } else { return false }
+                if case .item(let i) = $0 { return i.title.localizedCaseInsensitiveContains("update") } else { return false }
             }
         }
         XCTAssertEqual(menu(fleet()), [])
-        XCTAssertEqual(menu(runs), [.item(.init(title: "Update 1.5.0: 3 of 4 done", second: "mini: building, step 2 of 4", action: .open(.updates)))])
-        XCTAssertEqual(menu(runs, waiting: true), [], "the request is the only thing to do")
+        XCTAssertEqual(menu(runs), [], "it needs nobody")
         let off = fleet(part(.relay, .needsYou, .off))
-        XCTAssertEqual(menu(off), [.item(.init(title: "Update 1.5.0: 3 of 4 done", second: "vm needs you: turn updates on there, once.", mark: .status(.notice), action: .open(.part("rk1"))))])
+        XCTAssertEqual(menu(off), [.item(.init(title: "Update 1.5.0: 3 of 4 done", second: "vm needs you: turn updates on there, once.", mark: .notice, action: .open(.part("rk1"))))])
         let ready = fleet(part(.mac, .needsYou, .behind)) { $0.started = false }
-        XCTAssertEqual(menu(ready), [.header("Update 1.5.0 is ready"), .item(.init(title: "Update everything", action: .updateAll))])
+        XCTAssertEqual(menu(ready), [], "it is not prepared yet")
+        let prepared = fleet(part(.mac, .needsYou, .behind)) { $0.readyUpdate = "1.5.0" }
+        XCTAssertEqual(menu(prepared), [.item(.init(title: "Install update 1.5.0", action: .updateAll))])
+        XCTAssertEqual(menu(prepared, waiting: true), [], "the request is the only thing to do")
         let n = DeskNavigation()
         n.go(.part("rk1"))
         XCTAssertEqual(n.tab, .updates)
@@ -406,7 +408,7 @@ final class FleetTextTests: XCTestCase {
     }
 
     func testARelayThatIsTooNew() {
-        var s = DeskSnapshot(relays: [.init(name: "vm", url: "https://vm.example.com", rk: "rk1", reachable: false)], polled: true)
+        var s = DeskSnapshot(relays: [.init(name: "vm", url: "https://vm.example.com", rk: "rk1", reachable: false)], keys: [.init(name: "mac-git", fingerprint: "", isEnclave: true)], polled: true)
         s.fleet.newerRelay = "vm"
         XCTAssertEqual(DeskStatus(s, time: time).title, "Update this Mac")
         XCTAssertEqual(DeskStatus(s, time: time).step, .updateAll)

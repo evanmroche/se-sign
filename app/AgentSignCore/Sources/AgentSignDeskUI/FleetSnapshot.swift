@@ -36,11 +36,13 @@ public struct FleetSnapshot: Equatable {
     /// The name of a relay that this Mac is too old for: it cannot answer its requests.
     public var newerRelay: String?
     public var phone: PhoneWay
+    /// The version that is checked, built and ready to install at once. nil: none.
+    public var readyUpdate: String?
 
     public init(release: ReleasePhase = .unchecked, target: ReleaseTarget? = nil, version: String = "", checkedAt: Date? = nil,
                 doneAt: Date? = nil, doneParts: Int = 0, automatic: Bool = false, parts: [PartSnapshot] = [], otherDevices: [OtherDevice] = [],
                 notes: Set<FleetNote> = [], busy: Bool = false, started: Bool = false, checked: Bool = false, repo: String? = nil,
-                rawProblem: String = "", newerRelay: String? = nil, phone: PhoneWay = PhoneWay()) {
+                rawProblem: String = "", newerRelay: String? = nil, phone: PhoneWay = PhoneWay(), readyUpdate: String? = nil) {
         self.release = release
         self.target = target
         self.version = version
@@ -58,6 +60,7 @@ public struct FleetSnapshot: Equatable {
         self.rawProblem = rawProblem
         self.newerRelay = newerRelay
         self.phone = phone
+        self.readyUpdate = readyUpdate
     }
 
     public var canUpdate: Bool { release != .unavailable && release != .noSigners }
