@@ -258,9 +258,19 @@ jobs:
         run: app/build.sh archive-check | tail -n 80
 
   ui:
-    # The iPhone screens in the simulator: the buttons, and Apple's accessibility audit.
+    # The iPhone screens in the simulator: the buttons, and Apple's accessibility audit. In parts,
+    # because each screen takes a few seconds. A new group of screens needs a place in one of them.
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        screens:
+          - "card.,selftest.,icons."
+          - "phase.,refused.,fit.,stress.,motion."
+          - "home.,setup.,install.,pair."
+          - "sheet.,demo.,banner."
+          - "detail."
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -277,12 +287,13 @@ jobs:
           DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
           AGENT_SIGN_SIMULATOR: iPhone 17
           AGENT_SIGN_UI_RESULT: ${{ runner.temp }}/ui.xcresult
+          GALLERY_ONLY: ${{ matrix.screens }}
         run: app/build.sh ui | tail -n 200
       - name: Keep the pictures of a failed run
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-pictures
+          name: ui-pictures-${{ strategy.job-index }}
           path: ${{ runner.temp }}/ui.xcresult
           retention-days: 7
 

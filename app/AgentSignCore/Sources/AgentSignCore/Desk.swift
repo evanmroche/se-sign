@@ -274,9 +274,18 @@ public final class YubiKeyPINTries: @unchecked Sendable {
 public enum KnownHosts {
     public static var files: [String] = [NSHomeDirectory() + "/.ssh/known_hosts", "/etc/ssh/ssh_known_hosts"]
 
-    /// The fields of every line of the files.
+    /// The first file that is there and cannot be read, as the owner writes its path.
+    static func unread() -> String? {
+        files.first { FileManager.default.fileExists(atPath: $0) && (try? Data(contentsOf: URL(fileURLWithPath: $0))) == nil }.map(short)
+    }
+
+    private static func short(_ path: String) -> String {
+        path.hasPrefix(NSHomeDirectory() + "/") ? "~" + path.dropFirst(NSHomeDirectory().count) : path
+    }
+
+    /// The fields of every line of the files. ssh reads bytes, so one that is no UTF-8 costs no line.
     private static func lines(_ files: [String] = files) -> [[Substring]] {
-        files.compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+        files.compactMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.map { String(decoding: $0, as: UTF8.self) }
             .flatMap { $0.split(whereSeparator: \.isNewline) }
             .map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
     }
@@ -297,7 +306,7 @@ public enum KnownHosts {
                 guard parts.count >= 4, parts[0] == "@revoked", let blob = Data(base64Encoded: String(parts[3])) else { return false }
                 return Self.fingerprint(blob) == fingerprint
             }
-        }.map { $0.hasPrefix(NSHomeDirectory() + "/") ? "~" + $0.dropFirst(NSHomeDirectory().count) : $0 }
+        }.map(short)
     }
 
     /// Every name a known_hosts line gives this fingerprint, names before addresses. Hashed
@@ -1900,6 +1909,10 @@ public final class DeskSigner: @unchecked Sendable {
             return review
         }
         guard let fp = review.unknownHostKey else { return review }
+        if let file = KnownHosts.unread(), case .login(var f)? = review.facts {
+            f.unreadKnownHosts = file
+            review.facts = .login(f)
+        }
         // An unknown login host: name it from this Mac's known_hosts.
         let known = KnownHosts.names(for: fp)
         if !known.isEmpty {
@@ -1965,7 +1978,7 @@ public final class DeskSigner: @unchecked Sendable {
             }
             // Other devices got it too, and this Mac cannot sign: it is theirs.
             if !key.isEnclave, let others = fresh.others, !others.isEmpty, let (why, _) = await blocking({ self.missing(key) }) {
-                let names = others.map { ShownText.clean($0) }.joined(separator: ", ")
+                let names = others.map(CardText.device).joined(separator: ", ")
                 return .done(DeskEvent("\(tag): \(why), left to \(names)", .keyMissing), note(.leftTo(names)))
             }
         }
@@ -2379,6 +2392,9 @@ public final class DeskSigner: @unchecked Sendable {
                 }
                 pin = nil
                 loaded = true
+                // The card with the PIN has no switch and no Approve. Only a request with nothing to
+                // look at needs neither.
+                if !review.signsAfterPIN(deniedMinutesAgo: job.deniedMinutesAgo) { continue }
             case .approved:
                 guard phase == .notReady || trouble != nil else { return unanswered() }
             }

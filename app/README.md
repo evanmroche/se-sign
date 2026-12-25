@@ -171,9 +171,9 @@ which kind it is. So a YubiKey key can be asked to log in wherever you authorize
   no switch, and Esc denies.
 - The desk asks every paired relay every 2 seconds, because the Mac has no push. A slow relay does not hold up the
   others. One card shows at a time, the one that expires first.
-- **Deny**, Esc, and the close button send a denial. A card with no answer sends nothing, and the request expires.
+- **Deny** and Esc send a denial. A card with no answer sends nothing, and the request expires.
 - A request that fails a check shows a card with the reason and **Deny**. Each relay gets at most one such card a
-  minute. The desk denies further ones in that minute, and **History** has them all.
+  minute. The desk denies further ones in that minute, and **History** counts them.
 - After a failed signature, the card says `Not signed yet` and needs a new **Approve**.
 - When another device answers first, the card and the Touch ID prompt close.
 - Mac Secure Enclave keys work only while the Mac is unlocked.

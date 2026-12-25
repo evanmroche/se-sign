@@ -128,6 +128,10 @@ final class LoginCardSamples: SampleSet {
             .card("card.login.worst", ends: ["I expect a forwarded agent"]) {
                 SampleCard(Self.unknown(forwarded: true), left: 46) { $0.choices.set(.unknownHost, true) }
             },
+            .card("card.login.notclear", ends: ["Not clear"]) { SampleCard(R.login(command: "ssh -F /tmp/config deploy@web-01 uptime")) },
+            .card("card.login.opens", ends: ["not asked again"]) {
+                SampleCard(R.login(command: "ssh -M -S /tmp/web -L 5432:db-01:5432 deploy@web-01 uptime"))
+            },
             .card("card.login.hostcert", details: true) {
                 var v = R.login()
                 if case .login(var f)? = v.facts {

@@ -46,6 +46,9 @@ the steps.
 
 - **One approval is a real grant.** An approved SSH login runs whatever the client asks for. An
   approved certificate allows new logins until it ends. Approve only what you started or expected.
+- **The command of a login is only reported.** The signature covers the login and the host, not the command. The
+  card reads the ssh command line and warns about tunnels and shared connections in it. A hostile program can
+  show another command line than the one it uses.
 - **Root on the server ends the time limit.** A session with root rights, or full sudo, can stop the
   session cap or give itself lasting access. Use a target user with fewer rights where you can.
   After a root window, check `authorized_keys`, cron, and systemd units.

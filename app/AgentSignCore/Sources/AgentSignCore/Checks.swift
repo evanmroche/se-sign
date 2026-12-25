@@ -135,6 +135,8 @@ public struct LoginFacts: Equatable {
     public var pin: PinInfo?
     /// The names that this Mac's known_hosts gives the key.
     public var knownAs: [String] = []
+    /// A known_hosts file of this Mac that is there and cannot be read.
+    public var unreadKnownHosts: String?
 }
 
 public struct GitFacts: Equatable {
@@ -146,6 +148,7 @@ public struct GitFacts: Equatable {
     }
     /// A header that git does not always write.
     public struct Field: Equatable {
+        /// Empty: the name is not one that git writes, so it stands in no sentence.
         public var name: String
         public var count: Int
     }
@@ -239,15 +242,15 @@ public enum Refusal: Equatable, Sendable {
         case .hostSignature: return "Host signature does not verify"
         case .revoked(let file): return "\(file) marks the host key as revoked"
         case .notSignature: return "Not a signature request"
-        case .namespace(let x): return "Namespace is \(x), not git"
-        case .hash(let x): return "Hash is \(x), not sha512"
+        case .namespace(let x): return "Namespace is \(HostName.inSentence(x) ?? "another one"), not git"
+        case .hash(let x): return "Hash is \(HostName.inSentence(x) ?? "another one"), not sha512"
         case .noPayload: return "No payload to check"
         case .payloadMismatch: return "Payload does not match"
         case .notGitObject: return "Payload is not a git object"
         case .hiddenCharacters: return "Commit text has hidden control characters"
         case .notPublicKey: return "Not a public key"
         case .certKeyType(let type): return "Cannot certify a \(type) key"
-        case .renamed(let x): return "The relay was renamed to \(x). Pair it again"
+        case .renamed(let x): return "The relay was renamed\(HostName.inSentence(x).map { " to \($0)" } ?? ""). Pair it again"
         case .changed: return "The relay changed this request"
         case .anotherRequest: return "The relay answered with another request"
         case .other(let text): return text

@@ -125,6 +125,9 @@ public struct SampleState: Equatable {
     card.login.user.extra both yes
     card.login.alias both yes
     card.login.worst both off
+    card.login.notclear both yes
+    card.login.opens both yes
+    card.login.unread mac off
     card.login.hostcert both yes
     card.access.phone iphone yes
     card.access.narrow iphone yes
@@ -207,6 +210,7 @@ public struct SampleState: Equatable {
     pin.reload mac no
     pin.wrong mac no
     pin.blocked mac no
+    pin.danger mac no
     refused.payload both no
     refused.nopayload both no
     refused.notgit both no

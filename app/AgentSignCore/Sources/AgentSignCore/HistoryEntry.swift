@@ -47,6 +47,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         }
         /// The host key, when it was unknown, so it can still be trusted.
         public var unknownHostKey: String?
+        /// How many requests this line stands for. Nil: one.
+        public var count: Int?
 
         /// The act in the history. After an approval of SSH access, the time is the main fact.
         public var done: String { kind == .access ? granted.map { "Let \(relay) log in for \(CardText.time($0))" } ?? act : act }
@@ -58,6 +60,32 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         case event(Event, String)
         /// A line from before this version, with its old time in it.
         case oldLine(String)
+    }
+
+    /// The approval of this device, and a signature that can have arrived. The relay makes neither alone.
+    var hasSignature: Bool {
+        if case .request(let r) = content { return r.result == .approved || r.result == .notConfirmed }
+        return false
+    }
+
+    /// A line that a relay can write as often as it likes, with nobody at this device.
+    private var canRepeat: Request? {
+        guard case .request(let r) = content else { return nil }
+        switch r.result {
+        case .refused, .expired, .noAnswer, .notFetched, .ended, .approvedOn, .deniedOn, .leftTo: return r
+        default: return nil
+        }
+    }
+
+    /// Counts `other` on this line: the same end of a request of the same relay, less than a minute away.
+    /// Requests that end together can arrive here in any order.
+    func counting(_ other: HistoryEntry) -> HistoryEntry? {
+        guard var mine = canRepeat, let new = other.canRepeat, mine.rk == new.rk, mine.result == new.result,
+              abs(other.date.timeIntervalSince(date)) < 60 else { return nil }
+        mine.count = (mine.count ?? 1) + (new.count ?? 1)
+        var e = self
+        e.content = .request(mine)
+        return e
     }
 
     public var id: UUID
@@ -132,7 +160,7 @@ public extension CardText {
         case .noYubiKey: return "YubiKey not plugged in"
         case .noMorePINs: return "Two PIN tries failed"
         case .notFetched: return "Could not get the request"
-        case .leftTo(let d): return "Left to \(device(d))"
+        case .leftTo(let d): return "Left to \(d.components(separatedBy: ", ").map(device).joined(separator: ", "))"
         }
     }
 
@@ -178,7 +206,8 @@ public extension CardText {
         case .event(let event, let name): return (Self.event(event, ShownText.oneLine(name)), nil)
         case .request(let r):
             let key = withKey && r.result == .approved ? " with \(r.key)" : ""
-            return (r.done, "\(result(r.result))\(key), \(r.relay)")
+            let more = r.count.map { ", \($0) requests in a minute" } ?? ""
+            return (r.done, "\(result(r.result))\(key), \(r.relay)\(more)")
         }
     }
 }

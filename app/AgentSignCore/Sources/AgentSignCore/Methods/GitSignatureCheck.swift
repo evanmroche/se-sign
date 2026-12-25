@@ -25,7 +25,7 @@ public struct GitSignatureCheck: RequestCheck {
         guard let obj = GitObject(payload) else { return review.refuse(.notGitObject) }
         review.kind = obj.isTag ? .tag : .commit
         // Text that displays differently from its bytes (bidi overrides, zero-width marks) could
-        // hide what is signed, so it is refused (security review L1). A stray variation selector
+        // hide what is signed, so it is refused. A stray variation selector
         // changes nothing around it, so it gets a mark and a notice instead.
         guard let text = String(data: payload, encoding: .utf8),
               !text.unicodeScalars.contains(where: { Self.hidden($0) && !ShownText.isSelector($0) }) else {
@@ -52,14 +52,23 @@ public struct GitSignatureCheck: RequestCheck {
             files: FileList.of(payload, hash: sig.hash, objects: r.objects),
             committer: committer.map(ShownText.oneLine),
             signedHash: sig.hash.hex,
-            unusualFields: obj.headers.filter { !GitObject.fixedHeaders.contains($0.key) }.sorted { $0.key < $1.key }
-                .map { .init(name: ShownText.clean($0.key, max: 64), count: $0.value.count) },
+            unusualFields: Self.unusualFields(obj),
             strayMarks: ShownText.straySelectors(text),
             isRelease: obj.isRelease,
             showsRemote: remote != nil,
             remoteHidden: remote == nil && r.remote?.contains { !$0.isWhitespace } == true,
             contentID: Self.contentID(obj)))
         review.status = .approvable
+    }
+
+    /// The fields that git does not always write. The agent can invent a name, also one that reads like a
+    /// sentence of ours, so all odd names are one field with no name.
+    private static func unusualFields(_ obj: GitObject) -> [GitFacts.Field] {
+        let isPlain = { (s: String) in s.utf8.count <= 64 && s.utf8.allSatisfy { ($0 | 0x20) >= 0x61 && ($0 | 0x20) <= 0x7A || (0x30...0x39).contains($0) || $0 == 0x2D } }
+        let fields = obj.headers.filter { !GitObject.fixedHeaders.contains($0.key) }
+        let odd = fields.filter { !isPlain($0.key) }.reduce(0) { $0 + $1.value.count }
+        return (odd > 0 ? [.init(name: "", count: odd)] : [])
+            + fields.filter { isPlain($0.key) }.sorted { $0.key < $1.key }.map { .init(name: $0.key, count: $0.value.count) }
     }
 
     /// The dates change on each try, so they do not count.

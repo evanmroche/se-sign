@@ -53,7 +53,7 @@ public enum RequestPhase: Equatable, Sendable {
     public init?(endOf r: SignRequest, sent: Answer? = nil) {
         func on(_ word: String) -> String? {
             guard let text = r.result, text.hasPrefix("\(word) on ") else { return nil }
-            return Claim(String(text.dropFirst(word.count + 4)), max: RelayClaims.maxName)?.text ?? "another device"
+            return CardText.device(String(text.dropFirst(word.count + 4)))
         }
         switch r.state {
         case "pending": return nil
@@ -470,7 +470,8 @@ public struct CardModel: Equatable {
             let t = CardText.notice(n, relay: relay, kind: v.kind, until: until, w)
             var i = NoticeItem(level: n.level, fact: t.fact, sentence: t.sentence)
             if case .unusualUser = n { i.mono = true }
-            if let d = n.danger, !phase.isOver {
+            // Before the YubiKey is unlocked there is nothing to approve, so there is no switch.
+            if let d = n.danger, !phase.isOver, !phase.needsYubiKey {
                 i.toggle = .init(danger: d, text: CardText.danger(d), isOn: s.choices.switches.contains(d), isEnabled: asks)
             }
             return i
@@ -618,7 +619,8 @@ public struct CardModel: Equatable {
     private func makeFooter(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase, _ w: DeviceWords) -> Footer {
         var f = Footer()
         let until = s.accessUntil.map { CardText.clock($0, locale: s.locale, timeZone: s.timeZone) }
-        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, until: until, signedID: s.signedID, w) {
+        if var words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, until: until, signedID: s.signedID, w) {
+            if phase == .pin(.first), v?.signsAfterPIN(deniedMinutesAgo: s.deniedMinutesAgo) != true { words.sentence = CardText.asksAfterPIN }
             // Only an approval draws the mark in place of a symbol.
             let symbol = phase == .approved ? nil : CardText.resultSymbol(phase, w) ?? CardText.symbol(words.tone)
             f.result = .init(symbol: symbol, words: words)
@@ -684,7 +686,8 @@ public struct CardModel: Equatable {
         case .notConfirmed(timeOver: false): return (s.canClose ? [close] : []) + [Button(.checkAgain, "Check again")]
         case .timeUp(gaveUp: true), .expired, .ended: return [close]
         case .pin(let step):
-            return step.hasField ? [deny, Button(.unlock, "Unlock and approve", .primary)] : [deny]
+            let signs = v?.signsAfterPIN(deniedMinutesAgo: s.deniedMinutesAgo) == true
+            return step.hasField ? [deny, Button(.unlock, signs ? "Unlock and approve" : "Unlock", .primary)] : [deny]
         case .noYubiKey: return [deny]
         case .notPaired, .deviceLocked: return [open]
         case .waitingForOwner, .sending, .approved, .denied, .tooLate, .elsewhere, .timeUp, .notConfirmed: return []
@@ -733,6 +736,14 @@ public struct CardModel: Equatable {
 extension RequestPhase {
     /// The owner can still change the time and the switches.
     var isOpen: Bool { self == .notReady || self == .ready }
+
+    /// The key cannot sign yet.
+    var needsYubiKey: Bool {
+        switch self {
+        case .pin, .noYubiKey: return true
+        default: return false
+        }
+    }
 
     /// The request is over, or nobody here can answer it any more. The switches are gone.
     var isOver: Bool {

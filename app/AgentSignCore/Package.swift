@@ -2,7 +2,7 @@
 import PackageDescription
 
 // The parsing, checks, keys, and relay client that decide what the owner sees.
-// No third-party packages, by design (plan, part 3).
+// No third-party packages, by design.
 let package = Package(
     name: "AgentSignCore",
     platforms: [.iOS(.v17), .macOS(.v14)],

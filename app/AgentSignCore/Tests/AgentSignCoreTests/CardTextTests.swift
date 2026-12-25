@@ -253,7 +253,7 @@ final class CardTextTests: XCTestCase {
 
     func testHistoryResults() {
         XCTAssertEqual(CardText.result(.notConfirmed), "Signed, not confirmed")
-        XCTAssertEqual(CardText.result(.approvedOn("mac\ndesk")), "Approved on mac desk")
+        XCTAssertEqual(CardText.result(.approvedOn("mac\ndesk")), "Approved on another device")
         XCTAssertEqual(CardText.result(.leftTo("iPhone")), "Left to iPhone")
         let all: [HistoryEntry.Result] = [.approved, .denied, .expired, .refused, .notConfirmed, .notKnown, .failed, .ended, .approvedOn("x"),
                                           .deniedOn("x"), .noTouch, .noAnswer, .noYubiKey, .noMorePINs, .notFetched, .leftTo("x")]
