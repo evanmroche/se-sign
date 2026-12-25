@@ -2,13 +2,6 @@
 import AgentSignCore
 import Foundation
 
-/// A place in the main window that another screen can open.
-public enum DeskPlace: Equatable {
-    case overview, history, keys, updates, pair
-    /// A relay, by its rk.
-    case relay(String)
-}
-
 /// The picture in the menu bar. The raw value is the name of its file.
 enum MenuBarIcon: String, CaseIterable {
     case ready = "MenuBarIcon"
@@ -102,7 +95,7 @@ enum DeskMenu {
         var groups: [[MenuRow]] = [[.item(.init(title: headline.title, trailing: desk.device, mark: headline.level.map { .status($0) },
                                                 bold: true, action: .open(.overview)))]]
         if desk.relays.isEmpty {
-            groups.append([.item(.init(title: "Pair a relay…", action: .open(.pair)))])
+            groups.append([.item(.init(title: "Set up…", action: .open(.setup))), .item(.init(title: "Pair a relay…", action: .open(.pair)))])
         } else {
             groups.append(desk.waiting.enumerated().map { i, r in
                 // Only the first one has a card, so only this one can show it.

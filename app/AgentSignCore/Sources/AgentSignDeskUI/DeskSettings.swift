@@ -18,6 +18,11 @@ public enum DeskSettings {
     /// The shortcut that gives the waiting card the keyboard. Off by default.
     public static let shortcutKey = "showRequestShortcut"
 
+    /// The window opened by itself once, on the first start.
+    public static let startedKey = "startedBefore"
+    /// The owner skipped the setup. The menu and the overview open it again.
+    public static let setupSkippedKey = "setupSkipped"
+
     public static func turnOffYubiKeyDelete() {
         UserDefaults.standard.set(false, forKey: allowYubiKeyDeleteKey)
     }

@@ -19,8 +19,6 @@ public struct DeskSnapshot: Equatable {
     public var waiting: [Waiting]
     /// SSH access that this Mac approved and that still takes new logins.
     public var access: [Access]
-    /// Newest last. At most `maxRecent`.
-    public var recent: [Recent]
     /// What this Mac did, newest first. It is on disk, so a restart keeps it.
     public var history: [HistoryEntry]
     /// True after the first poll.
@@ -28,15 +26,15 @@ public struct DeskSnapshot: Equatable {
     /// The result of the last key change.
     public var keyMessage: String?
     public var keyBusy: Bool
+    /// Why this Mac has no keys of its own. nil: it has some, or nobody tried to make them yet.
+    public var macKeyTrouble: MacKeyTrouble?
     /// The path of a file of the desk that cannot be read.
     public var unreadableFile: String?
     public var fleet: FleetSnapshot
 
-    public static let maxRecent = 50
-
     public init(device: String = "mac-desk", version: String = "", relays: [RelayInfo] = [], keys: [KeyInfo] = [],
                 yubiKey: YubiKeyInfo = YubiKeyInfo(), hosts: [HostInfo] = [], waiting: [Waiting] = [], access: [Access] = [],
-                recent: [Recent] = [], history: [HistoryEntry] = [], polled: Bool = false, keyMessage: String? = nil, keyBusy: Bool = false,
+                history: [HistoryEntry] = [], polled: Bool = false, keyMessage: String? = nil, keyBusy: Bool = false, macKeyTrouble: MacKeyTrouble? = nil,
                 unreadableFile: String? = nil, fleet: FleetSnapshot = FleetSnapshot()) {
         self.device = device
         self.version = version
@@ -46,13 +44,20 @@ public struct DeskSnapshot: Equatable {
         self.hosts = hosts
         self.waiting = waiting
         self.access = access
-        self.recent = recent
         self.history = history
         self.polled = polled
         self.keyMessage = keyMessage
         self.keyBusy = keyBusy
+        self.macKeyTrouble = macKeyTrouble
         self.unreadableFile = unreadableFile
         self.fleet = fleet
+    }
+
+    public enum MacKeyTrouble: Equatable {
+        case noEnclave
+        /// Touch ID cannot be used now, and what to do.
+        case touchID(String)
+        case other(String)
     }
 
     public struct RelayInfo: Identifiable, Equatable {
@@ -184,12 +189,20 @@ public struct DeskSnapshot: Equatable {
         /// What the request does, in one line.
         public var act: String
         public var expires: Date
+        /// These two give the row its symbol.
+        public var kind: RequestKind
+        public var level: RiskLevel
+        /// What is unusual, in our own words, for example "unknown host key".
+        public var note: String?
 
-        public init(id: String, relay: String, act: String, expires: Date) {
+        public init(id: String, relay: String, act: String, expires: Date, kind: RequestKind = .unknown, level: RiskLevel = .routine, note: String? = nil) {
             self.id = id
             self.relay = relay
             self.act = act
             self.expires = expires
+            self.kind = kind
+            self.level = level
+            self.note = note
         }
     }
 
@@ -207,53 +220,11 @@ public struct DeskSnapshot: Equatable {
         }
     }
 
-    public struct Recent: Identifiable, Equatable {
-        public let id = UUID()
-        public var time: Date
-        /// The full log line, for example: build-vm git signature "Fix it": approved
-        public var line: String
-        public var outcome: DeskEvent.Outcome
-
-        public init(time: Date, line: String, outcome: DeskEvent.Outcome) {
-            self.time = time
-            self.line = line
-            self.outcome = outcome
-        }
-
-        /// The title and the result, without the relay and the kind: "Fix it": approved
-        public var summary: String {
-            guard let q = line.firstIndex(of: "\"") else { return line }
-            return String(line[q...])
-        }
-
-        public var timeText: String { Recent.timeFormat.string(from: time) }
-
-        public static let timeFormat: DateFormatter = {
-            let f = DateFormatter()
-            f.dateStyle = .none
-            f.timeStyle = .short
-            return f
-        }()
-    }
-
     /// The YubiKey slots that Agent Sign holds no key for: add the agent's key, or make one.
     public var freeSlots: [SlotInfo] {
         KeyNames.yubiKeySlots.filter { s in !keys.contains { $0.name == s.name } }.map {
             SlotInfo(name: $0.name, slot: $0.slot, kindLabel: $0.kind.label, inAgent: yubiKey.loaded.contains($0.name))
         }
-    }
-
-    public enum Level { case online, idle, warning }
-
-    /// The one-line status for the menu header and the window header.
-    public var status: (text: String, level: Level) {
-        if relays.isEmpty { return ("No relays paired", .idle) }
-        if !polled { return ("Starting", .idle) }
-        let up = relays.filter { $0.reachable == true }.count
-        let n = relays.count
-        if up == n { return ("Watching \(n) \(n == 1 ? "relay" : "relays")", .online) }
-        if up == 0 { return ("Cannot reach \(n == 1 ? "the relay" : "the relays")", .warning) }
-        return ("Watching \(up) of \(n) relays", .warning)
     }
 }
 #endif

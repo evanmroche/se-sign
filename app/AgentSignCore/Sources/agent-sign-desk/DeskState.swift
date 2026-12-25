@@ -1,14 +1,22 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
+import LocalAuthentication
 import AgentSignCore
 import AgentSignDeskUI
 
 /// Fills the snapshot that the menu and the main window show: the paired relays, the keys, the
-/// YubiKey, and the last requests. The poll loop sends its results here. It also changes the keys.
+/// YubiKey, and the history. The poll loop sends its results here. It also changes the keys.
 /// Use it on the main thread only.
 @MainActor
 final class DeskState {
-    typealias Recent = DeskSnapshot.Recent
+    /// For a time inside a text.
+    nonisolated static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .none
+        f.timeStyle = .short
+        return f
+    }()
 
     let model = DeskModel()
     private let store: DeskStore
@@ -23,10 +31,20 @@ final class DeskState {
     private var serialReading = false
     /// For tests: replaces ykman. Off the main thread.
     var readSerial: @Sendable () -> String? = { try? YubiKeyManager.serial() }
+    /// For tests: why this Mac cannot make a key with Touch ID.
+    var macKeyTrouble: () -> DeskSnapshot.MacKeyTrouble? = {
+        guard SecureEnclave.isAvailable else { return .noEnclave }
+        var why: NSError?
+        if LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &why) { return nil }
+        return .touchID(DeskKeyRules.touchIDProblem(why?.code))
+    }
+    /// For tests: makes the key file.
+    var makeEnclaveKey: (_ name: String, _ allowPassword: Bool) throws -> DeskStore.DeskKey
 
     init(store: DeskStore, agentSocket: String = "") {
         self.store = store
         self.agentSocket = agentSocket
+        makeEnclaveKey = { try store.makeEnclaveKey($0, allowPassword: $1) }
         self.keyManager = DeskKeyManager(store: store, agentSocket: agentSocket, transport: { try store.transport() })
         model.set(\.version, ReleaseVersion.app.text)
         model.actions.refresh = { [unowned self] in refresh() }
@@ -34,6 +52,7 @@ final class DeskState {
         model.actions.prepareDeleteFromYubiKey = { [unowned self] in await prepareDeleteFromYubiKey($0) }
         model.actions.perform = { [unowned self] in await perform($0, typed: $1, pin: $2) }
         model.actions.createMacKey = { [unowned self] in await createMacKey(kind: $0, label: $1) }
+        model.actions.makeMacKeys = { [unowned self] in await makeMacKeys(allowPassword: $0) }
         model.actions.pair = { [unowned self] in await pair($0, device: $1) }
         model.actions.removeRelay = { [unowned self] in await removeRelay($0) }
         model.actions.sendKeys = { [unowned self] in await sendKeys($0) }
@@ -157,7 +176,8 @@ final class DeskState {
     private func pair(_ link: PairingLink, device: String) async -> Result<DeskKeyManager.Paired, PairError> {
         let m = keyManager
         let r = await alone { () async throws -> DeskKeyManager.Paired in
-            let p = try await m.pair(link, device: device)
+            // The window makes and adds keys only where the owner asks for it, so not here.
+            let p = try await m.pair(link, device: device, enclave: false, yubikey: false)
             _ = await m.syncAfter(p)
             return p
         }
@@ -230,6 +250,32 @@ final class DeskState {
         return await change { try await m.createMacKey(kind: kind, label: label) }
     }
 
+    /// No key, no relay, and no file that cannot be read: nobody set up this Mac yet.
+    var isNew: Bool { model.snapshot.relays.isEmpty && model.snapshot.keys.isEmpty && model.snapshot.unreadableFile == nil }
+
+    /// Makes mac-login and mac-git, if they are missing. The owner asked for it. A key that the login
+    /// password can use is weaker for its whole life, so only the owner allows that.
+    func makeMacKeys(allowPassword: Bool) async {
+        let trouble = macKeyTrouble()
+        switch trouble {
+        case .touchID? where allowPassword: break
+        case .some:
+            model.set(\.macKeyTrouble, trouble)
+            return
+        case nil: break
+        }
+        let m = DeskKeyManager(store: store, agentSocket: agentSocket, transport: { [store] in try store.transport() })
+        let make = makeEnclaveKey
+        m.makeEnclaveKey = { try make($0, allowPassword) }
+        let store = store
+        let r = await alone { () async throws -> Void in
+            for (kind, name) in [(KeyKind.login, "mac-login"), (.git, "mac-git")] where !(try store.keysForWrite().contains { $0.name == name }) {
+                _ = try await m.createMacKey(kind: kind, label: "")
+            }
+        }
+        if case .failure(let e) = r { model.set(\.macKeyTrouble, .other("\(e)")) } else { model.set(\.macKeyTrouble, nil) }
+    }
+
     func addFromYubiKey(_ name: String) async {
         let m = keyManager
         _ = await change { try await m.addFromYubiKey(name) }
@@ -253,6 +299,10 @@ final class DeskState {
             .sorted { ($0.name, $0.fingerprint) < ($1.name, $1.fingerprint) })
         model.set(\.access, OpenAccess.open(data.access, now: now).map { .init(id: $0.id, relay: $0.relay, until: $0.until) })
         model.set(\.unreadableFile, store.unreadableFile)
+        // The setup offers only what works on this Mac. An error of a try stays until the next one.
+        if isNew {
+            if case .other? = model.snapshot.macKeyTrouble {} else { model.set(\.macKeyTrouble, macKeyTrouble()) }
+        }
         let count = YubiKeyLoader.pluggedInCount()
         model.set(\.yubiKey.count, count)
         model.set(\.yubiKey.hasYkman, YubiKeyManager.ykman != nil)
@@ -261,13 +311,10 @@ final class DeskState {
         refreshAgent()
     }
 
-    /// Takes what the desk did since the last call, and which relays answered.
-    func record(_ events: [DeskEvent], reachable: [String: Bool]) {
+    /// Takes which relays answered. What the desk did is in the history.
+    func record(reachable: [String: Bool]) {
         self.reachable = reachable
         model.set(\.polled, true)
-        let now = Date()
-        let requests = events.compactMap { e in e.outcome.map { Recent(time: now, line: e.line, outcome: $0) } }
-        if !requests.isEmpty { model.set(\.recent, Array((model.snapshot.recent + requests).suffix(DeskSnapshot.maxRecent))) }
         refresh()
     }
 }

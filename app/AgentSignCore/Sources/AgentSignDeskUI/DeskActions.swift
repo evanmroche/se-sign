@@ -8,6 +8,9 @@ public struct DeskActions {
     /// Reads the relays, the keys, and the YubiKey again. The snapshot is new when it returns.
     public var refresh: @MainActor () -> Void = {}
 
+    /// Asks every relay now.
+    public var tryAgain: @MainActor () -> Void = {}
+
     // Updates.
     public var check: @MainActor () -> Void = {}
     public var updateAll: @MainActor () -> Void = {}
@@ -25,6 +28,10 @@ public struct DeskActions {
     public var prepareDeleteFromYubiKey: @MainActor (_ name: String) async -> KeyAction? = { _ in nil }
     public var perform: @MainActor (KeyAction, _ typed: String, _ pin: String) async -> String = { _, _, _ in "" }
     public var createMacKey: @MainActor (KeyKind, _ label: String) async -> String = { _, _ in "" }
+
+    /// Makes mac-login and mac-git, if they are missing. Only after a click. `macKeyTrouble`
+    /// says why it could not.
+    public var makeMacKeys: @MainActor (_ allowPassword: Bool) async -> Void = { _ in }
 
     // Relays and this Mac. The same functions as on the command line.
     /// The name is the one that the owner typed for this Mac.
@@ -52,6 +59,11 @@ public struct DeskActions {
 
     /// Gives the card of the oldest waiting request the keyboard. It answers nothing.
     public var showRequest: @MainActor () -> Void = {}
+
+    /// Opens the sheet that pairs a relay.
+    public var showPairing: @MainActor () -> Void = {}
+    /// Shows a card with an invented request. It signs nothing.
+    public var showSample: @MainActor () -> Void = {}
 
     public init() {}
 }

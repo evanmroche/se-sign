@@ -226,8 +226,9 @@ func keyCommand(_ a: [String]) async {
 }
 
 /// Polls every paired relay every 2 seconds. `onPoll` gets what the desk did since the last call,
-/// and which relays answered. Only this loop calls it, so the calls come in order.
-func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) async {
+/// and which relays answered. Only this loop calls it, so the calls come in order. `onStart` gets the
+/// signer once, before the first poll.
+func run(onStart: @Sendable (DeskSigner) -> Void, onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) async {
     // With no agent, the Mac's own keys still work. YubiKey requests then fail with a reason.
     let t: TransportSigner
     do { t = try store.transport() } catch { die("\(error)") }
@@ -237,6 +238,7 @@ func run(onPoll: @escaping @Sendable ([DeskEvent], [String: Bool]) -> Void) asyn
     // The desk holds the gate from the first look at a request to its answer. An update waits for
     // that, and while it replaces the app, the desk starts no poll and shows no card.
     desk.gate = (PollGate.shared.enterRequest, PollGate.shared.leaveRequest)
+    onStart(desk)
     print("agent-sign-desk: watching \(store.relays.map(\.name).joined(separator: ", "))")
     while true {
         desk.startPolls()
@@ -432,8 +434,9 @@ func startApp(showWindow: Bool) -> Never {
         NSApp.windows.first { $0 is DeskNSPanel && $0.isVisible }?.makeKeyAndOrderFront(nil)
     }
     let shortcut = RequestShortcut(pressed: { state.model.actions.showRequest() })
-    // The window has one page, so each place is the window.
-    let open: @MainActor (DeskPlace) -> Void = { _ in window.show() }
+    state.model.actions.showPairing = { window.show(.pair) }
+    state.model.actions.showSample = { SampleRequest.show() }
+    let open: @MainActor (DeskPlace) -> Void = { window.show($0) }
     let settings = SettingsWindowController(model: state.model, shortcut: shortcut, open: open)
     let menu = MenuBarController(model: state.model, iconDir: store.dir, open: open, openSettings: { settings.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() }, onSettings: { settings.show() },
@@ -441,9 +444,11 @@ func startApp(showWindow: Bool) -> Never {
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
     Task.detached {
-        await run(onPoll: { events, reachable in
+        await run(onStart: { signer in
+            Task { @MainActor in state.model.actions.tryAgain = { signer.tryAgain() } }
+        }, onPoll: { _, reachable in
             Task { @MainActor in
-                state.record(events, reachable: reachable)
+                state.record(reachable: reachable)
                 updater.notePoll(reachable: reachable)
             }
         })
@@ -456,9 +461,40 @@ func startApp(showWindow: Bool) -> Never {
         fleet.start()
     }
     if showWindow { window.show() }
+    if !rolledBack, state.isNew, !UserDefaults.standard.bool(forKey: DeskSettings.startedKey) {
+        // The first start: the owner sees the setup. Once, because launchd starts the desk at each login.
+        UserDefaults.standard.set(true, forKey: DeskSettings.startedKey)
+        window.show()
+    }
     // The delegate is weak in NSApplication: keep it and the others alive.
     withExtendedLifetime((delegate, menu, settings, shortcut, notice, state, updater, fleet, feed)) { app.run() }
     exit(0)
+}
+
+/// The real approval window with an invented request. It signs nothing.
+enum SampleRequest {
+    @MainActor private static var isOpen = false
+
+    /// Nothing while another one is open.
+    @MainActor
+    static func show(_ onAnswer: @escaping @Sendable (DeskAnswer) -> Void = { _ in }) {
+        guard !isOpen else { return }
+        isOpen = true
+        Thread.detachNewThread {
+            let review = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
+                                title: "Sample request (signs nothing)",
+                                rows: [.init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
+                                       .init("arrow.triangle.branch", "Repo", "github.com/example/project", .vmSays)],
+                                body: [], unknownHostKey: nil, relayName: "Sample")
+            let request = try! JSONDecoder().decode(SignRequest.self, from: Data("""
+            {"id":"sample","relay":"Sample","rk":"","state":"pending","created":0,"expires":0,"key":"yk-git",
+             "public_key":"","data":""}
+            """.utf8))
+            let answer = PanelApprover().ask(review, request: request, timeout: 60)
+            Task { @MainActor in isOpen = false }
+            onAnswer(answer)
+        }
+    }
 }
 
 /// True when Finder, Spotlight, or `open` started the app: in its bundle, with no arguments,
@@ -492,17 +528,8 @@ case "try":
     // Opens the real approval window with a sample request, and prints the answer. Signs nothing.
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    let sample = Review(method: "yk-git", status: .approvable, kindLabel: "GIT SIGNATURE", icon: "signature", verb: "Sign commit",
-                        title: "Sample request (signs nothing)",
-                        rows: [.init("person.fill", "Author", "Ada Lovelace <ada@example.com>"),
-                               .init("arrow.triangle.branch", "Repo", "github.com/example/project", .vmSays)],
-                        body: [], unknownHostKey: nil, relayName: "build-vm")
-    let req = try! JSONDecoder().decode(SignRequest.self, from: Data("""
-    {"id":"sample","relay":"build-vm","rk":"","state":"pending","created":0,"expires":0,"key":"yk-git",
-     "public_key":"","data":""}
-    """.utf8))
-    Thread.detachNewThread {
-        switch PanelApprover().ask(sample, request: req, timeout: 60) {
+    SampleRequest.show { answer in
+        switch answer {
         case .approved: print("answer: Approve")
         case .denied: print("answer: Deny")
         case .timedOut: print("no answer")
