@@ -92,12 +92,14 @@ the Mac's own Secure Enclave keys. The design has the rules under "Several signe
 ### Install and set up
 
 `./install.sh --mac` installs `~/Applications/Agent Sign Desk.app`, and a LaunchAgent runs it at login. It never
-shows in the Dock. On the first start, the window opens with three steps:
+shows in the Dock. On the first start, the window opens with four steps:
 
 1. **Make or add keys.** **Make Mac keys** makes them in the Secure Enclave. **Add the keys on this YubiKey** uses
    keys that are there, and **Make keys on the YubiKey…** makes new ones. Nothing is made before you click.
-2. **Pair a relay.** Run `sudo agent-sign pair` on the server, then paste the link.
+2. **Connect your server.** **Install it first…** shows the commands that install the relay. Then run
+   `sudo agent-sign pair` on the server, and paste the link.
 3. **Try it.** A sample request shows what a card looks like. It signs nothing.
+4. **Connect your agent.** **Show the commands…** has them. The step ends by itself with the first request.
 
 You can skip each step. **Set up…** in the menu and on **Overview** opens them again while a key or a relay is
 missing.
