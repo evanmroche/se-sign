@@ -1391,6 +1391,12 @@ public final class DeskSigner: @unchecked Sendable {
         }
     }
 
+    /// The owner asks: also the relays that the desk leaves alone for a while.
+    public func tryAgain() {
+        locked { $0.skipUntil = [:] }
+        startPolls()
+    }
+
     /// Starts a poll of every relay that is due, and returns at once. A relay whose last poll
     /// still runs is left alone. The desk calls this every 2 seconds.
     public func startPolls() {

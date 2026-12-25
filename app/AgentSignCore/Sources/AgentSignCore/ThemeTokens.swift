@@ -139,6 +139,8 @@ public enum Symbols: String, CaseIterable, Sendable {
     // Pages and lists.
     case history = "clock.arrow.circlepath"
     case requests = "list.bullet"
+    /// The first page of the desk window.
+    case overview = "square.grid.2x2"
     case notifications = "bell"
     case timeSensitive = "bell.badge"
     case update = "arrow.down.to.line"
