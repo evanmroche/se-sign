@@ -133,12 +133,11 @@ struct SampleStack<Page: View>: View {
 /// Scrolls a long list to its end.
 struct ShowsEnd: ViewModifier {
     func body(content: Content) -> some View {
-        content.onAppear {
-            Task {
-                for _ in 0..<8 {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    for case let w as UIWindowScene in UIApplication.shared.connectedScenes { w.windows.forEach(scroll) }
-                }
+        // It ends with this sample, so that it does not scroll the next one.
+        content.task {
+            for _ in 0..<8 {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+                for case let w as UIWindowScene in UIApplication.shared.connectedScenes { w.windows.forEach(scroll) }
             }
         }
     }
@@ -267,7 +266,7 @@ final class KeyPageSamples: SampleSet {
     private func replace(_ id: String, _ r: KeyRules.Replacement?) -> Sample {
         Sample(id) {
             SampleSheet {
-                ReplaceKeysForm(count: 3, result: r, keys: (r?.replaced ?? []).compactMap { PhoneKey(name: $0) }.map { PublicKeyRow(name: $0.label, place: PublicKeyRow.place($0.kind), line: "") }) { _ in nil } tryAgain: {} close: {}
+                ReplaceKeysForm(count: 3, result: r) { _ in nil } tryAgain: {} showKeys: {} close: {}
             }
         }
     }

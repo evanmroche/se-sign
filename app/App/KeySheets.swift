@@ -64,14 +64,16 @@ struct ReplaceKeysSheet: View {
     init(only: [PhoneKey]?) { _only = State(initialValue: only) }
 
     var body: some View {
-        let new = (result?.replaced ?? []).compactMap { PhoneKey(name: $0)?.label }
-        ReplaceKeysForm(count: only?.count ?? model.keys.signing.count, result: result, keys: PublicKeyRow.all(model.keys).filter { new.contains($0.name) }) { typed in
+        ReplaceKeysForm(count: only?.count ?? model.keys.signing.count, result: result) { typed in
             let out = await model.replaceKeys(only: only, typed: typed)
             if case .replaced(let r) = out { result = r }
             return out.problem
         } tryAgain: {
             only = result?.failed.map(\.key)
             result = nil
+        } showKeys: {
+            model.closeSheet()
+            model.path = [.installKeys]
         } close: {
             model.closeSheet()
         }
@@ -82,10 +84,10 @@ struct ReplaceKeysForm: View {
     let count: Int
     /// Nil: the owner is asked first.
     let result: KeyRules.Replacement?
-    /// The new keys.
-    let keys: [PublicKeyRow]
     let replace: @MainActor (String) async -> String?
     let tryAgain: () -> Void
+    /// Opens the steps that install the new keys.
+    let showKeys: () -> Void
     let close: () -> Void
 
     var body: some View {
@@ -93,10 +95,10 @@ struct ReplaceKeysForm: View {
             if let result {
                 VStack(alignment: .leading, spacing: Theme.Space.l) {
                     ResultLine(.init(result.words))
-                    if !keys.isEmpty { PublicKeyRows(keys: keys) }
                     VStack(spacing: Theme.Space.s) {
                         if !result.failed.isEmpty { SheetButton("Try again", action: tryAgain) }
-                        SheetButton(result.failed.isEmpty ? "Done" : "Close", result.failed.isEmpty ? .primary : .neutral, action: close)
+                        if !result.replaced.isEmpty { SheetButton("Show the keys", result.failed.isEmpty ? .primary : .neutral, action: showKeys) }
+                        SheetButton("Close", .neutral, action: close)
                     }
                 }
             } else {

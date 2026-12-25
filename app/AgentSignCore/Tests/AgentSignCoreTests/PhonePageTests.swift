@@ -163,6 +163,7 @@ final class PhonePageTests: XCTestCase {
         XCTAssertEqual(lines(check, 28), ["ssh-keygen -lf /etc/ssh/", "ssh_host_ed25519_key.pub"], "never inside of a name")
         XCTAssertEqual(lines("sudo journalctl -u agent-sign -n 50", 24), ["sudo journalctl -u", "agent-sign -n 50"])
         XCTAssertEqual(lines("scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:", 26), ["scp -r relay/dist/", "agent-sign-*-linux-amd64", "build-vm:"])
+        XCTAssertEqual(lines("export SSH_AUTH_SOCK=/run/agent-sign/agent.sock", 27), ["export SSH_AUTH_SOCK=/run/", "agent-sign/agent.sock"])
         XCTAssertEqual(lines("a-long-name,another-one", 15), ["a-long-name,", "another-one"])
         XCTAssertEqual(lines("principals=\"agent-sign-build-vm\",x", 28), ["principals=", "\"agent-sign-build-vm\",x"])
         XCTAssertEqual(lines("ssh_host_ed25519_key.pub", 14), ["ssh_host_", "ed25519_", "key.pub"])
