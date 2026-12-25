@@ -68,23 +68,49 @@ final class RequestControllerTests: XCTestCase {
         var approvals: [(id: String, until: Date?)] = []
         func approved(_ r: SignRequest, _ review: Review, relay: Relay, accessUntil: Date?) { approvals.append((r.id, accessUntil)) }
 
+        /// The end of each sleep that runs now, and how many sleepers woke up and did not sleep again yet.
+        private var sleeps: [Int: Int] = [:], lastSleep = 0, awake = 0
+
         /// Lets the time pass, and everything that is due run.
         func pass(_ s: TimeInterval) async {
+            if sleeps.isEmpty { await until(20) { !self.sleeps.isEmpty } }
             for _ in 0..<Int((s * 10).rounded()) {
                 tenths += 1
-                await run()
+                await yields()
+                // On a busy machine, a sleeper can need more time to wake up and to do its work.
+                await until(200) { self.awake == 0 && !self.sleeps.values.contains { $0 <= self.tenths } }
+                awake = 0
             }
         }
 
-        func run() async { for _ in 0..<30 { await Task.yield() } }
+        private func yields() async { for _ in 0..<30 { await Task.yield() } }
+
+        func run() async {
+            await yields()
+            // Another thread takes part in each call from the controller.
+            try? await Task.sleep(nanoseconds: 200_000)
+            await yields()
+        }
+
+        /// Waits for `isDone`. First it only gives way, then it sleeps, at most `tries` milliseconds.
+        private func until(_ tries: Int, _ isDone: () -> Bool) async {
+            for _ in 0..<300 where !isDone() { await Task.yield() }
+            for _ in 0..<tries where !isDone() { try? await Task.sleep(nanoseconds: 1_000_000) }
+        }
 
         func sleep(_ s: TimeInterval) async throws {
             let end = tenths + Int((s * 10).rounded())
+            awake = max(awake - 1, 0)
+            lastSleep += 1
+            let id = lastSleep
+            sleeps[id] = end
+            defer { sleeps[id] = nil }
             while tenths < end {
                 if stopped { throw CancellationError() }
                 try Task.checkCancellation()
                 await Task.yield()
             }
+            awake += 1
         }
 
         // MARK: Requests
