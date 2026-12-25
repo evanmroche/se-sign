@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import AgentSignCore
+import AgentSignDeskUI
 
 // agent-sign-desk: the Mac as a second Agent Sign signer, with the YubiKey (design: "Several signer
 // devices"). It signs only through the owner's ssh-agent, after a dialog and a touch.
@@ -383,7 +384,7 @@ func updateCommand(_ a: [String]) {
     switch a.first {
     case nil:
         // The setting of the app, also when this command does not run in its bundle.
-        let automatic = UserDefaults(suiteName: launchAgentLabel)?.bool(forKey: Updater.autoKey) ?? UserDefaults.standard.bool(forKey: Updater.autoKey)
+        let automatic = UserDefaults(suiteName: launchAgentLabel)?.bool(forKey: DeskSettings.autoKey) ?? UserDefaults.standard.bool(forKey: DeskSettings.autoKey)
         print(FleetPlan.report(r, automatic: automatic))
         if !deskRuns() { print("Agent Sign Desk does not run, so this is the last known state.") }
         return
@@ -533,8 +534,8 @@ func startApp(showWindow: Bool) -> Never {
        let icon = NSImage(contentsOf: store.dir.appendingPathComponent("AgentSign.icns")) {
         app.applicationIconImage = icon
     }
-    UserDefaults.standard.register(defaults: [Theme.showMenuBarIconKey: true, Theme.showDetailsKey: false,
-                                              Updater.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
+    UserDefaults.standard.register(defaults: [DeskSettings.showMenuBarIconKey: true, DeskSettings.showDetailsKey: false,
+                                              DeskSettings.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
     // Never on from an earlier run: the owner turns it on for each delete.
     DeskSettings.turnOffYubiKeyDelete()
     // After a rollback, no poll (and no approval card) until the restart.
@@ -547,8 +548,9 @@ func startApp(showWindow: Bool) -> Never {
         if updater.crashedBefore != nil { fleet.retry(FleetPlan.deskID) }
         fleet.updateAll()
     }
-    let window = DeskWindowController(state: state, updater: updater)
-    let menu = MenuBarController(state: state, updater: updater, iconDir: store.dir, openWindow: { window.show() })
+    let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet)
+    let window = DeskWindowController(model: state.model)
+    let menu = MenuBarController(model: state.model, iconDir: store.dir, openWindow: { window.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() })
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
@@ -568,8 +570,8 @@ func startApp(showWindow: Bool) -> Never {
         fleet.start()
     }
     if showWindow { window.show() }
-    // The delegate is weak in NSApplication: keep it, the menu, the listener, and the updaters alive.
-    withExtendedLifetime((delegate, menu, notice, updater, fleet)) { app.run() }
+    // The delegate is weak in NSApplication: keep it and the others alive.
+    withExtendedLifetime((delegate, menu, notice, state, updater, fleet, feed)) { app.run() }
     exit(0)
 }
 

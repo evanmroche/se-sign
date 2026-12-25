@@ -1,5 +1,6 @@
 import Foundation
 import AgentSignCore
+import AgentSignDeskUI
 #if os(macOS)
 import AppKit
 #endif
@@ -1068,7 +1069,6 @@ enum UpdateWorker {
 /// build, and the files run off the main thread.
 @MainActor
 final class Updater: ObservableObject {
-    static let autoKey = "autoUpdate"
     static let checkInterval: TimeInterval = 6 * 3600
 
     enum Phase: Equatable {
@@ -1122,7 +1122,8 @@ final class Updater: ObservableObject {
     let runningCommit: String?
     /// AgentSignCommit of the running app, when it is a valid stamp. It is the base for checks.
     let stamped: String?
-    private var nextAuto = Date().addingTimeInterval(60)
+    /// The next automatic check.
+    @Published private(set) var nextAuto = Date().addingTimeInterval(60)
     private var loop: Task<Void, Never>?
     /// Automatic checks in a row that failed.
     private var autoFailures = 0
@@ -1221,7 +1222,7 @@ final class Updater: ObservableObject {
     /// Starts the timer: the first automatic check 60 s after start, then every 6 h.
     func start() {
         guard loop == nil else { return }
-        let auto = UserDefaults.standard.bool(forKey: Self.autoKey) ? "on" : "off"
+        let auto = UserDefaults.standard.bool(forKey: DeskSettings.autoKey) ? "on" : "off"
         log(unavailableReason ?? "commit \(runningCommit ?? "?"), automatic updates \(auto)")
         watchForExit()
         finishInstall()
@@ -1489,6 +1490,18 @@ final class Updater: ObservableObject {
     func restartAfterRollback() {
         installedCommit = source?.commit ?? "previous"
         phase = .installing("restarting")
+        restart(installed)
+    }
+
+    /// The owner's "Restart": the new app is in place, and the restart after its install did not work.
+    func restartNow() async {
+        guard installedCommit != nil, !busy else { return }
+        let before = phase
+        phase = .installing("restarting")
+        guard await holdGate() else {
+            phase = before
+            return
+        }
         restart(installed)
     }
 

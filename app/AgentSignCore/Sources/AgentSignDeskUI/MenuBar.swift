@@ -8,17 +8,15 @@ import SwiftUI
 /// the relays, the keys, the YubiKey, the last requests, then the window, the toggles, and Quit.
 /// "Show in menu bar" off removes the icon. The app keeps running.
 @MainActor
-final class MenuBarController: NSObject, NSMenuDelegate {
-    private let state: DeskState
-    private let updater: Updater
+public final class MenuBarController: NSObject, NSMenuDelegate {
+    private let model: DeskModel
     private let iconDir: URL
     private let openWindow: @MainActor () -> Void
     private let menu = NSMenu()
     private var item: NSStatusItem?
 
-    init(state: DeskState, updater: Updater, iconDir: URL, openWindow: @escaping @MainActor () -> Void) {
-        self.state = state
-        self.updater = updater
+    public init(model: DeskModel, iconDir: URL, openWindow: @escaping @MainActor () -> Void) {
+        self.model = model
         self.iconDir = iconDir
         self.openWindow = openWindow
         super.init()
@@ -37,7 +35,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     /// Adds or removes the icon to match "Show in menu bar".
     func apply() {
-        let show = UserDefaults.standard.bool(forKey: Theme.showMenuBarIconKey)
+        let show = UserDefaults.standard.bool(forKey: DeskSettings.showMenuBarIconKey)
         if show, item == nil {
             let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             i.button?.image = Self.icon(dir: iconDir)
@@ -73,43 +71,43 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - The menu
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        state.refresh()
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        model.actions.refresh()
         menu.removeAllItems()
-        let status = state.status
-        menu.addItem(header("Agent Sign: \(status.text)", dot: DeskState.color(status.level)))
-        menu.addItem(plain("This device: \(state.device)"))
+        let desk = model.snapshot, fleet = desk.fleet, status = desk.status
+        menu.addItem(header("Agent Sign: \(status.text)", dot: status.level.color))
+        menu.addItem(plain("This device: \(desk.device)"))
         menu.addItem(.separator())
 
-        menu.addItem(submenu("Relays", items: relayItems()))
-        menu.addItem(submenu("Keys", items: keyItems()))
-        let yk = state.yubiKeyPlugged
+        menu.addItem(submenu("Relays", items: relayItems(desk)))
+        menu.addItem(submenu("Keys", items: keyItems(desk)))
+        let yk = desk.yubiKey.plugged
         let ykItem = plain(yk ? "YubiKey: plugged in" : "YubiKey: not plugged in")
         ykItem.image = Self.dot(NSColor(yk ? Theme.online : Theme.idle))
         menu.addItem(ykItem)
-        menu.addItem(submenu("Recent requests", items: recentItems()))
+        menu.addItem(submenu("Recent requests", items: recentItems(desk)))
         menu.addItem(.separator())
 
         menu.addItem(action("Open Agent Sign Desk\u{2026}", #selector(openAction), key: "o"))
         menu.addItem(action("Settings\u{2026}", #selector(openAction), key: ","))
         menu.addItem(.separator())
         let details = action("Show details", #selector(toggleDetails))
-        details.state = UserDefaults.standard.bool(forKey: Theme.showDetailsKey) ? .on : .off
+        details.state = UserDefaults.standard.bool(forKey: DeskSettings.showDetailsKey) ? .on : .off
         menu.addItem(details)
         let icon = action("Show in menu bar", #selector(toggleIcon))
-        icon.state = UserDefaults.standard.bool(forKey: Theme.showMenuBarIconKey) ? .on : .off
+        icon.state = UserDefaults.standard.bool(forKey: DeskSettings.showMenuBarIconKey) ? .on : .off
         menu.addItem(icon)
         let auto = action("Install updates automatically", #selector(toggleAutoUpdate))
-        auto.state = UserDefaults.standard.bool(forKey: Updater.autoKey) ? .on : .off
-        auto.isEnabled = updater.canUpdate
-        if !updater.canUpdate { auto.toolTip = updater.unavailableReason }
+        auto.state = fleet.automatic ? .on : .off
+        auto.isEnabled = fleet.canUpdate
+        if !fleet.canUpdate { auto.toolTip = fleet.unavailable }
         menu.addItem(auto)
         let check = action("Check for updates\u{2026}", #selector(checkUpdates))
-        check.isEnabled = updater.canUpdate && !updater.busy
+        check.isEnabled = fleet.canUpdate && !fleet.busy
         menu.addItem(check)
-        if let c = updater.available {
-            let install = action("Install commit \(UpdateLogic.short(c)) and restart", #selector(installUpdate))
-            install.isEnabled = !updater.busy
+        if let c = fleet.installable {
+            let install = action("Install commit \(c) and restart", #selector(installUpdate))
+            install.isEnabled = !fleet.busy
             menu.addItem(install)
         }
         menu.addItem(.separator())
@@ -118,12 +116,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(quit)
     }
 
-    private func relayItems() -> [NSMenuItem] {
-        guard !state.relays.isEmpty else { return [disabled("No relays paired")] }
+    private func relayItems(_ desk: DeskSnapshot) -> [NSMenuItem] {
+        guard !desk.relays.isEmpty else { return [disabled("No relays paired")] }
         var items: [NSMenuItem] = []
-        for r in state.relays {
+        for r in desk.relays {
             let i = copyItem(r.name, copies: r.url)
-            i.image = Self.dot(NSColor(DeskState.color(reachable: r.reachable)))
+            i.image = Self.dot(NSColor(r.color))
             i.toolTip = "\(r.reachText). Click to copy the URL."
             items.append(i)
             items.append(detail(r.url, copies: r.url))
@@ -131,9 +129,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return items
     }
 
-    private func keyItems() -> [NSMenuItem] {
-        var items: [NSMenuItem] = state.keys.isEmpty ? [disabled("No keys paired")] : []
-        for k in state.keys {
+    private func keyItems(_ desk: DeskSnapshot) -> [NSMenuItem] {
+        var items: [NSMenuItem] = desk.keys.isEmpty ? [disabled("No keys paired")] : []
+        for k in desk.keys {
             let i = copyItem("\(k.name) (\(k.source))", copies: k.fingerprint)
             i.toolTip = "Click to copy the fingerprint."
             items.append(i)
@@ -145,10 +143,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return items
     }
 
-    private func recentItems() -> [NSMenuItem] {
-        let last = state.recent.suffix(10).reversed()
+    private func recentItems(_ desk: DeskSnapshot) -> [NSMenuItem] {
+        let last = desk.recent.suffix(10).reversed()
         guard !last.isEmpty else { return [disabled("No requests yet")] }
-        let full = UserDefaults.standard.bool(forKey: Theme.showDetailsKey)
+        let full = UserDefaults.standard.bool(forKey: DeskSettings.showDetailsKey)
         return last.map { r in
             let i = copyItem("\(r.timeText)  \(full ? r.line : r.summary)", copies: r.line)
             i.image = Self.dot(NSColor(r.color))
@@ -223,37 +221,36 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func openAction() { openWindow() }
 
     @objc private func copyValue(_ sender: NSMenuItem) {
-        if let s = sender.representedObject as? String { DeskState.copy(s) }
+        if let s = sender.representedObject as? String { DeskPasteboard.copy(s) }
     }
 
     @objc private func toggleDetails() {
         let d = UserDefaults.standard
-        d.set(!d.bool(forKey: Theme.showDetailsKey), forKey: Theme.showDetailsKey)
+        d.set(!d.bool(forKey: DeskSettings.showDetailsKey), forKey: DeskSettings.showDetailsKey)
     }
 
     @objc private func toggleIcon() {
         let d = UserDefaults.standard
-        let show = !d.bool(forKey: Theme.showMenuBarIconKey)
-        d.set(show, forKey: Theme.showMenuBarIconKey)
+        let show = !d.bool(forKey: DeskSettings.showMenuBarIconKey)
+        d.set(show, forKey: DeskSettings.showMenuBarIconKey)
         apply()
         // With the icon gone, the window is the way back: show it, with the toggle in Settings.
         if !show { openWindow() }
     }
 
     @objc private func toggleAutoUpdate() {
-        let d = UserDefaults.standard
-        d.set(!d.bool(forKey: Updater.autoKey), forKey: Updater.autoKey)
+        model.actions.setAutomatic(!model.snapshot.fleet.automatic)
     }
 
     /// Shows the window, where the result and "Install and restart" appear.
     @objc private func checkUpdates() {
         openWindow()
-        Task { await updater.check() }
+        model.actions.check()
     }
 
     @objc private func installUpdate() {
-        guard let r = updater.available else { return }
-        Task { await updater.install(r) }
+        guard model.snapshot.fleet.installable != nil else { return }
+        model.actions.updateAll()
     }
 }
 
