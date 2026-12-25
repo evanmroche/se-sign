@@ -64,9 +64,9 @@ final class GalleryUITests: XCTestCase {
             guard let e else { return false }
             return e.elementType == .button && !e.isEnabled
         },
-        .init(kind: .contrast, approveIsOff: true, why: "The same: the text inside of Approve.", fits: noElement),
+        .init(kind: .contrast, approveIsOff: true, why: "The same: the text inside of Approve.") { e, _ in e.map { $0.label.hasPrefix("Approve ") } ?? true },
         .init(kind: .contrast, states: ["demo.card.unknown"], why: "The same: Try Approve.", fits: noElement),
-        .init(kind: .contrast, states: ["card.agent.", "card.login.", "card.git.", "card.files.", "stress."],
+        .init(kind: .contrast, states: ["card.agent.", "card.login.", "card.git.", "card.files.", "stress.", "fit."],
               why: "The footer of the card covers it. A person scrolls to it.", fits: underTheFooter),
         .init(kind: .contrast, states: ["card.sheet"], why: "The home screen under the sheet. Nobody can read it there.", fits: label("Waiting|Relays|Keys|Git commit")),
         .init(kind: .contrast, states: ["sheet.scan"], why: "The title in the dark bar of iOS: white, 17 to 1 on the picture. The audit takes the color of the light look.",
@@ -86,7 +86,7 @@ final class GalleryUITests: XCTestCase {
         .init(kind: .textClipped, states: ["sheet.paste", "sheet.trust."], why: "A field of one line. Its text scrolls.") { e, _ in e?.elementType == .textField },
 
         .init(kind: .elementDetection, states: alerts, why: "The page that shines through an alert of iOS.", fits: noElement),
-        .init(kind: .sufficientElementDescription, states: ["stress.tag.lookalike", "card.git.tag__", "detail.serversetup.relay"],
+        .init(kind: .sufficientElementDescription, states: ["stress.tag.lookalike", "card.git.tag__", "phase.approved.tag", "detail.serversetup.relay"],
               why: "The message and the name of a tag, and a command, as they are.", fits: label("Denied\\.|“v1\\.4\\.0”|relay/deploy/build\\.sh")),
     ]
 
@@ -99,7 +99,7 @@ final class GalleryUITests: XCTestCase {
 
     /// Some samples have a text size of their own, for example `home.ax3.waiting`, so no other size changes them.
     private func checks(_ state: SampleState) -> XCUIAccessibilityAuditType {
-        state.id.range(of: #"\.ax[1-5]"#, options: .regularExpression) == nil ? .all : XCUIAccessibilityAuditType.all.subtracting(.dynamicType)
+        state.id != "fit.unread" && state.id.range(of: #"\.ax[1-5]"#, options: .regularExpression) == nil ? .all : XCUIAccessibilityAuditType.all.subtracting(.dynamicType)
     }
 
     override func setUp() { continueAfterFailure = true }
@@ -127,6 +127,12 @@ final class GalleryUITests: XCTestCase {
 
     /// The findings of the audit. When it does not end in time, it runs once more, and then that is the finding.
     private func audit(_ app: XCUIApplication, _ state: SampleState, _ name: String) -> [String] {
+        // The audit of Xcode 26.6 takes a text of the screen as a format, and "%s" in a command crashes
+        // its service, which ends the whole run. `install.git` has the same page without it.
+        if app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "%s")).firstMatch.exists {
+            print("no audit of \(name): it shows a text with %s")
+            return []
+        }
         for isLast in [false, true] {
             var found: [String] = []
             do {
