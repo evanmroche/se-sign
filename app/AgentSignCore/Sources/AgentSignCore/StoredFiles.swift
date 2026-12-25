@@ -78,9 +78,10 @@ public extension CardText {
             if let s = words.second { lines.append("  " + s) }
             if case .request(let r) = e.content {
                 if let why = r.reason { lines.append("  Reason: \(ShownText.oneLine(why))") }
+                if let from = r.from { lines.append("  \(from.label): \(from.value.whole)") }
                 if !r.checked.isEmpty { lines.append("  \(r.checkedTitle)") }
                 lines += r.checked.map { "    \($0.label): \($0.value.whole)" }
-                if !r.claims.isEmpty { lines.append("  \(r.relay) said (not checked)") }
+                if !r.claims.isEmpty { lines.append("  \(claimsTitle). \(claimsLine(r.relay))") }
                 lines += r.claims.map { "    \($0.label): \($0.value.text)" }
             }
             return lines.joined(separator: "\n") + "\n"
