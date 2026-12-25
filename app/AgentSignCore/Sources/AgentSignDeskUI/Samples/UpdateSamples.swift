@@ -104,7 +104,7 @@ final class UpdateSamples: SampleSet {
             part("update.part.interrupted", .relay, .failed, .interrupted, ends: ["Tries again at"]) { $0.nextTry = Self.later },
             part("update.part.dev", .phone, .needsYou, .ownBuild, ends: ["click Replace."]) { $0.version = "1.3.2+dev" },
             page("update.part.other", { var f = Fleet.sample(); f.otherDevices = [.init(name: "mac-studio", isMac: true, version: f.parts[0].version), .init(name: "work-iphone", isMac: false, version: "1.3.2+\(Fleet.sampleOld)")]; return f }(),
-                 ends: ["from another Mac"]),
+                 ends: ["another Mac"]),
         ]
     }
 

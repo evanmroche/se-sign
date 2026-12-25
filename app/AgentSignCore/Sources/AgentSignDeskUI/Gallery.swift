@@ -69,7 +69,9 @@ public enum DeskGallery {
                     let (picture, note) = await shot.picture()
                     let size = shot.window.frame
                     let (buttons, ellipses, spoken, nameless) = shot.elements()
-                    let problems = state.problems(buttons, screen: size, minHeight: Theme.Size.hitArea) + nameless
+                    let problems = state.problems(buttons, screen: size, minHeight: Theme.Size.hitArea)
+                        // The screens that test this tool have bare fields.
+                        + (state.id.hasPrefix("selftest.") ? [] : nameless)
                     shot.close()
                     let name = "\(state.id)__\(look)\(contrast ? "-contrast" : "")"
                     try picture.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))

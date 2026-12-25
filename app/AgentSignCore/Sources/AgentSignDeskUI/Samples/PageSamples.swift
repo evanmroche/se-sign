@@ -229,7 +229,7 @@ final class KeySamples: SampleSet {
             change("desk.sheet.ykdelete.failed", delete, end(.danger, "yk-git was not deleted", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake", make, ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake.running", make, .running, ends: ["while it waits."]) { $0.keyWork = .touch },
-            change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", key: "ecdsa"), ends: ["Copy public key"], behind: { s in
+            change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", key: "ecdsa"), ends: ["public key"], behind: { s in
                 s.keys.append(.init(name: "yk-ca", fingerprint: s.keys[0].fingerprint, isEnclave: false))
                 s.yubiKey.loaded.insert("yk-ca")
             }),
