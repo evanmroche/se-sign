@@ -14,13 +14,21 @@ struct StartedByView: View {
         self.whole = whole
     }
 
+    private var symbol: Symbols {
+        switch origin.main {
+        case .program(_, agent: .some): return .agent
+        case .program, .person: return .program
+        case .notKnown: return .unknown
+        }
+    }
+
     var body: some View {
         // Gray as every claim: in black it would look like something that this device checked.
         let gray = Theme.Ink.secondary
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Space.s))
         layout {
-            Image(origin.main == .notKnown ? .unknown : .program).textRole(.value, color: gray)
+            Icon(symbol, .cardRow, color: gray)
             VStack(alignment: .leading, spacing: 2) {
                 LongText(origin.name(whole: whole)).textRole(.value, color: gray).fontWeight(.medium)
                 NameText(origin.did).textRole(.note)

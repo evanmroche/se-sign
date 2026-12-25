@@ -23,7 +23,7 @@ public struct CardButton: View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         Button(action: action) {
             HStack(spacing: Theme.Space.s) {
-                if showsSymbol, let s = button.symbol { Image(systemName: s).fontWeight(.medium).accessibilityHidden(true) }
+                if showsSymbol, let s = button.symbol { Icon(s, .button) }
                 Text(verbatim: button.text).multilineTextAlignment(.center)
             }
             .textRole(.button, color: ink)
@@ -193,7 +193,7 @@ public struct CardFooter<Extra: View>: View {
     private func timeText(_ time: String) -> some View {
         HStack(spacing: Theme.Space.xs) {
             // Never red: a hurry is not a danger.
-            if footer.isShort { Image(.timeLeft).accessibilityHidden(true) }
+            if footer.isShort { Icon(.timeLeft, .text) }
             Text(verbatim: time).monospacedDigit()
         }
         .textRole(.value, color: footer.isShort ? Theme.Ink.primary : Theme.Ink.secondary)

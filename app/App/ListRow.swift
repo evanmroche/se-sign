@@ -8,7 +8,7 @@ struct ListRow: View {
         case mark(Tone)
         case symbol(Symbols)
         /// By its system name, as the models of a request give it.
-        case symbolName(String)
+        case symbolName(Symbols)
         /// For a row that does something.
         case action(Symbols)
         case none
@@ -36,7 +36,7 @@ struct ListRow: View {
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             if opens {
-                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
+                Icon(.opensPage, .accessory, color: Color(uiColor: .tertiaryLabel))
             }
         }
         .contentShape(Rectangle())
@@ -51,15 +51,11 @@ struct ListRow: View {
     @ViewBuilder private var leadView: some View {
         switch lead {
         case .mark(let tone): if let level = StatusMark.Level(tone) { StatusMark(level) } else { Color.clear.frame(width: column, height: 1) }
-        case .symbol(let s): symbol(s.rawValue, Theme.Ink.secondary)
-        case .symbolName(let s): symbol(s, Theme.Ink.secondary)
-        case .action(let s): symbol(s.rawValue, Theme.Ink.link)
+        case .symbol(let s): Icon(s, .row, color: Theme.Ink.secondary)
+        case .symbolName(let s): Icon(s, .row, color: Theme.Ink.secondary)
+        case .action(let s): Icon(s, .row, color: Theme.Ink.link)
         case .none: EmptyView()
         }
-    }
-
-    private func symbol(_ s: String, _ color: Color) -> some View {
-        Image(systemName: s).textRole(.value, color: color).fontWeight(.medium).frame(width: column).accessibilityHidden(true)
     }
 }
 

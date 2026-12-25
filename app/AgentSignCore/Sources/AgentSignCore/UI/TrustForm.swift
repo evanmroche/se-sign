@@ -211,7 +211,7 @@ private struct NoteLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            if let symbol = CardText.symbol(words.tone) { Image(systemName: symbol).accessibilityHidden(true) }
+            if let symbol = CardText.symbol(words.tone) { Icon(symbol, .text) }
             NameText(words.fact)
         }
         .textRole(.value, color: ink)

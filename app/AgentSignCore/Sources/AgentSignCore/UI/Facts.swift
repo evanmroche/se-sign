@@ -117,7 +117,7 @@ struct CardLink: View {
             HStack(spacing: Theme.Space.xs) {
                 Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
                 if let chevron {
-                    Image(.unfold).imageScale(.small).rotationEffect(.degrees(chevron ? 180 : 0)).accessibilityHidden(true)
+                    Icon(.unfold, .accessory).rotationEffect(.degrees(chevron ? 180 : 0))
                 }
             }
             .textRole(.value, color: Theme.Ink.link)

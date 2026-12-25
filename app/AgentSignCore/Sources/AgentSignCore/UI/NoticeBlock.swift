@@ -10,7 +10,6 @@ extension RiskLevel {
 /// has its own switch, at the end of its own text. The block never folds and never cuts a text.
 public struct NoticeBlock: View {
     @Environment(\.dynamicTypeSize) private var size
-    @ScaledMetric(relativeTo: .subheadline) private var symbolColumn = Theme.Size.leadColumn
     private let items: [CardModel.NoticeItem]
     /// The number of the first switch, for its identifier.
     private let firstSwitch: Int
@@ -49,7 +48,7 @@ public struct NoticeBlock: View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Space.s))
         return layout {
-            Image(n.level.symbol).imageScale(.large).textRole(.noticeTitle, color: n.level.ink).frame(width: size.isAccessibilitySize ? nil : symbolColumn)
+            Icon(n.level.symbol, .notice, color: n.level.ink)
             VStack(alignment: .leading, spacing: 2) {
                 NameText(n.fact).textRole(.noticeTitle, color: n.level.ink)
                 if let s = n.sentence {
@@ -85,7 +84,7 @@ struct PinnedLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            Image(level.symbol)
+            Icon(level.symbol, .text)
             Text(verbatim: Theme.drawnName(text)).fixedSize(horizontal: false, vertical: true)
         }
         .textRole(.noticeTitle, color: level.ink)

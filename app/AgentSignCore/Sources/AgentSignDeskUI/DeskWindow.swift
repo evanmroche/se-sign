@@ -207,7 +207,7 @@ private struct SidebarRow: View {
         // The system draws the selection blue then, else gray.
         let onBlue = hasKeyboard && window == .key
         HStack(spacing: Theme.Space.s) {
-            Image(tab.symbol).foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary).frame(width: Theme.Size.leadColumn).accessibilityHidden(true)
+            Icon(tab.symbol, .sidebar, color: onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary)
             Text(verbatim: tab.title).foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.primary)
             Spacer(minLength: 0)
             if let count { Text(verbatim: "\(count)").monospacedDigit().foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary) }

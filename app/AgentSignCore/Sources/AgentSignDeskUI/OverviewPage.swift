@@ -380,7 +380,7 @@ private struct SetupStep<More: View>: View {
     @ViewBuilder private var drawnMark: some View {
         switch mark {
         case .done:
-            Image(.approved).resizable().scaledToFit().foregroundStyle(Theme.Dot.ok).accessibilityLabel("Done")
+            Icon(.approved, .fit(Theme.Space.xl), color: Theme.Dot.ok).accessibilityHidden(false).accessibilityLabel("Done")
         case .now(let n):
             number(n, color: Theme.Fill.onStrong).background(Theme.Fill.strong, in: Circle())
         case .later(let n):

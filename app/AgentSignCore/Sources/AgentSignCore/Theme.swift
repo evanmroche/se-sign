@@ -317,19 +317,6 @@ extension View {
     }
 }
 
-// MARK: - Symbols
-
-extension Image {
-    public init(_ symbol: Symbols) { self.init(systemName: symbol.rawValue) }
-}
-
-extension Label where Title == Text, Icon == Image {
-    /// The title is shown as it is, with no Markdown and no translation.
-    public init(_ title: String, symbol: Symbols) {
-        self.init { Text(verbatim: title) } icon: { Image(symbol) }
-    }
-}
-
 // MARK: - Environment
 
 private struct LessMotionKey: EnvironmentKey {
@@ -429,7 +416,7 @@ public struct DetailsToggle: View {
         } label: {
             HStack(spacing: 4) {
                 Text(on ? "Hide details" : "Show details")
-                Image(systemName: "chevron.down").rotationEffect(.degrees(on ? 180 : 0))
+                Icon(.unfold, .accessory).rotationEffect(.degrees(on ? 180 : 0))
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Theme.Ink.link)

@@ -519,6 +519,7 @@ public struct SampleState: Equatable {
     menu.updateready mac no
     menu.updating mac no
     menu.updateneeds mac no
+    icons.all both no
     icon.ready mac no
     icon.waiting mac no
     icon.trouble mac no

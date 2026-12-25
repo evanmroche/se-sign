@@ -138,7 +138,7 @@ final class SettingsToolbar: NSObject, NSToolbarDelegate {
         guard let tab = SettingsTab(rawValue: id.rawValue) else { return nil }
         let i = NSToolbarItem(itemIdentifier: id)
         i.label = tab.title
-        i.image = NSImage(systemSymbolName: tab.symbol.rawValue, accessibilityDescription: nil)
+        i.image = tab.symbol.picture(size: 17)
         i.target = self
         i.action = #selector(clicked(_:))
         return i
@@ -212,7 +212,7 @@ private struct GeneralSettings: View {
                 LabeledContent {
                     HStack(spacing: Theme.Space.s) {
                         Text(verbatim: FleetText.version(desk.version)).textRole(.note).monospacedDigit()
-                        Image(.opensPage).textRole(.note).accessibilityHidden(true)
+                        Icon(.opensPage, .accessory, color: Theme.Ink.secondary)
                     }
                 } label: {
                     Text("Version").textRole(.row)

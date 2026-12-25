@@ -112,7 +112,7 @@ public struct StatusMark: View {
             let dash = [0, .pi * (size - line) / 10]
             Circle().strokeBorder(level.color, style: StrokeStyle(lineWidth: line, lineCap: .round, dash: dash))
         case .notice, .danger:
-            Image(level.symbol).resizable().scaledToFit().foregroundStyle(level.color)
+            Icon(level.symbol, .fit(size), color: level.color)
         }
     }
 }

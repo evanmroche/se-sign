@@ -80,7 +80,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             image.isTemplate = true
             return image
         }
-        let symbol = NSImage(systemSymbolName: Symbols.key.rawValue, accessibilityDescription: nil)
+        let symbol = Symbols.key.picture(size: 14)
         symbol?.isTemplate = true
         return symbol
     }
@@ -230,7 +230,7 @@ private struct MenuMark: View {
         switch mark {
         case .status(let level): StatusMark(level, in: .menu)
         case .result(let result):
-            Image(systemName: CardText.symbol(result)).font(TextRole.row.font()).foregroundStyle(color(CardText.tone(result)))
+            Icon(CardText.symbol(result), .menu, color: color(CardText.tone(result)))
         }
     }
 
