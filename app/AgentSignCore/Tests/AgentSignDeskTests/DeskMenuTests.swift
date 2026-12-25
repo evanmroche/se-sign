@@ -92,7 +92,7 @@ final class DeskMenuTests: XCTestCase {
     }
 
     func testNoRelay() {
-        XCTAssertEqual(lines(rows(desk { $0.relays = [] })), ["Pair a relay to start | mac-desk", "-", "Pair a relay…", "-", "Open Agent Sign Desk", "Settings…", "-",
+        XCTAssertEqual(lines(rows(desk { $0.relays = [] })), ["Pair a relay to start | mac-desk", "-", "Set up…", "Pair a relay…", "-", "Open Agent Sign Desk", "Settings…", "-",
                                                               "Quit Agent Sign Desk"])
     }
 

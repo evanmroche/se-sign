@@ -35,28 +35,12 @@ final class MenuSamples: SampleSet {
         DeskSnapshot.Waiting(id: "r2", relay: "lab-vm", act: "Sign commit “Fix the pod timer drift”", expires: Sample.now.addingTimeInterval(44)),
     ]
 
-    private static let history: [HistoryEntry] = {
-        func entry(_ minutes: Double, _ relay: String, _ act: String, _ result: HistoryEntry.Result) -> HistoryEntry {
-            let end = Sample.now.addingTimeInterval(-60 * minutes)
-            let review = Review(method: "mac-git", status: .approvable, kindLabel: "", icon: "", verb: "", title: "", rows: [], body: [],
-                                unknownHostKey: nil, relayName: relay)
-            let json = #"{"id":"r","relay":"","rk":"","state":"approved","created":0,"expires":0,"key":"mac-git","public_key":"","data":""}"#
-            let request = try! JSONDecoder().decode(SignRequest.self, from: Data(json.utf8))
-            let from = Relay(name: relay, url: URL(string: "https://\(relay).example.com")!, key: "")
-            var e = HistoryEntry(date: end, review, request: request, relay: from, result: result, asked: end, words: .mac)
-            if case .request(var r) = e.content {
-                r.act = act
-                e.content = .request(r)
-            }
-            return e
-        }
-        return [
-            entry(4, "build-vm", "Sign commit “Fix the pod timer drift”", .approved),
-            entry(25, "lab-vm", "Log in to web-01 as deploy", .denied),
-            entry(47, "lab-vm", "Log in to an unknown host as root", .refused),
-            entry(1500, "build-vm", "Let build-vm log in to your servers", .expired),
-        ]
-    }()
+    private static let history: [HistoryEntry] = [
+        .sample(4, "Sign commit “Fix the pod timer drift”", .approved),
+        .sample(25, "Log in to web-01 as deploy", .denied, relay: "lab-vm"),
+        .sample(47, "Log in to an unknown host as root", .refused, relay: "lab-vm"),
+        .sample(1500, "Let build-vm log in to your servers", .expired),
+    ]
 
     private func menu(_ id: String, submenus: Bool = false, ends: [String], _ change: (inout DeskSnapshot) -> Void) -> Sample {
         var desk = DeskSnapshot.sampleReady

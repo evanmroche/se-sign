@@ -12,8 +12,8 @@ final class KeySheetSamples: SampleSet {
     }
 
     private func sheet<V: View>(_ id: String, @ViewBuilder _ content: @escaping () -> V) -> Sample {
-        Sample(id, .window(520, 560)) {
-            DeskWindowView(model: DeskModel(.sampleReady)).sheet(isPresented: .constant(true), content: content)
+        Sample(id, .window(Theme.Desk.window.width, Theme.Desk.window.height)) {
+            DeskWindowView(model: DeskModel(.sampleReady), navigation: DeskNavigation(.keys)).sheet(isPresented: .constant(true), content: content)
         }
     }
 }

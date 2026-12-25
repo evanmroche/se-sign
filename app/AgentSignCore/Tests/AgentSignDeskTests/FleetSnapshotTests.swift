@@ -91,15 +91,12 @@ final class FleetSnapshotTests: XCTestCase {
         try store.savePins(["SHA256:b": "web", "SHA256:a": "web", "SHA256:c": "db"])
         let state = DeskState(store: store)
         XCTAssertEqual(state.model.snapshot.hosts.map(\.id), ["SHA256:c", "SHA256:a", "SHA256:b"])
-        state.record([], reachable: [:])
+        state.record(reachable: [:])
         var changes = 0
         let watch = state.model.objectWillChange.sink { changes += 1 }
         defer { watch.cancel() }
-        state.record([], reachable: [:])
+        state.record(reachable: [:])
         XCTAssertEqual(changes, 0, "a poll with no news must not draw the window again")
-        state.record((1...60).map { DeskEvent("vm login \"\($0)\": denied", .denied) } + [DeskEvent("vm presence")], reachable: [:])
-        XCTAssertEqual(state.model.snapshot.recent.count, DeskSnapshot.maxRecent)
-        XCTAssertEqual(state.model.snapshot.recent.last?.summary, "\"60\": denied")
     }
 
     // MARK: What the desk remembers
@@ -126,12 +123,12 @@ final class FleetSnapshotTests: XCTestCase {
         var s: DeskSnapshot { model.snapshot }
         XCTAssertEqual(s.relays[0].lastAnswer, now)
         XCTAssertFalse(s.relays[0].unpaired, "not asked yet")
-        state.record([], reachable: [relay.rk: false])
+        state.record(reachable: [relay.rk: false])
         XCTAssertTrue(s.relays[0].unpaired)
         XCTAssertEqual(s.relays[0].problem, "unauthorized")
         XCTAssertEqual(s.relays[0].unsentKeys, [])
         XCTAssertEqual(s.relays[0].device, "mac-desk")
-        state.record([], reachable: [relay.rk: true])
+        state.record(reachable: [relay.rk: true])
         XCTAssertNil(s.relays[0].problem)
         XCTAssertNil(s.relays[0].lastAnswer, "it changes with each poll, so only for a relay that is away")
         XCTAssertEqual(s.access.map(\.id), ["a"])
