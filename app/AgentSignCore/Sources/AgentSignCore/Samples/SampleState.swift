@@ -117,7 +117,6 @@ public struct SampleState: Equatable {
     card.access.phone.8h iphone off
     card.access.phone.8h.on iphone yes
     card.access.desk mac yes
-    card.access.2min mac yes
     card.access.desk.8h mac off
     card.others both yes
     card.nocaller both yes
@@ -168,7 +167,6 @@ public struct SampleState: Equatable {
     phase.waiting.touchid mac no
     phase.waiting.password mac no
     phase.waiting.yubikey mac no
-    phase.approved.2min mac no
     phase.failed.other both no
     phase.failed.long both no
     phase.failed.lockout both no

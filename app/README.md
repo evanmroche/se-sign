@@ -185,10 +185,8 @@ for example at GitHub. `mac-git` and `mac-login` sign their own kind only.
   **Approve**.
 - When another device answers first, the card and the Touch ID prompt close.
 - Mac Secure Enclave keys work only while the Mac is unlocked.
-- A `yk-ca` request shows a time picker: **One time** (selected first), 15 min, 1 h, 4 h, 8 h. The
-  desk builds the same certificate as the phone, and the YubiKey signs it. **One time** allows new
-  logins for 2 minutes. The server's session cap keeps one connection and ends it after 15 minutes
-  by default. See [../contrib/README.md](../contrib/README.md#one-time).
+- A `yk-ca` request shows a time picker: 15 min (selected first), 1 h, 4 h, 8 h. The desk builds the
+  same certificate as the phone, and the YubiKey signs it.
 
 **The YubiKey and its PIN**
 
