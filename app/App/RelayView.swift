@@ -76,7 +76,8 @@ struct RelayPage: View {
 
     private var status: some View {
         Section {
-            StateRow(line: page.connection)
+            // It takes up to 8 seconds, and the button is at the end of the page.
+            StateRow(line: isRemoving ? StateLine(.busy, "Removing") : page.connection)
             StateRow(line: page.keyList)
             if page.bannerAction == .askToTurnOff {
                 Button { asks = .bannersOff } label: { StateRow(line: page.banners, opens: true) }

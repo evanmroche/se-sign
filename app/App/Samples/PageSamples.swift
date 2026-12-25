@@ -147,12 +147,12 @@ final class RelaySamples: SampleSet {
     override var samples: [Sample] {
         states + [
             page("detail.relay.remove") { RelayPage(page: self.model(), asks: .remove) { _ in } },
-            Sample("detail.relay.finish", ends: ["'iPhone'"]) {
+            Sample("detail.relay.finish", ends: ["unpair"]) {
                 SampleSheet {
                     FitSheet { NoticePage(words: RelayPageModel.result(.finishOnServer(command: DeviceName.unpairCommand("iPhone")), relay: "build-vm")!, button: nil, run: {}, close: {}) }
                 }
             },
-            page("detail.relay.removing") { RelayPage(page: self.model(), isRemoving: true) { _ in }.modifier(ShowsEnd()) },
+            page("detail.relay.removing") { RelayPage(page: self.model(), isRemoving: true) { _ in } },
             page("detail.banners.change") { RelayPage(page: self.model(), asks: .bannersOff) { _ in } },
         ]
     }
