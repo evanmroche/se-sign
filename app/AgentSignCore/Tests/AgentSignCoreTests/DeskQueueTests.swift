@@ -358,7 +358,7 @@ final class DeskQueueTests: XCTestCase {
     }
 
     /// A relay that keeps sending bad requests gets one card a minute. The others are denied at once,
-    /// and the history has them all. The desk does not answer the one on the card by itself.
+    /// and the history counts them all. The desk does not answer the one on the card by itself.
     func testRefusedRequestsGetOneCardAMinute() async throws {
         let a = try relay("a"), b = try relay("b")
         for i in 0..<5 { add("bad\(i)", to: a, broken: true) }
@@ -383,10 +383,10 @@ final class DeskQueueTests: XCTestCase {
             lines += d.takeResults().events.map(\.line)
             return lines.filter { $0.contains("refused (Payload does not match)") }.count == 6
         }
-        let results = store.history.entries().compactMap { e -> HistoryEntry.Result? in
-            if case .request(let r) = e.content { return r.result } else { return nil }
+        let counts = store.history.entries().compactMap { e -> [String: Int]? in
+            if case .request(let r) = e.content, r.result == .refused { return [r.relay: r.count ?? 1] } else { return nil }
         }
-        XCTAssertEqual(results, Array(repeating: .refused, count: 6))
+        XCTAssertEqual(counts.reduce(into: [:]) { $0.merge($1) { $0 + $1 } }, ["a": 5, "b": 1])
     }
 
     /// Nobody answers the card of a refused request: the desk posts nothing.

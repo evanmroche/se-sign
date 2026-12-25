@@ -305,7 +305,13 @@ public enum CardText {
     public static let closingDoesNotDeny = "Closing does not deny. Find it again on the home screen."
 
     /// The name of another device, which the relay gives. Always after our own words.
-    static func device(_ name: String) -> String { ShownText.clean(ShownText.oneLine(name), max: RelayClaims.maxName) }
+    /// Up to 3 short words, as in "Mac mini", and never "this iPhone". A longer text could hold a
+    /// sentence of its own.
+    static func device(_ name: String) -> String {
+        let words = name.split(separator: " ", omittingEmptySubsequences: false).map { $0.replacingOccurrences(of: "’", with: "") }
+        let isName = words.count <= 3 && name.count <= 24 && words.allSatisfy { HostName.isValid($0) && $0.lowercased() != "this" }
+        return isName || HostName.inSentence(name) != nil ? name : "another device"
+    }
 
     // MARK: The act
 
@@ -437,9 +443,13 @@ public enum CardText {
                        "Earlier logins to \(host) did. If nothing changed on the server, deny.")
         case .unusualUser(let name): return say("Unusual user name", name)
         case .extraText(let text, let user):
-            return say("Extra text after the user name", "\(text). Most servers ignore it and log in as \(user).")
+            let shown = HostName.inSentence(String(text.dropFirst())).map { ":\($0). " } ?? ""
+            return say("Extra text after the user name", "\(shown)Most servers ignore it\(HostName.isPlainUser(user) ? " and log in as \(user)" : "").")
         case .service(let x):
-            return say("Unusual SSH service: \(ShownText.clean(x, max: 64))", "A normal login uses ssh-connection.")
+            return say("Unusual SSH service" + (HostName.inSentence(x).map { ": \($0)" } ?? ""), "A normal login uses ssh-connection.")
+        case .field("", let count):
+            return say(count == 1 ? "A commit field with an odd name" : "\(count) commit fields with odd names",
+                       "Agent Sign does not know \(count == 1 ? "this field. It" : "them. They") will be signed too.")
         case .field(let name, let count):
             return say("Unusual commit field: \(name)" + (count > 1 ? ", \(count) times" : ""),
                        name == "mergetag" ? "This commit merges a signed tag. Read it if you did not expect a merge."
@@ -449,8 +459,10 @@ public enum CardText {
                        "Agent Sign does not know them. They will be signed too.")
         case .otherCommitter(let a, let c):
             // Both are the agent's text. A long one has its whole text in a row.
-            return say("Another person committed this", "Author \(short(a)), committer \(short(c)).")
-        case .tagOf(let type): return say("This tag points to a \(type), not to a commit", "Check that you expect this.")
+            return say("Another person committed this", "Author “\(short(a))”, committer “\(short(c))”.")
+        case .tagOf(let type):
+            let known = ["blob": "a file", "tree": "a folder", "tag": "another tag"][type] ?? "something else"
+            return say("This tag points to \(known), not to a commit", "Check that you expect this.")
         case .longSubject(let count): return say("Long subject: \(count) characters", readAll)
         case .longTagName(let count): return say("Long tag name: \(count) characters", readAll)
         case .blankSubject: return say("The subject looks empty", "The first line has only special spaces.")
@@ -458,7 +470,20 @@ public enum CardText {
             return say("Hidden characters in the message",
                        count == 1 ? "1 mark that you cannot see. It shows as � here." : "\(count) marks that you cannot see. They show as � here.")
         case .filesDoNotMatch: return say("The file list does not match this commit", "\(relay) sent it with the request. Agent Sign shows none of it.")
+        case .opensMore(let all):
+            return say("This login opens more than a command", all.map(opens).joined(separator: " "))
+        case .knownHostsNotRead(let file):
+            return say("Agent Sign cannot read \(file)", "This key can be marked as revoked there. Check it on the server first.")
         case .remoteNotShown: return say("The repo address is not shown", "It is too long or has hidden characters.")
+        }
+    }
+
+    private static func opens(_ o: SSHCommandLine.Opening) -> String {
+        switch o {
+        case .localTunnel: return "A tunnel into the server’s network."
+        case .remoteTunnel: return "A tunnel from the server back to the relay."
+        case .proxy: return "A proxy that sends other traffic through the server."
+        case .sharedConnection: return "A connection that can stay open. More commands can use it, and you are not asked again."
         }
     }
 
@@ -490,7 +515,7 @@ public enum CardText {
         case .noPayload: return ("there is no message to check", "On \(relay), sign with agent-sign-git.")
         case .notGitObject, .notSignature:
             return ("this is not a git commit or tag", "Agent Sign cannot show you what you would sign.")
-        case .namespace(let x): return ("this is not for git", "It asks for a signature for \(x).")
+        case .namespace(let x): return ("this is not for git", "It asks for a signature for \(HostName.inSentence(x) ?? "something else").")
         case .hash: return ("an old kind of signature", "Update agent-sign on \(relay).")
         case .revoked(let file):
             return ("this \(w.name) marks the host key as revoked",
@@ -508,7 +533,7 @@ public enum CardText {
         case .hostKeyType: return ("unknown kind of host key", "Agent Sign cannot check this server.")
         case .certKeyType: return ("this kind of key gets no access", "Agent Sign gives access to ed25519 and P-256 keys only.")
         case .anotherRelay: return ("it names another relay", "The answer does not come from the relay you paired.")
-        case .renamed(let x): return ("the relay has a new name", "It now calls itself \(x). Remove it and pair it again.")
+        case .renamed(let x): return ("the relay has a new name", "It now \(HostName.inSentence(x).map { "calls itself \($0)" } ?? "has another name"). Remove it and pair it again.")
         case .changed: return ("the request changed", "\(relay) sent other content while this was open. Do not trust it.")
         case .anotherRequest: return ("this is another request", "\(relay) did not send the request that you opened.")
         case .other(let text): return (ShownText.oneLine(text), nil)
@@ -615,6 +640,9 @@ public enum CardText {
                          "Agent Sign stops here, so that the YubiKey does not lock. Load it yourself in Terminal:", command: "yk-load")
         }
     }
+
+    /// After the first PIN of a request with a warning or a choice.
+    static let asksAfterPIN = "Agent Sign loads it, then asks you again."
 
     public static let pinField = "YubiKey PIN"
 

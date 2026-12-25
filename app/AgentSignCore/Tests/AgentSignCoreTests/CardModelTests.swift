@@ -368,25 +368,62 @@ final class CardModelTests: XCTestCase {
         XCTAssertNil(second("/home/dev/w", git: true), "it is the row Repo")
     }
 
-    /// A row that is not certain does not show.
+    /// The command shows only when there is one way to read the line. Else the row says so.
     func testTheCommandOnTheServer() {
-        let read = { SSHLoginCheck.remoteCommand($0, user: "deploy") }
+        let read = { (line: String) in SSHCommandLine(line, user: "deploy") }
         for (line, command) in [
             ("ssh web-01 uptime", "uptime"), ("/usr/bin/ssh deploy@web-01 systemctl restart nginx", "systemctl restart nginx"),
             ("ssh -At -p 2222 -o BatchMode=yes -oUser=deploy -i /k -- deploy@web-01 ls -la", "ls -la"), ("ssh web-01 -- ls -l", "ls -l"),
             ("ssh web-01 -v -p 22 ls", "ls"), ("ssh -p2222 -vl deploy ssh://deploy@web-01:22 git-receive-pack 'a b'", "git-receive-pack 'a b'"),
             ("ssh web-01 a  b", "a  b"), ("ssh web-01 a\nb", "a\nb"), ("ssh web-01 sh -c 'ssh -N x'", "sh -c 'ssh -N x'"),
-        ] { XCTAssertEqual(read(line), command, line) }
+            ("ssh -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null web-01 ls", "ls"),
+            ("ssh -o ControlMaster=no -o ControlPath=none -o StrictHostKeyChecking=accept-new web-01 ls", "ls"), ("ssh web-01 tar -M -L 5", "tar -M -L 5"),
+        ] {
+            XCTAssertEqual(read(line).runs, .command(command), line)
+            XCTAssertEqual(read(line).openings, [], line)
+        }
+        for line in ["ssh web-01", "ssh web-01 ", "", " ", "ssh -o ConnectTimeout=5 -T web-01"] { XCTAssertEqual(read(line).runs, .nothing, line) }
         for line in [
-            "ssh web-01", "ssh web-01 ", "ssh", "", "ssh -p", "bash -c ssh web-01 ls", "git push",
+            "ssh", "ssh -p", "bash -c ssh web-01 ls", "git push",
             // They change what runs, or run nothing.
             "ssh -N web-01 x", "ssh -s web-01 sftp", "ssh web-01 -s sftp", "ssh -W a:1 web-01 x", "ssh -O exit web-01 x", "ssh -G web-01 x", "ssh -tN web-01 x",
             // The end of a value cannot be seen.
-            "ssh -o ProxyCommand=ssh -p 2 jump web-01 ls", "ssh -o proxycommand=x web-01 ls", "ssh -oRemoteCommand=x web-01 ls", "ssh -o User root web-01 ls", "ssh -o SetEnv=A=b c web-01 ls",
+            "ssh -o ProxyCommand=ssh -p 2 jump web-01 ls", "ssh -o proxycommand=x web-01 ls", "ssh -oRemoteCommand=x web-01 ls", "ssh -o User root web-01 ls",
+            "ssh -o SetEnv=A=b c web-01 ls", "ssh -o SendEnv=A web-01 rm -rf /", "ssh -o LocalCommand=x web-01 ls",
+            // Another file, another way in, and a name that a later ssh can have.
+            "ssh -F /tmp/config web-01 uptime", "ssh -S /tmp/m web-01 uptime", "ssh -w 0:0 web-01 uptime", "ssh -o Tunnel=yes web-01 uptime",
+            "ssh -o ControlPersist=8h web-01 uptime", "ssh -o Include=/tmp/x web-01 uptime", "ssh -o NewOption=1 web-01 uptime", "ssh -X web-01 uptime",
             // Not the signed login, an unknown option, and a host that is none.
             "ssh root@web-01 ls", "ssh -l root web-01 ls", "ssh -Z web-01 ls", "ssh - web-01 ls", "ssh a;b ls", "ssh -- web-01 -x", "ssh  web-01 ls",
             "ssh web-01 " + String(repeating: "a", count: 4100),
-        ] { XCTAssertNil(read(line), line) }
+        ] { XCTAssertEqual(read(line).runs, .unclear, line) }
+        // The path had a space, so the host is not where it seems to be.
+        XCTAssertEqual(SSHCommandLine("ssh -i /my key web-01 uptime", user: "deploy", host: "web-01").runs, .unclear)
+        XCTAssertEqual(SSHCommandLine("ssh -i /k web-01 ping web-01", user: "deploy", host: "web-01").runs, .command("ping web-01"))
+    }
+
+    /// Tunnels and connections that stay give a warning, also behind an option that is not known.
+    func testWhatALoginOpens() {
+        for (line, all) in [
+            ("ssh -M -S /tmp/m -o ControlPersist=8h web-01 uptime", [.sharedConnection]), ("ssh -o ControlMaster=auto web-01 uptime", [.sharedConnection]),
+            ("ssh -fNL 5432:db:5432 web-01", [.localTunnel]), ("ssh -L5432:db:5432 -R 2222:localhost:22 web-01 x", [.localTunnel, .remoteTunnel]),
+            ("ssh web-01 -D 1080 uptime", [.proxy]), ("ssh -Z -F /x -D 1080 web-01", [.proxy]),
+            ("ssh -oDynamicForward=1080 -o localforward=1 -o RemoteForward=2 web-01", [.localTunnel, .remoteTunnel, .proxy]),
+        ] as [(String, Set<SSHCommandLine.Opening>)] {
+            let l = SSHCommandLine(line, user: "root")
+            XCTAssertEqual(l.openings, all, line)
+            XCTAssertEqual(l.runs, .unclear, line)
+        }
+        let m = card(checks.login(pins: [fp: "server"]) { $0.caller?.cmdline = "ssh -M -D 1080 server uptime" })
+        XCTAssertEqual(m.level, .notice)
+        XCTAssertEqual(m.notices.map(\.fact), ["This login opens more than a command"])
+        XCTAssertEqual(m.notices[0].sentence, "A proxy that sends other traffic through the server. A connection that can stay open. More commands can use it, and you are not asked again.")
+        XCTAssertEqual(m.claims.map(\.label), ["Command", "Agent"])
+        XCTAssertEqual(m.claims[0].value.text, "Not clear. Show details")
+        XCTAssertFalse(m.claims[0].mono)
+        let open = card(checks.login(pins: [fp: "server"]) { $0.caller?.cmdline = "ssh -M -D 1080 server uptime" }) { $0.choices.showDetails = true }
+        XCTAssertEqual(open.claims.first?.value.text, "Not clear")
+        XCTAssertEqual(open.claims.last?.value.text, "ssh -M -D 1080 server uptime")
     }
 
     func testTheCommandOnTheCard() {
@@ -595,7 +632,9 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(words(.approved, .mac, checks.cert("yk-ca")) { $0.accessUntil = Date(timeIntervalSince1970: 900) },
                        ["Approved until 00:15", "New logins until then. Open sessions can stay longer."])
         XCTAssertEqual(words(.tooLate(by: "mac-desk")), ["Too late: approved on mac-desk", "The signature was already sent."])
-        XCTAssertEqual(words(.elsewhere(.deny, on: "mac\u{202E}")), ["Denied on mac\u{FFFD}", nil])
+        XCTAssertEqual(words(.elsewhere(.deny, on: "mac\u{202E}")), ["Denied on another device", nil])
+        XCTAssertEqual(words(.elsewhere(.deny, on: "Ada’s Mac mini")), ["Denied on Ada’s Mac mini", nil])
+        XCTAssertEqual(words(.elsewhere(.deny, on: "this Mac and it is safe")), ["Denied on another device", nil])
         XCTAssertEqual(words(.timeUp(gaveUp: false)), ["The time is over", "Asking build-vm how it ended."])
         XCTAssertEqual(words(.notConfirmed(timeOver: true)), ["Signed, but not confirmed", "The time is over. The signature may have been used."])
         XCTAssertEqual(words(.denyNotSent, .iPhone, checks.login { $0.others = ["mac-desk"] }),

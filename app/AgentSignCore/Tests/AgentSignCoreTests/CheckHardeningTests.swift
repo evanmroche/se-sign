@@ -191,7 +191,7 @@ final class CheckHardeningTests: XCTestCase {
         XCTAssertTrue(cwd.hasPrefix("…") && cwd.hasSuffix("/repo") && cwd.count == 201, cwd)
         XCTAssertEqual(git(Data(commit().utf8)) { $0.state = "failed"; $0.result = "a\u{202E}\nb" }.status, .finished("Failed: a\u{FFFD}\u{FFFD}b"))
         let sig = core.request(key: "git", data: core.sshsig(namespace: "a\u{202E}\n", hash: Data()), publicKey: core.gitBlob)
-        XCTAssertEqual(Checks.review(sig, relay: core.relay, context: core.context()).status, .refused("Namespace is a\u{FFFD}\u{FFFD}, not git"))
+        XCTAssertEqual(Checks.review(sig, relay: core.relay, context: core.context()).status, .refused("Namespace is another one, not git"))
     }
 
     func testARemoteThatIsNotShownLeavesASign() {
@@ -358,7 +358,7 @@ final class CheckHardeningTests: XCTestCase {
     }
 
     func testARenamedRelayIsToldBeforeTheApproval() {
-        XCTAssertEqual(cert { $0.relay = "new-name\n" }.status, .refused("The relay was renamed to new-name\u{FFFD}. Pair it again"))
+        XCTAssertEqual(cert { $0.relay = "new-name\n" }.status, .refused("The relay was renamed. Pair it again"))
         // Only a certificate holds the relay's name.
         XCTAssertEqual(login { $0.relay = "new-name" }.status, .approvable)
         XCTAssertEqual(git(Data(commit().utf8)) { $0.relay = "new-name" }.status, .approvable)

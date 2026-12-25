@@ -103,6 +103,10 @@ public struct RelayClaims: Equatable, Sendable {
     public var command: Claim?
     /// The command that a login runs on the server.
     public var runs: Claim?
+    /// The ssh command line cannot be read in one way only, or it asks for more than a command.
+    public var runsIsUnclear = false
+    /// What the login opens beside the command.
+    var openings: [SSHCommandLine.Opening] = []
     /// "/home/ops", when the account is a plain name.
     private var homes: [String] = []
     public var others: [Claim] = []
@@ -172,7 +176,10 @@ public struct RelayClaims: Equatable, Sendable {
             if let c { out.append(.init(label, c, mono: mono, detail: detail)) }
         }
         let isGit = kind == .commit || kind == .tag, origin = Origin(programs)
-        if kind == .login { add(ClaimRow.command, runs, mono: true) }
+        if kind == .login {
+            add(ClaimRow.command, runs, mono: true)
+            if runsIsUnclear { add(ClaimRow.command, Claim(details ? "Not clear" : "Not clear. Show details")) }
+        }
         if isGit { add("Repo", repo) }
         if let row = ClaimRow.agent(origin, folder: shortFolder(kind)) { out.append(row) }
         if showHost { add("Host", host) }
