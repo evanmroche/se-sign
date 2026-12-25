@@ -489,6 +489,7 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(why("https://example.com"), "This is not an Agent Sign pairing link.")
         XCTAssertEqual(why("agentsign://pair?v=2"), "This link needs a newer Agent Sign.")
         XCTAssertEqual(why("agentsign://pair?v=1&name=vm"), "The link is not complete.")
+        XCTAssertEqual(why("agentsign://pair"), "The link is not complete.")
         XCTAssertEqual(Biometry.obstacle(.passcodeNotSet)?.fact, "Set a passcode on this iPhone first.")
         XCTAssertEqual(Biometry.obstacle(.biometryNotEnrolled)?.fact, "Set up Face ID first.")
         XCTAssertNil(Biometry.obstacle(.biometryLockout))
