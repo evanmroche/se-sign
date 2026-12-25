@@ -128,12 +128,12 @@ public enum KeyRules {
         }
     }
 
-    /// The name for a new phone key, or the reason there is none.
-    public static func newName(kind: KeyKind, label: String, existing: [String]) -> NewName {
+    /// The name for a new key, or the reason there is none. `prefix`: the device, as in `KeyNames.make`.
+    public static func newName(kind: KeyKind, label: String, existing: [String], prefix: String = KeyNames.phonePrefix) -> NewName {
         if existing.count >= maxKeys { return .full }
         let hasLabel = !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasLabel, KeyNames.slug(label).isEmpty { return .badCharacters }
-        guard let name = KeyNames.make(kind: kind, label: label, prefix: KeyNames.phonePrefix) else { return .tooLong }
+        guard let name = KeyNames.make(kind: kind, label: label, prefix: prefix) else { return .tooLong }
         if existing.contains(name) { return hasLabel ? .exists(name) : .needsLabel(name) }
         return .ok(name)
     }
