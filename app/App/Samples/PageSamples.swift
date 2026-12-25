@@ -43,7 +43,10 @@ enum PageData {
 
     // MARK: History
 
-    static let chain = ["agent", "bash", "ssh"].compactMap { Claim($0) }
+    /// The programs from the first one to the one that asked.
+    static func startedBy(_ kind: RequestKind, _ programs: [String]) -> [ClaimRow] {
+        ClaimRow.startedBy(Origin(programs.compactMap { Claim($0) }, for: kind, relay: "build-vm"))
+    }
 
     static func entry(_ minutes: Double, _ act: String, _ result: HistoryEntry.Result, _ kind: RequestKind = .login, relay: String = "build-vm", reason: String? = nil,
                       checked: [CheckedRow] = [], claims: [ClaimRow]? = nil, unknown: String? = nil) -> HistoryEntry {
@@ -55,7 +58,7 @@ enum PageData {
         guard case .request(var r) = e.content else { return e }
         (r.act, r.kind, r.reason, r.checked, r.unknownHostKey, r.rk) = (act, kind, reason, checked, unknown, id)
         r.checkedTitle = CardText.checkedTitle(kind, .iPhone)
-        r.claims = claims ?? [ClaimRow("Started by", Claim("agent, bash, ssh")!, chain: chain)]
+        r.claims = claims ?? startedBy(kind, ["claude", "bash", kind == .commit ? "git" : "ssh"])
         r.from = CheckedRow("From", "ops on \(relay)", "Signed with the key of \(relay)")
         e.content = .request(r)
         return e
@@ -63,9 +66,9 @@ enum PageData {
 
     static let hostKey = "SHA256:Zm3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469"
     static let unknownHost = entry(21, "Log in to an unknown host as root", .denied, checked: [CheckedRow("User", "root"), CheckedRow("Host key", hostKey, mono: true)],
-                                   claims: [ClaimRow("Host", Claim("db-02")!), ClaimRow("Started by", Claim("agent, bash, ssh")!, chain: chain)], unknown: hostKey)
+                                   claims: [ClaimRow("Host", Claim("db-02")!)] + startedBy(.login, ["claude", "bash", "ssh"]), unknown: hostKey)
     static let access = entry(5, "Let build-vm log in to your servers", .approved, .access, checked: [CheckedRow("Where", "Each server that trusts your SSH access key")],
-                              claims: [ClaimRow("Started by", Claim("agent, agent-sign-unlock")!, chain: ["agent", "agent-sign-unlock"].compactMap { Claim($0) })])
+                              claims: startedBy(.access, ["claude", "bash", "agent-sign-unlock"]))
 
     static let history = [
         entry(3, "Sign commit “Fix the pod timer drift”", .approved, .commit),
