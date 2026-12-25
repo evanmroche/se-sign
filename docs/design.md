@@ -505,10 +505,16 @@ gray **Host check** row and no warning.
    are fine. A U+FE0E or U+FE0F with no emoji before it is not refused, but it gets a warning row.
 
 The card says `Sign this commit` or `Sign this tag`. The subject or the tag name follows in quotes, so it
-cannot pass as a text of Agent Sign. The card says that the agent chose this text, and that Agent Sign does
-not see which files changed.
+cannot pass as a text of Agent Sign. The rows stand under `What you sign`. A gray line under them says that the
+agent chose the text, and that the device checked the file list against the hash. Without a list, it says why the
+card cannot show which files changed.
 
-- **Commit:** the **Message**, **Author**, and **Merge** (the number of parents) for a merge.
+- **Commit:** the **Message**, the **Changes**, and the **Author**. **Parent** shows for a first commit and for a
+  merge. The details show the parents, the tree and the committer in full, and the **Signed hash**: the SHA-512
+  that the key signs.
+- **Changes** has the number of files and the first 5 paths, each with what happened to it, for example `Added`
+  or `Now executable`. **Show all** opens the rest. A long path loses its middle, never its end, and the details
+  show it in full.
 - **Tag:** the **Message**, the full object ID in **Points to**, and **Tagger**.
 - The message folds after 6 lines. With details on, or after **Show all**, all of it shows.
 - A subject over 120 characters shows its first 120 characters and a warning. Approve stays off until the
@@ -516,10 +522,12 @@ not see which files changed.
 - **Red, with a switch:** a commit whose subject starts with `Agent Sign release: `. The updaters can
   install it.
 - **Warnings:** each extra header, a committer that differs from the author, and a tag on something that is
-  not a commit. Also a blank first line, stray emoji marks, and a remote that cannot be shown.
+  not a commit. Also a blank first line, stray emoji marks, a remote that cannot be shown, and a file list that
+  does not match the commit.
+- After the relay confirms an approval of this device, the card shows the first 10 characters of the ID of the
+  signed commit or tag. The history has the whole ID.
 
-The card does not show the parent hashes, the dates, or the diff. The details show the first 10 characters
-of the tree hash.
+The card does not show the dates or the contents of the files.
 
 The **Repo** row is a reported detail. It shows `remote` as host and path, for example
 `github.com/acme/widgets`. Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd`
