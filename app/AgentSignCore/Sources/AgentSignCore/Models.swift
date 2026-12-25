@@ -53,7 +53,7 @@ public struct SignRequest: Codable, Equatable, Identifiable {
 }
 
 /// A paired relay, as the app stores it.
-public struct Relay: Codable, Equatable, Identifiable, Hashable {
+public struct Relay: Codable, Equatable, Identifiable, Hashable, Sendable {
     public var name: String
     public var url: URL
     /// The relay's Ed25519 public key, raw 32 bytes, base64url.
@@ -66,8 +66,7 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
     /// Only the desk app sets and uses it, as the fallback when `url` cannot be reached
     /// (design: "Offline fallback"). Nil in files from before, and always nil on the iPhone.
     public var localURL: URL?
-    /// This device's name on the relay, from the pairing. Only the desk stores it. Nil in files
-    /// from before.
+    /// This device's name on the relay, from the pairing. Nil in files from before.
     public var device: String?
 
     public var id: String { rk }
@@ -104,7 +103,7 @@ public struct Relay: Codable, Equatable, Identifiable, Hashable {
 
 /// A `agentsign://pair?...` link (design: "Relay identity and pairing"). An app that is built with
 /// its own URL scheme (AGENT_SIGN_URL_SCHEME) also takes links with that scheme.
-public struct PairingLink: Equatable {
+public struct PairingLink: Equatable, Sendable {
     public var name: String
     public var url: URL
     public var key: Data
