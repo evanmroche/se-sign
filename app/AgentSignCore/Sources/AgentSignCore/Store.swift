@@ -111,6 +111,10 @@ public enum Store {
             $0.failed(error, at: now)
         }
     }
+    /// Whether the relay lacks something now. The first time stays until it does not.
+    static func noteMissing(_ what: WritableKeyPath<RelayRecord, Date?>, _ missing: Bool, rk: String, at now: Date) {
+        note(rk) { $0[keyPath: what] = missing ? $0[keyPath: what] ?? now : nil }
+    }
     /// The relay took this key list.
     public static func noteSentKeys(_ rk: String, _ keys: [String: String]) {
         guard relay(rk: rk) != nil else { return }
@@ -188,6 +192,13 @@ public enum Store {
         try? update { set("keyBiometry", keyBiometry.merging([name: now]) { $1 }) }
     }
 
+    /// Starts the record of keys that have none. A later change then shows. It says nothing about now.
+    public static func startKeyStates(_ names: [String]) {
+        let new = names.filter { keyBiometry[$0] == nil }
+        guard !new.isEmpty, let now = Biometry.state else { return }
+        try? update { set("keyBiometry", keyBiometry.merging(new.map { ($0, now) }) { old, _ in old }) }
+    }
+
     public static func forgetKeyState(_ name: String) {
         guard keyBiometry[name] != nil else { return }
         try? update { set("keyBiometry", keyBiometry.filter { $0.key != name }) }
@@ -229,7 +240,37 @@ public enum Store {
         return t.page
     }
 
+    // MARK: Setup
+
+    /// The owner finished or skipped the first start.
+    public static var setupDone: Bool {
+        get { defaults?.object(forKey: "setupDone") != nil }
+        set { newValue ? defaults?.set("yes", forKey: "setupDone") : defaults?.removeObject(forKey: "setupDone") }
+    }
+
+    /// The key that a replacement still has to delete, by key name (`Keys.create`).
+    static var replacedKeys: [String: Data] {
+        get { get("replacedKeys", [String: Data].self) ?? [:] }
+        set { set("replacedKeys", newValue) }
+    }
+
     // MARK: Push token
+
+    private static var bannerChoices: [String: Bool] { Self.get("bannerChoices", [String: Bool].self) ?? [:] }
+
+    /// The owner's answer: may this relay send banners to this iPhone? Nil: not asked yet. A relay
+    /// that got the push address before there was a question keeps it.
+    public static func banners(_ rk: String) -> Bool? {
+        if let choice = bannerChoices[rk] { return choice }
+        return pushSent(rk)?.token.isEmpty == false || olderTokenSent[rk]?.isEmpty == false ? true : nil
+    }
+
+    /// Nil: the owner must be asked again.
+    static func setBanners(_ on: Bool?, _ rk: String) {
+        var all = bannerChoices
+        all[rk] = on
+        set("bannerChoices", all)
+    }
 
     /// The token that iOS gave this build. Nil when it is from a build for the other push
     /// environment, or from before the environment was kept: iOS gives it again at each start.
@@ -351,14 +392,8 @@ public enum Store {
         return CheckContext(keyBlobs: blobs, hostPins: h.names, pinInfo: h.info, now: now)
     }
 
-    /// Checks a request, and remembers when a trusted host names its key.
-    public static func review(_ r: SignRequest, relay: Relay, now: Date = Date()) -> Review {
-        let v = Checks.review(r, relay: relay, context: checkContext(now: now))
-        noteChecked(v)
-        return v
-    }
-
-    static func noteChecked(_ v: Review) {
+    /// Remembers when a trusted host names its key. Only after the owner approved the login.
+    static func noteApproved(_ v: Review) {
         if let fp = v.newlyNamedHost { try? updateHosts { $0.noteNamed(fp) } }
     }
 }

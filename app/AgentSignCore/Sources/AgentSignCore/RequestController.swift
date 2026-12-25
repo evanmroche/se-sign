@@ -28,6 +28,8 @@ public protocol RequestStore {
     func requestNumber(rk: String, id: String, now: Date) -> Int
     func deniedMinutesAgo(_ review: Review, now: Date) -> Int?
     func denied(_ review: Review, at now: Date)
+    /// The relay confirmed the approval. `accessUntil`: the end of new logins, for SSH access.
+    func approved(_ r: SignRequest, _ review: Review, relay: Relay, accessUntil: Date?)
     func log(_ entry: HistoryEntry)
 }
 
@@ -216,6 +218,13 @@ public final class RequestController: ObservableObject {
     public func showDetails(_ on: Bool) { state.choices.showDetails = on }
     /// False while the end of the last notice was not on the screen.
     public func warningsSeen(_ seen: Bool) { state.choices.warningsSeen = seen }
+
+    /// Trusts the unknown host key under the name that the owner typed, then runs the checks again.
+    public func trustHost(as name: String) throws {
+        guard let fp = review?.unknownHostKey else { return }
+        try Store.trust(fp, as: name, relay: relay.name)
+        recheck()
+    }
 
     /// Runs the checks again, after the owner trusted the host key.
     public func recheck() {
@@ -487,12 +496,7 @@ public final class RequestController: ObservableObject {
 
     /// The checks look at the content only. The state and the time are the work of the phase.
     private func check(_ r: SignRequest) -> Review {
-        var r = r
-        r.state = "pending"
-        r.result = nil
-        var context = services.store.checkContext()
-        context.now = .distantPast
-        return Checks.review(r, relay: relay, context: context)
+        Checks.content(r, relay: relay, context: services.store.checkContext())
     }
 
     /// Asks the owner, from the start.
@@ -522,7 +526,11 @@ public final class RequestController: ObservableObject {
         guard wasOpen else { return }
         if let r = HistoryEntry.result(p) { log(r) }
         switch p {
-        case .approved: services.haptic(.success)
+        case .approved:
+            services.haptic(.success)
+            if let review, let request {
+                services.store.approved(request, review, relay: relay, accessUntil: review.kind == .access ? state.accessUntil : nil)
+            }
         case .tooLate: services.haptic(.warning)
         case .denied:
             services.haptic(.light)
@@ -544,6 +552,17 @@ public final class RequestController: ObservableObject {
         disappeared()
         isFinished = true
         onFinished?()
+    }
+}
+
+extension Checks {
+    /// A review of the content only. The state and the time of a request are the work of the phase.
+    static func content(_ r: SignRequest, relay: Relay, context: CheckContext) -> Review {
+        var r = r, context = context
+        r.state = "pending"
+        r.result = nil
+        context.now = .distantPast
+        return review(r, relay: relay, context: context)
     }
 }
 
@@ -596,7 +615,11 @@ final class KeychainAttempt: SigningAttempt {
         let context = context, reason = CardText.promptReason(review, picked: duration)
         return try await Task.detached(priority: .userInitiated) {
             guard let key = PhoneKey(name: r.key), let data = Data(base64Encoded: r.data) else { throw KeyError("Agent Sign cannot read the request.") }
-            let sign = { try Keys.sshSign(key, $0, reason: reason, context: context) }
+            let sign = { (data: Data) in
+                let signature = try Keys.sshSign(key, data, reason: reason, context: context)
+                Store.noteKeyWorks(key.raw)
+                return signature
+            }
             guard let ca = Checks.check(for: r.key) as? SSHCertCheck else { return try sign(data) }
             guard let blob = Keys.publicKeyBlob(key) else {
                 var e = KeyError("The SSH access key \(key.raw) is missing.")
@@ -632,10 +655,12 @@ struct SharedStore: RequestStore {
         defaults.set(try? JSONEncoder().encode(d), forKey: Self.denialsKey)
     }
 
-    func log(_ entry: HistoryEntry) {
-        let line = CardText.history(entry)
-        Store.log([line.title, line.second].compactMap { $0 }.joined(separator: ": "))
+    func approved(_ r: SignRequest, _ review: Review, relay: Relay, accessUntil: Date?) {
+        Store.noteApproved(review)
+        if let accessUntil { try? Store.addAccess(OpenAccess(id: r.id, relay: relay.name, rk: relay.rk, key: r.key, until: accessUntil)) }
     }
+
+    func log(_ entry: HistoryEntry) { Store.add(entry) }
 }
 
 extension DeviceWords {

@@ -40,11 +40,18 @@ public struct RelayRecord: Codable, Equatable, Sendable {
     public var fault: RelayFault?
     /// The key list that the relay took last: name to authorized_keys line.
     public var sentKeys: [String: String]?
+    /// Since when the relay lacks the push address that it should have. Only on the iPhone.
+    public var addressMissing: Date?
+    /// Since when the relay lacks the key list of now. Only on the iPhone.
+    public var keysMissing: Date?
 
-    public init(lastAnswer: Date? = nil, fault: RelayFault? = nil, sentKeys: [String: String]? = nil) {
+    public init(lastAnswer: Date? = nil, fault: RelayFault? = nil, sentKeys: [String: String]? = nil,
+                addressMissing: Date? = nil, keysMissing: Date? = nil) {
         self.lastAnswer = lastAnswer
         self.fault = fault
         self.sentKeys = sentKeys
+        self.addressMissing = addressMissing
+        self.keysMissing = keysMissing
     }
 
     /// How old the stored time of the last answer may get while the relay answers.
@@ -66,7 +73,7 @@ public struct RelayRecord: Codable, Equatable, Sendable {
 
     /// False when only the time of the last answer moved a little: a poll must not write each time.
     func isNews(after old: RelayRecord) -> Bool {
-        if fault != old.fault { return true }
+        if fault != old.fault || addressMissing != old.addressMissing || keysMissing != old.keysMissing { return true }
         guard let now = lastAnswer else { return old.lastAnswer != nil }
         return old.lastAnswer.map { abs(now.timeIntervalSince($0)) >= Self.saveEvery } ?? true
     }
