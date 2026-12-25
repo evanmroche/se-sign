@@ -242,6 +242,39 @@ struct NoticeNote: View {
     }
 }
 
+/// The radio buttons of the system have another blue, and no ring that shows.
+struct RadioMark: View {
+    let isOn: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().fill(isOn ? Theme.Fill.accent : .clear)
+            if isOn { Circle().fill(Theme.Fill.onAccent).padding(5) } else { Circle().strokeBorder(Theme.controlBorder, lineWidth: 1.5) }
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One of a few choices.
+struct RadioRow<Label: View>: View {
+    let isOn: Bool
+    let choose: () -> Void
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: Theme.Size.leadGap) {
+                RadioMark(isOn: isOn).frame(width: Theme.Size.leadColumn)
+                label.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 /// How the work of a sheet ended. `tryAgain`: goes back to the step that failed. `button`: the last one.
 struct SheetEnd<More: View>: View {
     private let words: Words

@@ -86,6 +86,44 @@ final class DeskWindowTests: XCTestCase {
         XCTAssertEqual(SetupKeys(DeskSnapshot(yubiKey: YK(count: 1, loaded: ["yk-ca"], hasYkman: false), macKeyTrouble: .noEnclave)).command, "brew install ykman")
     }
 
+    func testAnEmptyYubiKeySaysItBeforeTheClick() {
+        let empty = SetupKeys(DeskSnapshot(yubiKey: .init(count: 1, hasYkman: true, used: [])))
+        XCTAssertEqual(empty.text, "This YubiKey is empty. Its first key needs one command in Terminal.")
+        XCTAssertNil(SetupKeys(DeskSnapshot(yubiKey: .init(count: 1, hasYkman: true, used: ["yk-git"]))).text)
+    }
+
+    /// The same page as on the iPhone, with the words of a Mac.
+    func testTheStepsForAServer() {
+        let mac = ServerSetup(words: .mac).page(.relay), phone = ServerSetup().page(.relay)
+        XCTAssertEqual(mac.steps.map(\.title), phone.steps.map(\.title))
+        XCTAssertEqual(mac.steps.map { $0.commands.map(\.line) }, phone.steps.map { $0.commands.map(\.line) })
+        XCTAssertFalse("\(ServerSetup(words: .mac).pages)".contains("this iPhone"))
+        XCTAssertFalse("\(mac)".contains("scan"), "a Mac has no camera for it")
+    }
+
+    /// AppKit gives a new window's keyboard to its first control, and the page scrolls to it.
+    func testAPageOpensAtItsTop() async throws {
+        _ = NSApplication.shared
+        let entries = (0..<9).map { HistoryEntry.sample(Double($0), "Log in to web-\($0) as deploy", .denied) }
+        let c = DeskWindowController(model: DeskModel(desk { s in
+            s.history = entries
+            s.waiting = (0..<3).map { .init(id: "\($0)", relay: "build-vm", act: "x", expires: Date() + 60) }
+        }))
+        c.prepare()
+        let w = try XCTUnwrap(c.window)
+        w.setContentSize(NSSize(width: 680, height: 440))
+        w.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        w.makeKeyAndOrderFront(nil)
+        defer { w.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        // The sidebar is a table.
+        let pages = all(try XCTUnwrap(w.contentView)).compactMap { $0 as? NSScrollView }.filter { !($0.documentView is NSTableView) }
+        let page = try XCTUnwrap(pages.first), content = try XCTUnwrap(page.documentView)
+        XCTAssertGreaterThan(content.frame.height, page.contentView.bounds.height, "or there is nothing to scroll")
+        XCTAssertEqual(page.contentView.bounds.minY, 0)
+    }
+
     func testASkippedSetupCanOpenAgain() {
         XCTAssertEqual(status { $0.relays = [] }.step, .setUp)
         XCTAssertEqual(status { $0.keys = [] }.step, .setUp)

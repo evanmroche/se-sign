@@ -150,17 +150,18 @@ struct RemoveHostSheet: View {
         DeskSheet("Remove \(host.name)?", only == nil ? "The next login to it shows as an unknown host."
             : "A login with this key then shows as an unknown host. The other \(host.keys.count == 2 ? "key stays" : "keys stay") trusted.") {
             if host.keys.count > 1 {
-                Picker("Keys", selection: $only) {
-                    Text(all).tag(String?.none)
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    RadioRow(isOn: only == nil, choose: { only = nil }) { Text(verbatim: all).textRole(.row) }
                     ForEach(host.keys) { k in
-                        (Text("Only this key\n") + Text(verbatim: DeskHost.trusted(k, time) + "\n").font(TextRole.note.font()).foregroundColor(Theme.Ink.secondary)
-                            + Text(verbatim: k.fingerprint).font(TextRole.note.font(mono: true)))
-                            .tag(String?.some(k.fingerprint))
+                        RadioRow(isOn: only == k.fingerprint, choose: { only = k.fingerprint }) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Only this key").textRole(.row)
+                                NameText(DeskHost.trusted(k, time)).textRole(.note)
+                                MachineText(k.fingerprint)
+                            }
+                        }
                     }
                 }
-                .pickerStyle(.radioGroup)
-                .tint(Theme.Fill.accent)
-                .labelsHidden()
             }
             if let problem { FieldNote(problem, isError: true) }
             SheetButtons(only == nil && host.keys.count > 1 ? all : "Remove", isDestructive: true, run: {

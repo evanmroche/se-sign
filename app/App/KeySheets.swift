@@ -22,7 +22,7 @@ struct DeleteKeySheet: View {
     let key: PhoneKey
 
     var body: some View {
-        DeleteKeyForm(key: key, relays: model.engine.relays.map(\.name), refusal: model.deleteRefusal(key)) {
+        DeleteKeyForm(key: key, refusal: model.deleteRefusal(key)) {
             model.end(await model.deleteKey(key, typed: $0))
         } close: {
             model.closeSheet()
@@ -32,7 +32,6 @@ struct DeleteKeySheet: View {
 
 struct DeleteKeyForm: View {
     let key: PhoneKey
-    let relays: [String]
     let refusal: String?
     var typed = ""
     let delete: @MainActor (String) async -> String?
@@ -48,7 +47,7 @@ struct DeleteKeyForm: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                TypedConfirm(Words(.plain, title, KeyRules.deleteText(relays: relays)), field: "Type \(key.raw) to delete it", word: key.raw,
+                TypedConfirm(Words(.plain, title, KeyRules.deleteText), field: "Type \(key.raw) to delete it", word: key.raw,
                              button: "Delete \(key.raw)", running: "Deleting", typed: typed, run: delete, cancel: close)
             }
         }

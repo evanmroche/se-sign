@@ -105,7 +105,7 @@ public enum KeyRules {
     /// What the new-key form shows for a kind and a label.
     public enum NewName: Equatable {
         case ok(String)
-        /// The kind's plain name is in use. Not an error until the owner taps the button.
+        /// The kind's plain name is in use. Not an error: the owner did not type one yet.
         case needsLabel(String)
         case exists(String)
         case tooLong, badCharacters, full
@@ -155,10 +155,7 @@ public enum KeyRules {
     }
 
     /// What a delete does.
-    public static func deleteText(relays: [String]) -> String {
-        "Servers that trust this key stop accepting it. Nobody can make the same key again."
-            + (relays.isEmpty ? "" : " \(PhoneText.list(relays)) \(relays.count == 1 ? "gets" : "get") the new key list.")
-    }
+    public static let deleteText = "Servers that trust this key stop accepting it. Nobody can make the same key again."
 
     /// The word that the owner types before all keys are replaced.
     public static let replaceWord = "replace"

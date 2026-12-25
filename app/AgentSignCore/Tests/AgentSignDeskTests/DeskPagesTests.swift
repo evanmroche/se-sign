@@ -24,7 +24,7 @@ final class DeskPagesTests: XCTestCase {
             return "\(s.level) \(s.text)"
         }
         XCTAssertEqual(row { _ in }, "ok Connected")
-        XCTAssertEqual(row { $0.viaLocal = true }, "ok Connected on this Mac, without the internet")
+        XCTAssertEqual(row { $0.viaLocal = true }, "ok Connected", "the open row says how")
         XCTAssertEqual(row { $0.reachable = nil }, "checking Checking")
         XCTAssertEqual(row { $0.keysStale = true }, "notice Has an old key list. Agent Sign sends it again.")
         XCTAssertEqual(row { $0.reachable = false }, "notice Cannot reach. Never answered")
@@ -36,7 +36,10 @@ final class DeskPagesTests: XCTestCase {
     func testTheFactsOfARelay() {
         var r = DeskSnapshot.RelayInfo(name: "vm", url: "https://vm.test", rk: "rk", reachable: false, problem: "raw", trouble: .behindProxy)
         XCTAssertEqual(r.reason?.text, "vm is not answering behind its proxy.")
+        XCTAssertNil(r.reason?.raw, "our words say it")
+        r.trouble = .other("raw")
         XCTAssertEqual(r.reason?.raw, "raw")
+        r.trouble = .behindProxy
         XCTAssertEqual(r.keyList, "Up to date")
         r.keysStale = true
         XCTAssertEqual(r.keyList, "Not sent. Agent Sign tries again every 30 seconds.")
@@ -85,15 +88,15 @@ final class DeskPagesTests: XCTestCase {
         let git = [key("yk-git")]
         XCTAssertEqual(list(git), ["# YubiKey, not plugged in", "off YubiKey git key / yk-git"])
         XCTAssertEqual(list(git, .init(count: 1)), [
-            "# YubiKey, not loaded", "off YubiKey git key / yk-git", "off Load the YubiKey to see slots 9a and 9d [Load…]",
+            "# YubiKey, not loaded", "off YubiKey git key / yk-git", "off Load the YubiKey to see its other keys [Load…]",
         ])
         XCTAssertEqual(list(git, .init(count: 1, loaded: ["yk-git", "yk-ca"], hasYkman: true)), [
-            "# YubiKey, plugged in", "ok YubiKey git key / yk-git", "off SSH login key / Slot 9a is empty [Make key…]",
-            "off SSH access key / Slot 9d has a key that Agent Sign does not use [Add]",
+            "# YubiKey, plugged in", "ok YubiKey git key / yk-git", "off SSH login key / Not on this YubiKey yet [Make key…]",
+            "off SSH access key / On the YubiKey. Agent Sign does not use it. [Add]",
         ])
         XCTAssertEqual(list(git, .init(count: 1, loaded: ["yk-login"], hasYkman: false)), [
-            "# YubiKey, plugged in", "off YubiKey git key / yk-git. This YubiKey does not show it.", "off SSH login key / Slot 9a has a key that Agent Sign does not use [Add]",
-            "off SSH access key / Slot 9d is empty", "off Making keys needs ykman",
+            "# YubiKey, plugged in", "off YubiKey git key / yk-git. This YubiKey does not show it.", "off SSH login key / On the YubiKey. Agent Sign does not use it. [Add]",
+            "off SSH access key / Not on this YubiKey yet", "off Making keys needs ykman",
         ])
         XCTAssertEqual(list([], .init(count: 2)), ["# YubiKey, not loaded", "notice Two YubiKeys are plugged in / Leave only one in to make or delete keys."])
     }
@@ -140,8 +143,8 @@ final class DeskPagesTests: XCTestCase {
 
     func testAYubiKeyWithAKeyThatNobodySees() {
         XCTAssertEqual(list([key("yk-git")], .init(count: 1, loaded: ["yk-git"], hasYkman: true, used: ["yk-git", "yk-ca"])), [
-            "# YubiKey, plugged in", "ok YubiKey git key / yk-git", "off SSH login key / Slot 9a is empty [Make key…]",
-            "off SSH access key / Slot 9d is not empty. Load the YubiKey to see its key. [Load…]",
+            "# YubiKey, plugged in", "ok YubiKey git key / yk-git", "off SSH login key / Not on this YubiKey yet [Make key…]",
+            "off SSH access key / Load the YubiKey to see the key that it has. [Load…]",
         ])
         // With no key at all, a PIN loads nothing.
         XCTAssertEqual(list([], .init(count: 1, hasYkman: true, used: [])).filter { $0.contains("Load") }, [])

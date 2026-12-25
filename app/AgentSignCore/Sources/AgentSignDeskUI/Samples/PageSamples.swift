@@ -92,6 +92,7 @@ final class RelaySamples: SampleSet {
                                              command: "sudo agent-sign unpair 'mac-desk'"), close: {})
             },
             pairing("desk.sheet.pair", ends: ["on the relay"]) { PairSheet(desk: $0, actions: DeskActions(), text: Self.link, close: {}) },
+            pairing("desk.sheet.pair.install", ends: ["Install the relay", "relay/deploy/build.sh"]) { _ in InstallRelaySheet(button: "Back", close: {}) },
             pairing("desk.sheet.pair.empty", ends: ["Pairing link"]) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
             pairing("desk.sheet.pair.badlink", ends: ["agentsign://pair."]) { PairSheet(desk: $0, actions: DeskActions(), text: "https://signer.example.com", close: {}) },
             pairing("desk.sheet.pair.nokeys", ends: ["one key first."], keys: false) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
@@ -150,12 +151,12 @@ final class KeySamples: SampleSet {
     private var pages: [Sample] {
         func out(_ s: inout DeskSnapshot) { s.yubiKey = .init(hasYkman: true) }
         return [
-            page("desk.keys", .keys, open: [KeyList.row("mac-git")], ends: ["Slot 9d is empty"]),
+            page("desk.keys", .keys, open: [KeyList.row("mac-git")], ends: ["Not on this YubiKey yet"]),
             page("desk.yubikey.out", .keys, ends: ["not plugged in"], out),
             page("desk.yubikey.unloaded", .keys, ends: ["not loaded"]) { $0.yubiKey.loaded = [] },
-            page("desk.slots.free", .keys, ends: ["Slot 9d is empty"]) { $0.keys.removeFirst(2) },
-            page("desk.slots.inagent", .keys, ends: ["does not use"]) { $0.yubiKey.loaded.insert("yk-ca") },
-            page("desk.slots.unknown", .keys, ends: ["see slots 9a, 9c and 9d"]) { s in
+            page("desk.slots.free", .keys, ends: ["Not on this YubiKey yet"]) { $0.keys.removeFirst(2) },
+            page("desk.slots.inagent", .keys, ends: ["does not use it."]) { $0.yubiKey.loaded.insert("yk-ca") },
+            page("desk.slots.unknown", .keys, ends: ["to see its keys"]) { s in
                 s.keys.removeLast(2)
                 s.yubiKey.loaded = []
             },
@@ -208,11 +209,11 @@ final class KeySamples: SampleSet {
                 s.keys.insert(.init(name: "mac-git-work", fingerprint: s.keys[0].fingerprint, isEnclave: true), at: 1)
             }),
             change("desk.sheet.replace", .replaceMac("mac-git"), ends: ["used the old one."]) { $0.keys[0].dead = true },
-            change("desk.sheet.delete", .deleteMac("mac-login"), ends: ["the new key list."]),
+            change("desk.sheet.delete", .deleteMac("mac-login"), ends: ["same key again."]),
             change("desk.sheet.delete.last", .deleteMac("mac-git"), ends: ["make another key."]) { $0.keys.removeLast(3) },
             change("desk.sheet.delete.done", .deleteMac("mac-login"), end(.ok, "Deleted mac-login"), ends: ["Deleted mac-login"], behind: { $0.keys.remove(at: 1) }),
             change("desk.sheet.delete.failed", .deleteMac("mac-login"), end(.danger, "mac-login was not deleted", CardText.Keys.cannotReadFiles("/Users/ada/.config/agent-sign/desk/keys.json").oneText, next: .tryAgain),
-                   ends: ["Nothing was changed."]),
+                   ends: ["Nothing was changed.", "Show in Finder"]) { $0.unreadableFile = "/Users/ada/.config/agent-sign/desk/keys.json" },
         ]
     }
 
@@ -228,7 +229,7 @@ final class KeySamples: SampleSet {
             change("desk.sheet.ykdelete.done", delete, end(.ok, "Deleted yk-git"), ends: ["Deleted yk-git"], behind: { $0.keys.removeLast(); $0.yubiKey.loaded = ["yk-login"] }),
             change("desk.sheet.ykdelete.failed", delete, end(.danger, "yk-git was not deleted", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake", make, ends: ["3 wrong PINs."]),
-            change("desk.sheet.ykmake.running", make, .running, ends: ["while it waits."]) { $0.keyWork = .touch },
+            change("desk.sheet.ykmake.running", make, .running, ends: ["Touch the YubiKey"]) { $0.keyWork = .touch },
             change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", key: "ecdsa"), ends: ["Copy public key"], behind: { s in
                 s.keys.append(.init(name: "yk-ca", fingerprint: s.keys[0].fingerprint, isEnclave: false))
                 s.yubiKey.loaded.insert("yk-ca")

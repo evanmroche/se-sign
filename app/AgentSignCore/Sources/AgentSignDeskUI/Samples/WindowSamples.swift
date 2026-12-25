@@ -127,11 +127,11 @@ final class WindowSamples: SampleSet {
                 first(&s)
                 s.macKeyTrouble = .noEnclave
             },
-            setup("desk.norelay.emptyyubikey", ends: [signsNothing]) { s in
+            setup("desk.norelay.emptyyubikey", ends: ["one command in Terminal.", signsNothing]) { s in
                 first(&s)
                 s.yubiKey = .init(count: 1, serial: "12345678", hasYkman: true, used: [])
             },
-            setup("desk.setup.relay", ends: ["link that it shows.", signsNothing], macKeys),
+            setup("desk.setup.relay", ends: ["Install it first...", "link that it shows.", signsNothing], macKeys),
             setup("desk.setup.try", ends: ["for a request"]) { s in
                 macKeys(&s)
                 s.relays = [DeskSnapshot.sampleReady.relays[0]]

@@ -39,16 +39,16 @@ public enum KeyAction: Identifiable, Equatable {
         }
     }
 
-    /// The question and what the change does. `relays`: the names of the paired ones.
-    public func question(relays: [String]) -> Words {
+    /// The question and what the change does.
+    public var question: Words {
         let slot = slot?.slot ?? "?"
         switch self {
         case .newMac: return Words(.plain, "New Mac key")
         case .replaceMac(let n):
             return Words(.plain, "Replace \(n)?", "After that, install the new public key where you used the old one.")
-        case .deleteMac(let n): return Words(.plain, "Delete \(n)?", KeyRules.deleteText(relays: relays))
+        case .deleteMac(let n): return Words(.plain, "Delete \(n)?", KeyRules.deleteText)
         case .removeYubiKey(let n): return Words(.plain, "Remove \(n) from Agent Sign?", "The key stays on the YubiKey in slot \(slot). You can add it again.")
-        case .deleteFromYubiKey(let n, _, _): return Words(.plain, "Delete \(n) from the YubiKey?", KeyRules.deleteText(relays: []))
+        case .deleteFromYubiKey(let n, _, _): return Words(.plain, "Delete \(n) from the YubiKey?", KeyRules.deleteText)
         case .createOnYubiKey:
             return Words(.plain, "Make the \(self.slot?.kind.shortLabel ?? "") key on the YubiKey")
         case .loadYubiKey: return Words(.plain, "Load the YubiKey")
@@ -57,7 +57,7 @@ public enum KeyAction: Identifiable, Equatable {
 
     /// The title once the question is answered.
     public var title: String {
-        let q = question(relays: []).fact
+        let q = question.fact
         return q.hasSuffix("?") ? String(q.dropLast()) : q
     }
 

@@ -100,6 +100,16 @@ final class WindowShot {
             view.layoutSubtreeIfNeeded()
             let own = bitmap(view.bounds.size)
             view.cacheDisplay(in: view.bounds, to: own)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            if w !== window {
+                // The window server gives a sheet its round corners and its edge. A picture has neither.
+                let frame = w.frame.offsetBy(dx: -all.minX, dy: -all.minY), edge = NSBezierPath(roundedRect: frame, xRadius: 26, yRadius: 26)
+                NSColor.tertiaryLabelColor.setStroke()
+                edge.lineWidth = 1.5
+                NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { edge.stroke() }
+                edge.addClip()
+            }
             own.draw(in: w.frame.offsetBy(dx: -all.minX, dy: -all.minY), from: .zero, operation: .sourceOver, fraction: 1,
                      respectFlipped: false, hints: nil)
             drawSidebar(of: view, at: NSPoint(x: w.frame.minX - all.minX, y: w.frame.minY - all.minY))

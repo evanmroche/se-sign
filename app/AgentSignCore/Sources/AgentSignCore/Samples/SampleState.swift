@@ -519,6 +519,7 @@ public struct SampleState: Equatable {
     update.part.phone.ended mac no
     desk.sheet.pair mac no
     desk.sheet.pair.empty mac no
+    desk.sheet.pair.install mac no
     desk.sheet.pair.badlink mac no
     desk.sheet.pair.nokeys mac no
     desk.sheet.pair.working mac no
@@ -561,8 +562,6 @@ public struct SampleState: Equatable {
     menu.norelay mac no
     menu.empty mac no
     menu.quit mac no
-    menu.updateready mac no
-    menu.updating mac no
     menu.updateneeds mac no
     icons.all both no
     icon.ready mac no

@@ -15,6 +15,8 @@ struct PairSheet: View {
     private let error: PairError?
     /// The errors need the room, and name the command again when it helps.
     @State private var hasError: Bool
+    /// The steps for a server that has no relay yet stand in place of the form.
+    @State private var installsRelay = false
     private let close: () -> Void
 
     /// `text`, `isPairing`, `error`, `paired`: how it starts, for a sample.
@@ -41,11 +43,17 @@ struct PairSheet: View {
                     navigation.go(.keys)
                 }, cancel: close)
             }
+        } else if installsRelay {
+            InstallRelaySheet(button: "Back") { installsRelay = false }
         } else {
             DeskSheet("Pair a relay") {
                 if !hasError {
                     VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        Text("On your server, run:").textRole(.value, color: Theme.Ink.secondary)
+                        HStack {
+                            Text("On your server, run:").textRole(.value, color: Theme.Ink.secondary)
+                            Spacer()
+                            Button("Install the relay first…") { installsRelay = true }
+                        }
                         CommandRow("sudo agent-sign pair")
                     }
                 }

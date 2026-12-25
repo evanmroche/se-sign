@@ -77,7 +77,7 @@ enum MenuShot {
         alert.icon = NSImage(contentsOf: IconPicture.folder.appendingPathComponent("AgentSign.icns"))
         alert.layout()
         window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
         // Without the frame: its glass has no dark look in a picture.
         guard let view = window.contentView else { return NSImage() }

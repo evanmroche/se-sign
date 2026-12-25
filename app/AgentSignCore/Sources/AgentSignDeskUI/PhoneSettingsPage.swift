@@ -68,6 +68,8 @@ struct PhoneSettings: View {
                 .accessibilityLabel(Text(verbatim: ["Send without asking", needsKey].compactMap { $0 }.joined(separator: ", ")))
                 .tint(Theme.Switch.on)
                 .disabled(phone.keyID == nil || isBusy)
+                // The system draws a switch that is off for good almost like one that works.
+                .opacity(phone.keyID == nil ? Theme.Opacity.notReady : 1)
                 if let problem { FieldNote(problem, isError: true) }
             }
         } else if let problem {
@@ -87,17 +89,7 @@ struct PhoneSettings: View {
     }
 
     private func choice(_ testFlight: Bool, _ title: String, _ second: String) -> some View {
-        Button {
-            if phone.testFlight != testFlight { problem = actions.setTestFlight(testFlight) }
-        } label: {
-            HStack(spacing: Theme.Size.leadGap) {
-                RadioMark(isOn: phone.testFlight == testFlight).frame(width: Theme.Size.leadColumn)
-                way(title, second).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .buttonStyle(PressStyle())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(phone.testFlight == testFlight ? .isSelected : [])
+        RadioRow(isOn: phone.testFlight == testFlight, choose: { if phone.testFlight != testFlight { problem = actions.setTestFlight(testFlight) } }) { way(title, second) }
     }
 
     private func way(_ title: String, _ second: String?) -> some View {
@@ -128,20 +120,6 @@ struct PhoneSettings: View {
     }
 }
 
-/// The form of the system puts its own radio buttons at the right, in the system's color, and draws no ring.
-private struct RadioMark: View {
-    let isOn: Bool
-
-    var body: some View {
-        ZStack {
-            Circle().fill(isOn ? Theme.Fill.accent : .clear)
-            if isOn { Circle().fill(Theme.Fill.onAccent).padding(5) } else { Circle().strokeBorder(Theme.controlBorder, lineWidth: 1.5) }
-        }
-        .frame(width: 16, height: 16)
-        .accessibilityHidden(true)
-    }
-}
-
 /// A row with a mark, and a button at its end.
 private struct PhoneRow<Trailing: View>: View {
     private let level: StatusMark.Level
@@ -168,7 +146,6 @@ struct SendAloneSheet: View {
     static let texts = [
         "This Mac then sends each release that a trusted key signed to TestFlight, also a fresh copy before 90 days end. If TestFlight on the iPhone also installs with no tap, nobody looks at a new version any more. Leave one of the two off.",
         "A program that runs as you on this Mac could also use the key.",
-        "Nothing is ever submitted to the App Store.",
     ]
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
@@ -179,7 +156,6 @@ struct SendAloneSheet: View {
         DeskSheet("Send new versions without asking?", Self.texts[0]) {
             VStack(alignment: .leading, spacing: Theme.Space.m) {
                 NameText(Self.texts[1]).textRole(.value)
-                NameText(Self.texts[2]).textRole(.value, color: Theme.Ink.secondary)
                 if let problem { FieldNote(problem, isError: true) }
             }
             SheetFooter {
