@@ -213,8 +213,8 @@ public final class YubiKeyPINTries: @unchecked Sendable {
 public enum KnownHosts {
     public static var files: [String] = [NSHomeDirectory() + "/.ssh/known_hosts", "/etc/ssh/ssh_known_hosts"]
 
-    /// The fields of every line of every file.
-    private static func lines() -> [[Substring]] {
+    /// The fields of every line of the files.
+    private static func lines(_ files: [String] = files) -> [[Substring]] {
         files.compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
             .flatMap { $0.split(whereSeparator: \.isNewline) }
             .map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
@@ -227,11 +227,16 @@ public enum KnownHosts {
 
     /// True when a line marks this key as @revoked. ssh refuses such a key. The host names on
     /// the line do not matter here: a key that is revoked for one host is not trusted for another.
-    public static func isRevoked(_ fingerprint: String) -> Bool {
-        lines().contains { parts in
-            guard parts.count >= 4, parts[0] == "@revoked", let blob = Data(base64Encoded: String(parts[3])) else { return false }
-            return Self.fingerprint(blob) == fingerprint
-        }
+    public static func isRevoked(_ fingerprint: String) -> Bool { revokedIn(fingerprint) != nil }
+
+    /// The file with that line, as the owner writes its path.
+    static func revokedIn(_ fingerprint: String) -> String? {
+        files.first { file in
+            lines([file]).contains { parts in
+                guard parts.count >= 4, parts[0] == "@revoked", let blob = Data(base64Encoded: String(parts[3])) else { return false }
+                return Self.fingerprint(blob) == fingerprint
+            }
+        }.map { $0.hasPrefix(NSHomeDirectory() + "/") ? "~" + $0.dropFirst(NSHomeDirectory().count) : $0 }
     }
 
     /// Every name a known_hosts line gives this fingerprint, names before addresses. Hashed
@@ -1412,10 +1417,10 @@ public final class DeskSigner: @unchecked Sendable {
         let prints = Set((r.binds ?? []).compactMap { Data(base64Encoded: $0.hostKey) }.flatMap {
             [KnownHosts.fingerprint($0), (try? SSHPublicKey.hostKey(blob: $0))?.key.fingerprint].compactMap { $0 }
         })
-        if prints.contains(where: KnownHosts.isRevoked) {
+        // ssh never takes such a key, so nothing here may approve it, trusted before or not.
+        if let file = prints.lazy.compactMap(KnownHosts.revokedIn).first {
             review.suggestedHostName = nil
-            review.rows.insert(.init("exclamationmark.octagon.fill", "Revoked", "known_hosts on this Mac marks this host key as revoked", .danger),
-                               at: min(2, review.rows.count))
+            if case .approvable = review.status { review.refuse(.revoked(file: file)) }
             if offer { approver.offerTrust(nil) }
             return review
         }
@@ -1429,6 +1434,10 @@ public final class DeskSigner: @unchecked Sendable {
             // The name typed in the ssh command comes first; known_hosts may hold only addresses.
             // Never suggest a name that another pinned host key already has.
             review.suggestedHostName = review.suggestedHostName ?? known.first { !context.hostNameInUse($0) }
+            if case .login(var f)? = review.facts {
+                f.knownAs = known.map(ShownText.oneLine)
+                review.facts = .login(f)
+            }
             review.rows.insert(.init("checkmark.circle", "ssh knows", known.prefix(4).joined(separator: ", ")),
                                at: min(2, review.rows.count))
         }
@@ -1490,6 +1499,10 @@ public final class DeskSigner: @unchecked Sendable {
         case .denied: return await deny(fresh.id, client: client, seen: seen, line: "\(tag): denied", .denied)
         case .timedOut: return .done(DeskEvent("\(tag): no answer at the desk", .ended))
         case .ended(let why): return .done(ended(tag, why))
+        case .refused(let now, let why):
+            let end = await deny(fresh.id, client: client, seen: seen, line: "\(tag): refused (\(why))", .refused)
+            notify(now, reason: why, relay: relay)
+            return end
         case .noMorePINs:
             return await giveUp(fresh, review: review, relay: relay, client: client, seen: seen,
                                 line: "\(tag): YubiKey not loaded", reason: YubiKeyPINTries.limitText)
@@ -1596,6 +1609,8 @@ public final class DeskSigner: @unchecked Sendable {
         case denied
         case timedOut
         case ended(String)
+        /// A check fails now that passed before the card, such as a host key revoked since then.
+        case refused(Review, String)
         case noMorePINs
     }
 
@@ -1691,6 +1706,7 @@ public final class DeskSigner: @unchecked Sendable {
             let left = seen.deadline.timeIntervalSinceNow - Self.minCardTime
             guard left > 0 else { return .timedOut }
             var review = review(r, seen: seen, relay: relay, offer: true)
+            if case .refused(let why) = review.status { return .refused(review, why) }
             if let problem {
                 review.rows.insert(.init("exclamationmark.triangle.fill", "Not signed", problem, .warning), at: 0)
             }

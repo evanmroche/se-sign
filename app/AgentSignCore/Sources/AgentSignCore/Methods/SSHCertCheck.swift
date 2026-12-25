@@ -12,6 +12,7 @@ public struct SSHCertCheck: RequestCheck {
     public let kindLabel = "SSH ACCESS"
     public let icon = "clock.badge.checkmark"
     public let verb = "SSH access"
+    public let kind = RequestKind.access
     /// The times on the card. The card selects the first by default. The desk adds "One time"
     /// first: a certificate for logins in the next 2 minutes (see `oneTime`).
     public var durations: [Int] {
@@ -27,24 +28,17 @@ public struct SSHCertCheck: RequestCheck {
 
     public func check(_ review: inout Review, request r: SignRequest, data: Data, context c: CheckContext) {
         // The data must be a plain public key of a type we certify, never a certificate.
-        guard let subject = try? SSHPublicKey(blob: data) else { return review.refuse("Not a public key") }
+        guard let subject = try? SSHPublicKey(blob: data) else { return review.refuse(.notPublicKey) }
         guard SSHCertificate.certType(for: subject.type) != nil else {
-            return review.refuse("Cannot certify a \(subject.type) key")
+            return review.refuse(.certKeyType(subject.type))
         }
         // The certificate gets the name from the pairing, and the relay takes only its own current
         // name. Say so here, not after the owner approved.
         guard r.relay == review.relayName else {
-            return review.refuse("The relay was renamed to \(ShownText.clean(r.relay, max: 64)). Pair it again")
+            return review.refuse(.renamed(ShownText.clean(r.relay, max: 64)))
         }
-        review.title = "SSH access for \(review.relayName)"
-        // Only what the certificate itself allows. How long a session stays open is up to the server.
-        var allows = "New SSH logins until the time ends"
-        if durations.contains(Self.oneTime) {
-            allows += ". One time: new SSH logins for \(Self.oneTime / 60) minutes. The server's session cap decides how long they stay open."
-        }
-        review.rows.append(.init("lock.open.fill", "Allows", allows))
-        review.rows.append(.init("key.horizontal", "Certified key", subject.fingerprint, .mono))
-        review.rows.append(.init("person.fill", "Principal", SSHCertificate.principal(relay: review.relayName)))
+        review.facts = .access(.init(fingerprint: subject.fingerprint,
+                                     principal: SSHCertificate.principal(relay: review.relayName)))
         review.status = .approvable
     }
 
