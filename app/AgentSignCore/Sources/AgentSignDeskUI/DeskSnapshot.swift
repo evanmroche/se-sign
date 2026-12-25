@@ -1,0 +1,241 @@
+#if os(macOS)
+import AgentSignCore
+import Foundation
+
+/// Everything that the window and the menu show, as a plain value: the desk fills it, a sample can
+/// hold any state, and no view reads a file or asks a relay. The switches are in UserDefaults
+/// (`DeskSettings`): a sample sets them with `defaultAppStorage`.
+public struct DeskSnapshot: Equatable {
+    /// The name of this Mac on the relays.
+    public var device: String
+    /// The version of this app.
+    public var version: String
+    public var relays: [RelayInfo]
+    public var keys: [KeyInfo]
+    public var yubiKey: YubiKeyInfo
+    /// By name.
+    public var hosts: [HostInfo]
+    /// Requests that wait for an answer, the open one first.
+    public var waiting: [Waiting]
+    /// SSH access that this Mac approved and that still takes new logins.
+    public var access: [Access]
+    /// Newest last. At most `maxRecent`.
+    public var recent: [Recent]
+    /// True after the first poll.
+    public var polled: Bool
+    /// The result of the last key change.
+    public var keyMessage: String?
+    public var keyBusy: Bool
+    /// The path of a file of the desk that cannot be read.
+    public var unreadableFile: String?
+    public var fleet: FleetSnapshot
+
+    public static let maxRecent = 50
+
+    public init(device: String = "mac-desk", version: String = "", relays: [RelayInfo] = [], keys: [KeyInfo] = [],
+                yubiKey: YubiKeyInfo = YubiKeyInfo(), hosts: [HostInfo] = [], waiting: [Waiting] = [], access: [Access] = [],
+                recent: [Recent] = [], polled: Bool = false, keyMessage: String? = nil, keyBusy: Bool = false,
+                unreadableFile: String? = nil, fleet: FleetSnapshot = FleetSnapshot()) {
+        self.device = device
+        self.version = version
+        self.relays = relays
+        self.keys = keys
+        self.yubiKey = yubiKey
+        self.hosts = hosts
+        self.waiting = waiting
+        self.access = access
+        self.recent = recent
+        self.polled = polled
+        self.keyMessage = keyMessage
+        self.keyBusy = keyBusy
+        self.unreadableFile = unreadableFile
+        self.fleet = fleet
+    }
+
+    public struct RelayInfo: Identifiable, Equatable {
+        public var id: String { rk }
+        public var name: String
+        public var url: String
+        public var rk: String
+        /// nil: not polled yet.
+        public var reachable: Bool?
+        /// True when the last answer came through the relay's local URL (offline fallback).
+        public var viaLocal: Bool
+        /// When it answered last, for a relay that does not answer now.
+        public var lastAnswer: Date?
+        /// Why the last call failed, as it came.
+        public var problem: String?
+        /// The relay no longer knows this Mac.
+        public var unpaired: Bool
+        /// The relay does not have the newest key list yet.
+        public var keysStale: Bool
+
+        public init(name: String, url: String, rk: String, reachable: Bool? = nil, viaLocal: Bool = false, lastAnswer: Date? = nil,
+                    problem: String? = nil, unpaired: Bool = false, keysStale: Bool = false) {
+            self.name = name
+            self.url = url
+            self.rk = rk
+            self.reachable = reachable
+            self.viaLocal = viaLocal
+            self.lastAnswer = lastAnswer
+            self.problem = problem
+            self.unpaired = unpaired
+            self.keysStale = keysStale
+        }
+
+        public var reachText: String {
+            switch reachable {
+            case true?: return viaLocal ? "Connected (local)" : "Connected"
+            case false?: return "Cannot reach"
+            case nil: return "Waiting"
+            }
+        }
+    }
+
+    public struct KeyInfo: Identifiable, Equatable {
+        public var id: String { name }
+        public var name: String
+        public var fingerprint: String
+        /// The public key as one line for authorized_keys.
+        public var publicKey: String
+        public var isEnclave: Bool
+        /// What guards a Mac key: "Touch ID" or "login password".
+        public var protection: String
+        /// The key no longer works, for example after Touch ID was set up again.
+        public var dead: Bool
+
+        public init(name: String, fingerprint: String, publicKey: String = "", isEnclave: Bool, protection: String = "Touch ID", dead: Bool = false) {
+            self.name = name
+            self.fingerprint = fingerprint
+            self.publicKey = publicKey
+            self.isEnclave = isEnclave
+            self.protection = protection
+            self.dead = dead
+        }
+
+        public var source: String { isEnclave ? protection : "YubiKey" }
+        /// The PIV slot of a YubiKey key, nil for a Mac key.
+        public var slot: String? { isEnclave ? nil : KeyNames.yubiKeySlot(named: name)?.slot }
+        public var sourceLong: String { isEnclave ? "Mac Secure Enclave, \(protection)" : "YubiKey, through the ssh-agent" }
+    }
+
+    public struct YubiKeyInfo: Equatable {
+        /// How many YubiKeys are plugged in.
+        public var count: Int
+        /// The YubiKey slot names the ssh-agent shows a key for.
+        public var loaded: Set<String>
+        public var serial: String?
+        /// nil: nobody looked for ykman yet.
+        public var hasYkman: Bool?
+
+        public init(count: Int = 0, loaded: Set<String> = [], serial: String? = nil, hasYkman: Bool? = nil) {
+            self.count = count
+            self.loaded = loaded
+            self.serial = serial
+            self.hasYkman = hasYkman
+        }
+
+        public var plugged: Bool { count > 0 }
+    }
+
+    /// A YubiKey slot that Agent Sign does not hold a key for.
+    public struct SlotInfo: Identifiable, Equatable {
+        public var id: String { name }
+        public var name: String
+        public var slot: String
+        public var kindLabel: String
+        /// The ssh-agent shows a key for the slot.
+        public var inAgent: Bool
+    }
+
+    /// A host key that the owner named.
+    public struct HostInfo: Identifiable, Equatable {
+        public var id: String { fingerprint }
+        public var fingerprint: String
+        public var name: String
+
+        public init(fingerprint: String, name: String) {
+            self.fingerprint = fingerprint
+            self.name = name
+        }
+    }
+
+    public struct Waiting: Identifiable, Equatable {
+        public var id: String
+        public var relay: String
+        /// What the request does, in one line.
+        public var act: String
+        public var expires: Date
+
+        public init(id: String, relay: String, act: String, expires: Date) {
+            self.id = id
+            self.relay = relay
+            self.act = act
+            self.expires = expires
+        }
+    }
+
+    public struct Access: Identifiable, Equatable {
+        /// The ID of the request.
+        public var id: String
+        public var relay: String
+        /// The end of new logins. An open login can last longer.
+        public var until: Date
+
+        public init(id: String, relay: String, until: Date) {
+            self.id = id
+            self.relay = relay
+            self.until = until
+        }
+    }
+
+    public struct Recent: Identifiable, Equatable {
+        public let id = UUID()
+        public var time: Date
+        /// The full log line, for example: build-vm git signature "Fix it": approved
+        public var line: String
+        public var outcome: DeskEvent.Outcome
+
+        public init(time: Date, line: String, outcome: DeskEvent.Outcome) {
+            self.time = time
+            self.line = line
+            self.outcome = outcome
+        }
+
+        /// The title and the result, without the relay and the kind: "Fix it": approved
+        public var summary: String {
+            guard let q = line.firstIndex(of: "\"") else { return line }
+            return String(line[q...])
+        }
+
+        public var timeText: String { Recent.timeFormat.string(from: time) }
+
+        public static let timeFormat: DateFormatter = {
+            let f = DateFormatter()
+            f.dateStyle = .none
+            f.timeStyle = .short
+            return f
+        }()
+    }
+
+    /// The YubiKey slots that Agent Sign holds no key for: add the agent's key, or make one.
+    public var freeSlots: [SlotInfo] {
+        KeyNames.yubiKeySlots.filter { s in !keys.contains { $0.name == s.name } }.map {
+            SlotInfo(name: $0.name, slot: $0.slot, kindLabel: $0.kind.label, inAgent: yubiKey.loaded.contains($0.name))
+        }
+    }
+
+    public enum Level { case online, idle, warning }
+
+    /// The one-line status for the menu header and the window header.
+    public var status: (text: String, level: Level) {
+        if relays.isEmpty { return ("No relays paired", .idle) }
+        if !polled { return ("Starting", .idle) }
+        let up = relays.filter { $0.reachable == true }.count
+        let n = relays.count
+        if up == n { return ("Watching \(n) \(n == 1 ? "relay" : "relays")", .online) }
+        if up == 0 { return ("Cannot reach \(n == 1 ? "the relay" : "the relays")", .warning) }
+        return ("Watching \(up) of \(n) relays", .warning)
+    }
+}
+#endif

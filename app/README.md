@@ -12,6 +12,7 @@ devices, and troubleshooting are in [../docs/operations.md](../docs/operations.m
 | `AgentSignCore/` | Swift package: wire parsing, the checks, keys, the relay client, the card, the desk's logic. Used by every target. |
 | `AgentSignCore/Sources/AgentSignCore/Methods/` | One `RequestCheck` per method (`login`, `git`, `ssh-ca`). See "Adding a method" in the design. |
 | `AgentSignCore/Sources/agent-sign-desk/` | Agent Sign Desk: the menu bar app, its command line, and its updater. |
+| `AgentSignCore/Sources/AgentSignDeskUI/` | The window and the menu of Agent Sign Desk. They show plain values and know nothing of the updater. |
 | `App/` | The app: waiting requests, relays, keys, trusted hosts, history. |
 | `Service/` | Notification service extension: opens the sealed push, fetches and checks the request, writes the banner. |
 | `Content/` | Notification content extension: the card, Approve with Face ID, Deny. |

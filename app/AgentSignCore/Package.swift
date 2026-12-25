@@ -13,9 +13,11 @@ let package = Package(
     targets: [
         .target(name: "AgentSignCore"),
         // The Mac as a second signer, with the YubiKey (design: "Several signer devices").
-        .executableTarget(name: "agent-sign-desk", dependencies: ["AgentSignCore"]),
+        .executableTarget(name: "agent-sign-desk", dependencies: ["AgentSignCore", "AgentSignDeskUI"]),
+        // The window and the menu of the desk. They show plain values, so samples can fill them too.
+        .target(name: "AgentSignDeskUI", dependencies: ["AgentSignCore"]),
         .testTarget(name: "AgentSignCoreTests", dependencies: ["AgentSignCore"]),
-        .testTarget(name: "AgentSignDeskTests", dependencies: ["agent-sign-desk"]),
+        .testTarget(name: "AgentSignDeskTests", dependencies: ["agent-sign-desk", "AgentSignDeskUI"]),
     ],
     swiftLanguageVersions: [.v5]
 )

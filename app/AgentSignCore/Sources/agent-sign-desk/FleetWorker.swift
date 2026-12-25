@@ -1,5 +1,6 @@
 #if os(macOS)
 import AgentSignCore
+import AgentSignDeskUI
 import AppKit
 import CryptoKit
 import Foundation
@@ -409,7 +410,7 @@ final class DeskFleet: FleetWorker {
     }
 
     var now: Date { Date() }
-    var automatic: Bool { UserDefaults.standard.bool(forKey: Updater.autoKey) }
+    var automatic: Bool { UserDefaults.standard.bool(forKey: DeskSettings.autoKey) }
     var target: FleetPlan.Target? { updater.target }
     var checked: Bool { updater.checked }
     var delivery: PhoneDelivery { .load(store.dir) }
