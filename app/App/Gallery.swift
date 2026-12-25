@@ -14,11 +14,14 @@ import UserNotifications
 ///                            one, then `done`, with the listed states that have no sample
 ///   -gallery notify          no sample: it asks for notifications. Then a push with `"sample": "commit"` and the
 ///                            category SIGN_REQUEST opens the real notification card (`SampleController.Kind`)
+///   -gallery demo            no sample: the real app with its demo open, on a simulator with no keychain
 /// Without -gallery-post, it shows the first sample. The Darwin notification `Gallery.next` shows the next one.
 struct GalleryHook: ViewModifier {
     func body(content: Content) -> some View {
         // The real screen is never on, so it asks no relay and reads no key.
-        if Gallery.argument("-gallery") != nil {
+        if Gallery.argument("-gallery") == "demo" {
+            content.task { AppModel.shared.startDemo() }
+        } else if Gallery.argument("-gallery") != nil {
             Color.clear.task { await Gallery.shared.run() }
         } else {
             content

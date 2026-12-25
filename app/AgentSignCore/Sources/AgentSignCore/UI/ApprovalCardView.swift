@@ -102,6 +102,7 @@ public struct ApprovalCardView<Extra: View>: View {
     private let note: String?
     private let actions: CardActions
     private let extra: Extra
+    private var demo: DemoLook?
 
     /// `isSmall`: the small panel of the Mac (`RequestPhase.usesSmallPanel`).
     /// `space`: the most height that the card may have. It is only as high as it needs to be.
@@ -122,11 +123,14 @@ public struct ApprovalCardView<Extra: View>: View {
     public var body: some View {
         CardStack(space: space) {
             VStack(alignment: .leading, spacing: 0) {
-                header
-                    .padding(.horizontal, Theme.Size.cardPadding)
-                    .padding(.top, Theme.Size.cardPadding)
-                    .padding(.bottom, Theme.Size.headerToAct)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.header = $0 }
+                VStack(spacing: 0) {
+                    if demo != nil { DemoBand() }
+                    header
+                        .padding(.horizontal, Theme.Size.cardPadding)
+                        .padding(.top, demo == nil ? Theme.Size.cardPadding : Theme.Space.m)
+                        .padding(.bottom, Theme.Size.headerToAct)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.header = $0 }
                 if isCompact { pinned }
             }
             if isSmall {
@@ -142,6 +146,7 @@ public struct ApprovalCardView<Extra: View>: View {
                 if !hasMiddle, !isCompact, hasTop { Color.clear.frame(height: Theme.Space.l) }
             }
             CardFooter(model.footer, isSmall: isSmall, focused: focused, note: note, press: actions.press, openLink: actions.unexpected) { extra }
+                .with(demo?.buttons ?? [])
                 .padding(.horizontal, Theme.Size.cardPadding)
                 .padding(.bottom, Theme.Size.cardPadding)
                 .accessibilityFocused($spokenFocus, equals: .footer)
@@ -217,11 +222,11 @@ public struct ApprovalCardView<Extra: View>: View {
         }
         .dynamicTypeSize(Theme.TextLimit.header)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: model.header.spoken))
+        .accessibilityLabel(Text(verbatim: demo == nil ? model.header.spoken : "\(model.header.kind), Demo"))
     }
 
     @ViewBuilder private var relay: some View {
-        if let name = model.header.relay { Text(verbatim: Theme.drawnName(name)).textRole(.groupHeader) }
+        if let name = demo == nil ? model.header.relay : "Demo" { Text(verbatim: Theme.drawnName(name)).textRole(.groupHeader) }
     }
 
     private var hasTop: Bool { model.act != nil || !model.notices.isEmpty || !model.times.isEmpty }
@@ -265,7 +270,7 @@ public struct ApprovalCardView<Extra: View>: View {
             ForEach(lines.indices, id: \.self) { NameText(lines[$0]).textRole(.act) }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: lines.joined(separator: " ")))
+        .accessibilityLabel(Text(verbatim: (demo == nil ? "" : "Demo. ") + lines.joined(separator: " ")))
         .accessibilityAddTraits(.isHeader)
         .accessibilityFocused($spokenFocus, equals: .act)
     }
@@ -353,6 +358,12 @@ extension ApprovalCardView where Extra == EmptyView {
                 actions: CardActions) {
         self.init(model, isSmall: isSmall, space: space, focused: focused, note: note, actions: actions) { EmptyView() }
     }
+
+    /// The card of the demo, with its band.
+    init(_ model: CardModel, look: DemoLook, space: CGFloat, actions: CardActions) {
+        self.init(model, space: space, actions: actions)
+        demo = look
+    }
 }
 
 /// The rows keep the width of the card. A scroll bar of the Mac that always shows would take some of
@@ -413,6 +424,19 @@ struct CardStack: Layout {
             view.place(at: CGPoint(x: bounds.minX, y: y), proposal: .init(width: bounds.width, height: height))
             y += height
         }
+    }
+}
+
+/// Gives the first view the room that there is, and the second one the height that the first wants.
+struct WantedHeight: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(proposal)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
+        let wanted = subviews[0].sizeThatFits(.init(width: bounds.width, height: nil)).height
+        subviews[1].place(at: bounds.origin, proposal: .init(width: 0, height: wanted))
     }
 }
 
