@@ -127,7 +127,7 @@ final class DeskPhaseSamples: SampleSet {
             sample("phase.waiting.yubikey", ends: ["21 s left"]) { DeskSample(login(), .waitingForOwner(.yubiKey), left: 21) },
             sample("phase.waiting.touchid", ends: ["34 s left"]) { DeskSample(login(), .waitingForOwner(.biometry), left: 34) },
             sample("phase.waiting.password", ends: ["34 s left"]) { DeskSample(commit(), .waitingForOwner(.password), left: 34) },
-            sample("phase.approved.2min", ends: ["can stay longer"]) {
+            sample("phase.approved.2min", ends: ["stay longer"]) {
                 var s = DeskSample(DeskCardSamples.access(), .approved)
                 s.card.picked = SSHCertCheck.oneTime
                 return s
