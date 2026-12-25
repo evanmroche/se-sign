@@ -302,15 +302,19 @@ agent-sign-desk key sync                                # send the key set to ev
 `./install.sh --mac` installs the desk as `~/Applications/Agent Sign Desk.app`, and the LaunchAgent
 runs it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
-- **Menu**: the status ("Agent Sign: Watching 2 relays", with a green dot), this device, the
-  **Relays**, the **Keys**, the YubiKey, and the **Recent requests**. Click a key to copy its
-  fingerprint. **Manage keys…** opens the window. Below are **Open Agent Sign Desk…**, **Settings…**,
-  the toggles, **Check for updates…**, and **Quit Agent Sign Desk**.
+- **Icon**: a dot shows that a request waits. A "!" shows that a relay or a key needs help. The icon is
+  faint before the first pairing. Its tooltip says the same in words.
+- **Menu**: the status and the name of this Mac, then the requests that wait, open SSH access, the
+  relays, and the YubiKey. **Show request** gives the card the keyboard. **Keys** copies a public key.
+  **Latest requests** shows the last 10.
 - **Window**: the device and its status, then the relays, the keys, the recent requests, and
-  the settings. Closing it does not quit the desk.
-- **Show details**: off, the window and the approval card show names and status only. On,
+  the updates. Closing it does not quit the desk.
+- **Settings** (Command-comma) is a window of its own, with the pages **General** and **YubiKey**.
+- **Always show details**: off, the window and the approval card show names and status only. On,
   they also show URLs, fingerprints, key sources, the full log lines, every row of a request,
-  and the commit message. The approval card has the same toggle. A row that warns always shows.
+  and the commit message. The approval card has the same switch. A row that warns always shows.
+- **Shortcut for "Show request"**: Control-Option-Command-S works in every app. It is off by default, and
+  it answers nothing.
 - **Show in menu bar**: off removes the icon. The desk keeps running. To see the window, open
   Agent Sign Desk again (Finder, Spotlight, or `open -a "Agent Sign Desk"`).
 - **Quit** stops the desk until the next login. Opening the app starts it again. After a crash,
@@ -328,7 +332,7 @@ source. There are no release downloads.
 
 - The desk checks 60 seconds after it starts, then every 6 hours. After a failed check it tries again
   after 5 minutes, then twice as long each time, up to 6 hours.
-- **Install updates automatically** is off by default. Turn it on in Settings or in the menu. When it is
+- **Install updates automatically** is off by default. Turn it on in the window. When it is
   off, the desk checks and shows what is behind, but installs nothing by itself.
 - **Check for updates** works with the setting on or off. It offers **Install and restart** when a
   release changes the desk. That button updates every part, the relays first.
