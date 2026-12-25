@@ -28,6 +28,8 @@ struct RequestSheet: View {
             RequestCard(controller, space: room - Self.bar, note: model.showsCloseHint ? CardText.closingDoesNotDeny : nil,
                         open: { $0 == .trust ? openTrust() : model.help(controller) }, onHeight: fit)
                 .frame(maxHeight: .infinity, alignment: .top)
+                // The card brings its own margin.
+                .padding(.top, -Theme.Space.s)
         }
         .presentationDetents(height > 0 ? [.height(height), .large] : [.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
@@ -43,7 +45,7 @@ struct RequestSheet: View {
         }
     }
 
-    private static let bar = Theme.Size.hitArea + Theme.Space.m
+    private static let bar = Theme.Size.hitArea + Theme.Space.m - Theme.Space.s
 
     private func openTrust() {
         guard let review = controller.review, let k = HostKeyToTrust(review, pins: Store.hosts.names) else { return }

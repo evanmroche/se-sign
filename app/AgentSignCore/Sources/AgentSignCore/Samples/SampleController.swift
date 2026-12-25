@@ -1,27 +1,46 @@
 #if DEBUG && (os(macOS) || targetEnvironment(simulator))
 import Foundation
 
-/// The real controller of a card, with an invented relay and a clock that soon stands still. It signs
+/// The real controller of a card, with an invented relay. Its clock stands still once the buttons work. It signs
 /// and sends nothing, and asks no keychain.
 @MainActor
 public final class SampleController: RequestRelay, RequestStore, SigningAttempt {
-    public enum Kind { case commit, unknownHost }
+    /// The raw value stands in a push for a test of the notification card: `"sample": "commit"`.
+    public enum Kind: String { case commit, unknownHost, forwarded, access, longSubject, refused }
 
     private let request: SignRequest
-    private let start = Date()
+    private var clock = Sample.now
+    private weak var controller: RequestController?
     private init(_ r: SignRequest) { request = r }
 
     public static func make(_ kind: Kind, waiting: Int = 0) -> RequestController {
-        let r = kind == .commit ? SampleRequest.gitRequest(SampleRequest.commitText(GitCardSamples.message))
-            : SampleRequest.loginRequest(user: "root", command: "ssh root@db-02")
+        let r = request(kind)
         let me = SampleController(r)
-        // The buttons work after 1 s of this clock, which takes 1/20 s here. Then the time stands still.
-        let c = RequestController(relay: SampleRequest.relay, requestID: r.id, cached: r, services: RequestServices(
-            relay: me, newAttempt: { me }, store: me, now: { Sample.now.addingTimeInterval(min(1.4, Date().timeIntervalSince(me.start) * 20)) },
-            sleep: { try await Task.sleep(for: .seconds($0 / 20)) }), words: .iPhone)
+        let c = RequestController(relay: relay, requestID: r.id, cached: r, services: RequestServices(
+            relay: me, newAttempt: { me }, store: me, now: { me.clock }, sleep: { try await me.sleep($0) }), words: .iPhone)
+        me.controller = c
         c.waiting = waiting
         return c
     }
+
+    /// Twenty times as fast as the real time.
+    private func sleep(_ s: TimeInterval) async throws {
+        try await Task.sleep(for: .seconds(s / 20))
+        if controller?.phase != .ready { clock += s }
+    }
+
+    private static func request(_ kind: Kind) -> SignRequest {
+        switch kind {
+        case .commit: return SampleRequest.gitRequest(SampleRequest.commitText(GitCardSamples.message))
+        case .longSubject: return SampleRequest.gitRequest(SampleRequest.commitText(GitCardSamples.longSubject))
+        case .refused: return SampleRequest.gitRequest(SampleRequest.commitText(GitCardSamples.message), namespace: "file")
+        case .unknownHost: return SampleRequest.loginRequest(user: "root", command: "ssh root@db-02")
+        case .forwarded: return SampleRequest.loginRequest(user: "root", command: "ssh root@db-02", forwarded: true)
+        case .access: return SampleRequest.request("ssh-ca", SampleRequest.hostKey(6))
+        }
+    }
+
+    public static var relay: Relay { SampleRequest.relay }
 
     /// The host key of the unknown login. `pins`: the names that the owner trusts already.
     public static func hostKey(pins: [String] = []) -> HostKeyToTrust {

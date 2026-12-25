@@ -10,7 +10,7 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     private var host: UIHostingController<AnyView>?
     private lazy var cards = NotificationCards(
         make: { [weak self] i in
-            let c = RequestController(relay: i.relay, requestID: i.rid, cached: i.cached)
+            let c = Self.controller(i)
             c.onAction = { if $0 == .openApp { self?.openApp() } }
             return c
         },
@@ -24,16 +24,14 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
 
     /// iOS calls this again for a new push while the card is open.
     func didReceive(_ notification: UNNotification) {
-        let info = notification.request.content.userInfo
+        let info = notification.request.content.userInfo, id = notification.request.identifier
+        #if DEBUG && targetEnvironment(simulator)
+        if let sample = info["sample"] as? String { return add(.init(notification: id, relay: SampleController.relay, rid: sample)) }
+        #endif
         switch PushWire.open(info) {
         case .request(let relay, let rid, let exp):
             let cached = (info["signed"] as? Data).flatMap { try? JSONDecoder().decode(SignedResponse.self, from: $0) }
-            let isFirst = cards.current == nil
-            cards.add(.init(notification: notification.request.identifier, relay: relay, rid: rid, exp: exp, cached: cached))
-            if isFirst {
-                mount(NotificationCard(cards, space: space, open: { [weak self] in self?.openApp($0) },
-                                       onHeight: { [weak self] in self?.setHeight($0) }))
-            }
+            add(.init(notification: id, relay: relay, rid: rid, exp: exp, cached: cached))
         case let other:
             // It must not take the place of a request.
             guard cards.current == nil else { return }
@@ -43,20 +41,33 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         }
     }
 
+    private func add(_ i: NotificationCards.Item) {
+        let isFirst = cards.current == nil
+        cards.add(i)
+        guard isFirst else { return }
+        mount(NotificationCard(cards, space: space, open: { [weak self] in self?.openApp($0) }, onHeight: { [weak self] in self?.setHeight($0) }))
+    }
+
+    private static func controller(_ i: NotificationCards.Item) -> RequestController {
+        #if DEBUG && targetEnvironment(simulator)
+        if let kind = SampleController.Kind(rawValue: i.rid) { return SampleController.make(kind) }
+        #endif
+        return RequestController(relay: i.relay, requestID: i.rid, cached: i.cached)
+    }
+
     /// iOS does not tell the app which link was used, so the card writes it down first.
     private func openApp(_ page: Store.Page = .request) {
         if let c = cards.current { Store.setTarget(page, rid: c.requestID, rk: c.relay.rk) }
         extensionContext?.performNotificationDefaultAction()
     }
 
-    /// The most height that iOS gives the card. Past it, iOS cuts the buttons off.
+    /// The most height that iOS shows. It cuts off the rest, with the buttons, and does not say so.
+    /// No document names the limit. Measured on iOS 26.5, in points of this view: 497 on a screen of 667,
+    /// and 676 on one of 956. The view is as wide as the screen, and iOS draws it a little smaller.
     private var space: CGFloat {
         let screen = view.window?.windowScene?.screen ?? UIScreen.main
-        return screen.bounds.height - Self.around
+        return (screen.bounds.height * 0.6 + 90).rounded(.down)
     }
-
-    /// The header of the notification, and the room above and under it.
-    private static let around: CGFloat = 200
 
     private func mount(_ v: some View) {
         host?.view.removeFromSuperview()
@@ -64,6 +75,8 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         let h = UIHostingController(rootView: AnyView(v.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)))
         h.view.backgroundColor = UIColor(Theme.cardPage)
         h.safeAreaRegions = []
+        // With no size, the first layout would find that nothing fits.
+        h.view.frame = view.bounds
         addChild(h)
         h.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(h.view)
