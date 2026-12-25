@@ -11,7 +11,7 @@ struct HomeView: View {
     @AppStorage(Theme.showDetailsKey, store: UserDefaults.appGroup) private var showDetails = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $model.path) {
             // Around the list: inside of it, a section in a TimelineView becomes one row.
             TimelineView(.periodic(from: .now, by: 1)) { t in
                 let home = model.home(at: t.date)
@@ -28,6 +28,7 @@ struct HomeView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Agent Sign")
+            .navigationDestination(for: Route.self) { RoutePage(route: $0) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { DetailsToggle(on: $showDetails) }
