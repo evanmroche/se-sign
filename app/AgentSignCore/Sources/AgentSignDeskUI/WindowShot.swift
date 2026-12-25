@@ -11,7 +11,8 @@ final class WindowShot {
     let window: NSWindow
     private let defaults: UserDefaults
     static let scale: CGFloat = 2
-    private static let suite = "agent-sign-desk-gallery"
+    /// Of this process: two runs at the same time must not change each other's switches.
+    private static let suite = "agent-sign-desk-gallery-\(getpid())"
 
     init(_ sample: Sample, dark: Bool, contrast: Bool) {
         self.sample = sample
@@ -50,6 +51,7 @@ final class WindowShot {
         window.orderOut(nil)
         window.contentViewController = nil
         window.contentView = nil
+        defaults.removePersistentDomain(forName: Self.suite)
     }
 
     /// Draws until two pictures are the same. The note says when that did not happen.
