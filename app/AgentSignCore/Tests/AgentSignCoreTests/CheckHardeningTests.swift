@@ -455,6 +455,15 @@ final class CheckHardeningTests: XCTestCase {
             _ = r.displayValue
         }
         for details in [true, false] { _ = (v.visibleRows(showDetails: details), v.visibleBody(showDetails: details)) }
+        for w in [DeviceWords.iPhone, .mac] {
+            var state = CardState(phase: .ready, timeLeft: 9, now: Date(timeIntervalSince1970: 0))
+            state.choices.showDetails = true
+            let card = CardModel(v, relay: "build-vm", state: state, words: w)
+            XCTAssertEqual(card.approve != nil, v.status == .approvable, "seed \(seed)")
+            for text in CardModelTests.strings(card, skip: []) {
+                XCTAssertFalse(ShownText.hasHidden(text) || text.contains("\n") || text.contains("\t"), "seed \(seed): \(text.debugDescription)")
+            }
+        }
         if v.status == .approvable, let payload {
             XCTAssertEqual(v.verb, payload.starts(with: Data("object ".utf8)) ? "Sign tag" : "Sign commit", "seed \(seed)")
             XCTAssertEqual(row(v, "Tag") != nil, v.verb == "Sign tag", "seed \(seed)")

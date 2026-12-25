@@ -1,0 +1,171 @@
+import Foundation
+
+/// One line of the history, as a device stores it. The words come from `CardText` rules, so a stored
+/// entry holds only what the card showed, and which of it was a claim.
+public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    public enum Result: Codable, Equatable, Sendable {
+        case approved, denied, expired, refused, notConfirmed, notKnown, failed, ended
+        case approvedOn(String), deniedOn(String)
+        // Only on the Mac.
+        case noTouch, noAnswer, noYubiKey, noMorePINs, notFetched
+        case leftTo(String)
+    }
+
+    public enum Event: String, Codable, Sendable {
+        case paired, removedRelay, trusted, removedHost, madeKey, deletedKey, replacedKeys
+    }
+
+    public struct Request: Codable, Equatable, Sendable {
+        public var id: String
+        /// The act on one line.
+        public var act: String
+        public var kind: RequestKind
+        public var level: RiskLevel
+        public var result: Result
+        /// The reason of a refusal or a fault, in the words of the card.
+        public var reason: String?
+        public var relay: String
+        public var rk: String
+        /// This device's name, when the relay gave one.
+        public var device: String?
+        /// The key that was asked, and signed when the result is `approved`.
+        public var key: String
+        /// The time that was given, in seconds. Only for SSH access.
+        public var granted: Int?
+        /// When this device first saw the request.
+        public var asked: Date
+        public var checkedTitle: String
+        public var checked: [CheckedRow]
+        public var claims: [ClaimRow]
+        /// The host key, when it was unknown, so it can still be trusted.
+        public var unknownHostKey: String?
+    }
+
+    public enum Content: Codable, Equatable, Sendable {
+        case request(Request)
+        /// The name of the relay, the host or the key. Empty for `replacedKeys`.
+        case event(Event, String)
+        /// A line from before this version, with its old time in it.
+        case oldLine(String)
+    }
+
+    public var id: UUID
+    /// When it ended. For an old line, the time of the move.
+    public var date: Date
+    public var content: Content
+
+    public init(id: UUID = UUID(), date: Date, _ content: Content) {
+        self.id = id
+        self.date = date
+        self.content = content
+    }
+
+    /// The longest text of one row that is kept: 500 entries must stay small.
+    static let maxStored = 2_000
+
+    /// An entry for a request that ended. `refused` keeps its reason by itself.
+    public init(id: UUID = UUID(), date: Date, _ v: Review, request r: SignRequest, relay: Relay, result: Result,
+                asked: Date, granted: Int? = nil, reason: String? = nil, words: DeviceWords, state: CardState? = nil) {
+        var s = state ?? CardState(phase: .ready, timeLeft: 0, now: date)
+        s.choices.showDetails = true
+        let card = CardModel(v, relay: relay.name, state: s, words: words)
+        let grant = card.grants.first { $0.seconds == granted }?.rows.filter { $0.label == "Where" } ?? []
+        var checked = grant + card.checked
+        for i in checked.indices { checked[i].value = CutText(ShownText.clean(checked[i].value.whole, max: Self.maxStored)) }
+        let claims = card.claims.compactMap { row in
+            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail) }
+        }
+        let why = v.refusal.map { CardText.refusal($0, relay: relay.name, words).fact }
+        self.init(id: id, date: date, .request(.init(
+            id: r.id, act: CardText.oneLine(v), kind: v.kind, level: RiskLevel.of(v, picked: granted), result: result,
+            reason: reason ?? why, relay: relay.name, rk: relay.rk, device: relay.device, key: r.key,
+            granted: result == .approved ? granted : nil, asked: asked, checkedTitle: card.checkedTitle,
+            checked: checked, claims: claims, unknownHostKey: v.refusal == nil ? v.unknownHostKey : nil)))
+    }
+
+    /// The result for the phase in which a card ended. Nil: the request is still open.
+    public static func result(_ p: RequestPhase) -> Result? {
+        switch p {
+        case .approved: return .approved
+        case .denied: return .denied
+        case .tooLate(let by): return by.map { .approvedOn($0) } ?? .approved
+        case .elsewhere(.approve, let on): return on.map { .approvedOn($0) } ?? .approved
+        case .elsewhere(.deny, let on): return on.map { .deniedOn($0) } ?? .denied
+        case .expired: return .expired
+        case .ended: return .ended
+        case .timeUp(gaveUp: true): return .notKnown
+        case .notConfirmed(timeOver: true): return .notConfirmed
+        case .refused, .changed: return .refused
+        default: return nil
+        }
+    }
+}
+
+public extension CardText {
+    static func result(_ r: HistoryEntry.Result) -> String {
+        switch r {
+        case .approved: return "Approved"
+        case .approvedOn(let d): return "Approved on \(device(d))"
+        case .denied: return "Denied"
+        case .deniedOn(let d): return "Denied on \(device(d))"
+        case .expired: return "Expired"
+        case .refused: return "Refused"
+        case .notConfirmed: return "Signed, not confirmed"
+        case .notKnown: return "Not known"
+        case .failed: return "Failed"
+        case .ended: return "Ended"
+        case .noTouch: return "No touch on the YubiKey"
+        case .noAnswer: return "No answer at this Mac"
+        case .noYubiKey: return "YubiKey not plugged in"
+        case .noMorePINs: return "Two PIN tries failed"
+        case .notFetched: return "Could not get the request"
+        case .leftTo(let d): return "Left to \(device(d))"
+        }
+    }
+
+    /// Green only for an approval here, red only for a refusal.
+    static func tone(_ r: HistoryEntry.Result) -> Tone {
+        switch r {
+        case .approved: return .ok
+        case .refused: return .danger
+        case .failed, .notConfirmed, .noTouch, .noYubiKey, .noMorePINs, .notFetched: return .notice
+        case .approvedOn, .denied, .deniedOn, .expired, .notKnown, .ended, .noAnswer, .leftTo: return .gray
+        }
+    }
+
+    static func symbol(_ r: HistoryEntry.Result) -> String {
+        switch r {
+        case .approved, .approvedOn: return "checkmark.circle.fill"
+        case .denied, .deniedOn: return "minus.circle"
+        case .expired, .noAnswer: return "hourglass"
+        case .notKnown: return "questionmark.circle"
+        case .ended, .leftTo: return "minus.circle"
+        case .refused: return "exclamationmark.octagon.fill"
+        case .failed, .notConfirmed, .noTouch, .noYubiKey, .noMorePINs, .notFetched: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    static func event(_ e: HistoryEntry.Event, _ name: String) -> String {
+        switch e {
+        case .paired: return "Paired \(name)"
+        case .removedRelay: return "Removed \(name)"
+        case .trusted: return "Trusted \(name)"
+        case .removedHost: return "Removed host \(name)"
+        case .madeKey: return "Made key \(name)"
+        case .deletedKey: return "Deleted key \(name)"
+        case .replacedKeys: return "Replaced all keys"
+        }
+    }
+
+    /// The two lines of a row: the act, then the result and the relay. `withKey`: the Mac names the
+    /// key that signed.
+    static func history(_ e: HistoryEntry, withKey: Bool = false) -> (title: String, second: String?) {
+        switch e.content {
+        case .oldLine(let text): return (ShownText.oneLine(text), nil)
+        case .event(let event, let name): return (Self.event(event, ShownText.oneLine(name)), nil)
+        case .request(let r):
+            let key = withKey && r.result == .approved ? " with \(r.key)" : ""
+            return (r.act, "\(result(r.result))\(key), \(r.relay)")
+        }
+    }
+}
