@@ -48,6 +48,11 @@ final class KeyInstallTests: XCTestCase {
         let k = try install("ssh-ca", relay: "lab-vm")
         XCTAssertTrue(k.share.contains("\ncert-authority,principals=\"agent-sign-lab-vm\","))
         XCTAssertEqual(k.steps, ServerSetup(relay: "lab-vm", accessKey: line).page(.access).steps, "one guide, not two")
+        XCTAssertFalse(k.share.contains("CA_KEY"))
+        // The helper uses `ssh-ca` when nothing names another key.
+        let second = try install("ssh-ca-2027", relay: "lab-vm")
+        XCTAssertTrue(second.share.contains("\necho CA_KEY=ssh-ca-2027 >> /etc/agent-sign/unlock.conf\n"))
+        XCTAssertEqual(second.steps.count, k.steps.count)
     }
 
     func testTheMainButtonIsTheFirstOpenKey() throws {
@@ -64,5 +69,9 @@ final class KeyInstallTests: XCTestCase {
         XCTAssertEqual([try install("login", isDone: true), try install("git"), access].left,
                        "Now install your new key. Until then, GitHub shows your commits as Unverified.")
         XCTAssertNil([try install("login", isDone: true), try install("git", isDone: true), access].left)
+        XCTAssertEqual([try install("login", isDone: true), try install("login-work"), access].left,
+                       "Now install your new key. Until then, it does not work.")
+        XCTAssertEqual([try install("login", isDone: true), try install("login-work"), try install("git-work")].left,
+                       "Now install your new keys. Until then, they do not work.")
     }
 }

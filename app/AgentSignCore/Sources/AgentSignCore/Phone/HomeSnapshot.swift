@@ -311,6 +311,11 @@ public struct HomeSnapshot: Equatable {
         return keys.signing.filter { $0.state == .works && $0.key.kind != .sshCA && keysToInstall.contains($0.key.raw) }.map(\.key)
     }
 
+    /// The keys that work and that the owner put in place.
+    var installedKeys: [PhoneKey] {
+        keys.signing.filter { $0.state == .works && !keysToInstall.contains($0.key.raw) }.map(\.key)
+    }
+
     /// `New key…` is the last row only when no key has trouble.
     public var canAddKey: Bool { keys.isReady && keyReading == .done && keyRows.allSatisfy { $0.text == nil } }
 

@@ -261,6 +261,19 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(text(["login", "git"]), "Until then, logins fail.")
         XCTAssertEqual(text(["login"]), "Until then, logins fail.")
         XCTAssertEqual(text(["git", "ssh-ca"]), "Until then, GitHub shows your commits as Unverified.")
+        // A second key: the first one still works.
+        func second(_ names: [String]) -> HomeStatus {
+            Self.ready { h in
+                h.keys.signing += names.map { Entry(key: PhoneKey(name: $0)!) }
+                h.keysToInstall = names
+            }.status
+        }
+        XCTAssertEqual(second(["login-work"]).title, "Install the key")
+        XCTAssertEqual(second(["login-work"]).text, "Until then, it does not work.")
+        XCTAssertEqual(second(["git-work"]).text, "Until then, it does not work.", "git signs with the first key")
+        XCTAssertEqual(second(["login-work", "git-work"]).text, "Until then, they do not work.")
+        XCTAssertEqual(second(["login", "login-work"]).text, "Until then, logins fail.")
+        XCTAssertEqual(second(["login-work", "git"]).text, "Until then, GitHub shows your commits as Unverified.")
     }
 
     func testASetupWithNoRelayHasNoLastScreen() {

@@ -21,9 +21,13 @@ public struct KeyInstall: Equatable, Identifiable {
     /// The access key helps only an owner who wants it.
     public var isOptional: Bool { key.kind == .sshCA }
 
-    /// What does not work before the owner installs these keys.
-    static func untilThen(_ keys: [PhoneKey]) -> String {
-        keys.allSatisfy { $0.kind == .git } ? "Until then, GitHub shows your commits as Unverified." : "Until then, logins fail."
+    /// What does not work before the owner installs the `open` keys. With another login key in place, logins
+    /// go on. Git signs with the first git key only.
+    static func untilThen(_ open: [PhoneKey], installed: [PhoneKey]) -> String {
+        func isLogin(_ k: PhoneKey) -> Bool { k.kind != .git && k.kind != .sshCA }
+        if open.contains(where: isLogin), !installed.contains(where: isLogin) { return "Until then, logins fail." }
+        if open.contains(where: { $0.raw == "git" }) { return "Until then, GitHub shows your commits as Unverified." }
+        return open.count == 1 ? "Until then, it does not work." : "Until then, they do not work."
     }
 
     /// `line`: the public key, as `ssh` writes it. `relay`: the name of a paired relay.
@@ -33,7 +37,7 @@ public struct KeyInstall: Equatable, Identifiable {
         switch key.kind {
         case .git?:
             place = "On GitHub"
-            why = "Until this is done, GitHub shows the commits that you approve as Unverified."
+            why = "Until this is done, GitHub shows the commits that you sign with this key as Unverified."
             steps = [
                 HelpStep("Open GitHub on your computer", "Go to Settings, SSH and GPG keys, New SSH key."),
                 HelpStep("Set Key type to Signing Key"),
@@ -43,7 +47,11 @@ public struct KeyInstall: Equatable, Identifiable {
             shareTitle = "Send the key to your computer"
             gitHub = URL(string: "https://github.com/settings/ssh/new")
         case .sshCA?:
-            let page = ServerSetup(relay: relay, accessKey: line).page(.access)
+            var page = ServerSetup(relay: relay, accessKey: line).page(.access)
+            // The helper asks for the key `ssh-ca`, unless this file names another.
+            if key.raw != "ssh-ca", let i = page.steps.firstIndex(where: { $0.commands.contains { $0.line.contains("vm/agent-sign-unlock") } }) {
+                page.steps[i].commands.append(.init("echo CA_KEY=\(key.raw) >> /etc/agent-sign/unlock.conf", "Use this key:"))
+            }
             place = "Only for access without asking each time"
             why = "\(relay ?? "Your server") can then log in to another server for a time that you pick. Normal logins do not need this key."
             steps = page.steps
@@ -51,7 +59,7 @@ public struct KeyInstall: Equatable, Identifiable {
             shareTitle = "Send these steps to your computer"
         case .login?, nil:
             place = "On each server that your agent logs in to"
-            why = "Until this is done, the logins that you approve fail."
+            why = "Until this is done, logins with this key fail."
             // The new line in front: the file may end in the middle of a line.
             let add = "mkdir -p ~/.ssh && printf '\\n%s\\n' '\(line)' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
             steps = [
@@ -73,7 +81,7 @@ public extension [KeyInstall] {
     /// The line over the list of the last setup screen. Nil: no key is left.
     var left: String? {
         guard !open.isEmpty else { return nil }
-        return "Now install your new \(open.count == 1 ? "key" : "keys"). " + KeyInstall.untilThen(open.map(\.key))
+        return "Now install your new \(open.count == 1 ? "key" : "keys"). " + KeyInstall.untilThen(open.map(\.key), installed: filter(\.isDone).map(\.key))
     }
 
     private var open: [KeyInstall] { filter { !$0.isDone && !$0.isOptional } }

@@ -196,7 +196,8 @@ extension HomeSnapshot {
                               button("Connect your agent", .connectAgent))
         }
         if !openInstalls.isEmpty {
-            return HomeStatus("home.install", .notice, "Install the keys", KeyInstall.untilThen(openInstalls), button("Install the keys", .installKeys))
+            let title = openInstalls.count == 1 ? "Install the key" : "Install the keys"
+            return HomeStatus("home.install", .notice, title, KeyInstall.untilThen(openInstalls, installed: installedKeys), button(title, .installKeys))
         }
         if !relays.contains(where: { $0.banners.isWanted }) {
             let none = relays.allSatisfy { $0.banners == .notPossible }
