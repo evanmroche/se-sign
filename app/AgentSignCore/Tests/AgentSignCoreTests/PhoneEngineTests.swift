@@ -288,7 +288,13 @@ final class PhoneEngineTests: XCTestCase {
         Store.apnsToken = "aa"
         Store.setBanners(true, rk)
         var fails = true
-        answer(f, other: { c in fails && c.path == "/v1/token" ? .json(500, #"{"error":"cannot save pairing.json"}"#) : nil })
+        // Each error has its own text, so the test sees when the second answer is there.
+        var tries = 0
+        answer(f, other: { c in
+            guard fails, c.path == "/v1/token" else { return nil }
+            tries += 1
+            return .json(500, #"{"error":"cannot save pairing.json, try \#(tries)"}"#)
+        })
         let e = engine()
         await e.refresh()
         await until("the first try") { e.pushFaults[rk] != nil }
@@ -302,12 +308,13 @@ final class PhoneEngineTests: XCTestCase {
         clock.pass(60)
         await e.refresh()
         await until("the second try") { self.tokens(f).count == 2 }
-        await until("its error") { e.pushFaults[rk] != nil }
+        await until("its error") { e.pushFaults[rk]?.text.contains("try 2") == true }
         XCTAssertEqual(Store.relayRecords[rk]?.addressMissing, since, "it lasts since the first time")
         fails = false
         await e.cameToFront()
-        await until("the address") { e.banners(rk) == .on }
-        XCTAssertNil(e.pushFaults[rk])
+        // The address counts as sent before the call ends, and the fault goes at its end.
+        await until("the address") { e.pushFaults[rk] == nil }
+        XCTAssertEqual(e.banners(rk), .on)
         XCTAssertNil(Store.relayRecords[rk]?.addressMissing)
     }
 
