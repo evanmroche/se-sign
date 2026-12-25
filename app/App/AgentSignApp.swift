@@ -13,6 +13,9 @@ struct AgentSignApp: App {
             HomeView()
                 .environmentObject(model)
                 .onOpenURL { model.openLink($0) }
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(GalleryHook())
+                #endif
         }
     }
 }

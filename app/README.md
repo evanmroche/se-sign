@@ -17,6 +17,7 @@ devices, and troubleshooting are in [../docs/operations.md](../docs/operations.m
 | `Service/` | Notification service extension: opens the sealed push, fetches and checks the request, writes the banner. |
 | `Content/` | Notification content extension: the card, Approve with Face ID, Deny. |
 | `desk/` | The scripts and files that bundle and install Agent Sign Desk. |
+| `ui/`, `tools/`, `UITests/` | The checks of the screens. See [Pictures of the screens](#pictures-of-the-screens). |
 | `build.sh`, `check-app.sh` | Build, install, check, and upload the iPhone app. |
 
 ## Build and install (on the Mac)
@@ -50,6 +51,8 @@ cp app/build.env.example ~/.config/agent-sign/build.env   # then put in your own
 | `app/build.sh` | Signed build for a generic iOS device |
 | `app/build.sh install` | Signed build, then the install on `AGENT_SIGN_DEVICE` |
 | `app/build.sh sim` | Unsigned simulator build. With no settings file, it uses `build.env.example`. |
+| `app/build.sh ui` | The UI tests in the simulator `AGENT_SIGN_SIMULATOR` (default `iPhone 17`) |
+| `app/build.sh ui-build` | Only builds the UI tests |
 | `app/build.sh package <dir>` | Signed build at low priority. Writes `<dir>/AgentSign.app`. The desk uses it. |
 | `app/build.sh deploy <app>` | Installs a built app on `AGENT_SIGN_DEVICE` |
 | `app/build.sh archive <dir>` | Build for the App Store. Writes `<dir>/AgentSign.ipa` and `<dir>/build.json`. It sends nothing. |
@@ -108,7 +111,22 @@ swift test
 ```
 
 This runs `AgentSignCoreTests` and `AgentSignDeskTests` (the updates). `app/desk/check.sh` runs them,
-renders the desk's cards to PNG files, and builds the app for the simulator.
+makes and checks the pictures of the Mac samples, and builds the app for the simulator.
+
+### Pictures of the screens
+
+A sample is one state of a screen with invented data. Only debug builds have the samples, and on the
+iPhone only the simulator build. `SampleState.swift` lists every state, and says if the state may show
+Approve. To add a sample, make a subclass of `SampleSet` in a file of its own: no list must change.
+
+```bash
+app/ui/check.sh quick desk.              # the Mac states that start with "desk.", as PNG files, with checks
+agent-sign-desk gallery desk.ready          # one sample on the screen (debug build)
+app/build.sh ui                          # the iPhone samples: pictures, buttons, accessibility audit
+```
+
+The checks fail for a wrong Approve or Deny button, for an empty picture, and for a long text whose end is
+not on the picture. They do not say that a screen looks good: open the pictures.
 
 The end-to-end test runs against the real relay when both binaries are built:
 
