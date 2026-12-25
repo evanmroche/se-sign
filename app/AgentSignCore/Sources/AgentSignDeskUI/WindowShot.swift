@@ -105,9 +105,11 @@ final class WindowShot {
             if w !== window {
                 // The window server gives a sheet its round corners and its edge. A picture has neither.
                 let frame = w.frame.offsetBy(dx: -all.minX, dy: -all.minY), edge = NSBezierPath(roundedRect: frame, xRadius: 26, yRadius: 26)
-                NSColor.tertiaryLabelColor.setStroke()
                 edge.lineWidth = 1.5
-                NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { edge.stroke() }
+                NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    NSColor.tertiaryLabelColor.setStroke()
+                    edge.stroke()
+                }
                 edge.addClip()
             }
             own.draw(in: w.frame.offsetBy(dx: -all.minX, dy: -all.minY), from: .zero, operation: .sourceOver, fraction: 1,
