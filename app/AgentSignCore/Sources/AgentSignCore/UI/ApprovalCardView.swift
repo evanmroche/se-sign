@@ -146,7 +146,7 @@ public struct ApprovalCardView<Extra: View>: View {
                 if isCompact || hasMiddle { scrollingPart.layoutValue(key: CardStack.Scrolls.self, value: true) }
                 if !hasMiddle, !isCompact, hasTop { Color.clear.frame(height: Theme.Space.l) }
             }
-            CardFooter(model.footer, isSmall: isSmall, focused: focused, note: note, press: actions.press, openLink: actions.unexpected) { extra }
+            CardFooter(model.footer, focused: focused, note: note, press: actions.press, openLink: actions.unexpected) { extra }
                 .with(demo?.buttons ?? [])
                 .padding(.horizontal, Theme.Size.cardPadding)
                 .padding(.bottom, Theme.Size.cardPadding)

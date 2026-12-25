@@ -1237,6 +1237,8 @@ client does.
   press and no mouse press. The desk reads only how long ago the last input was, not which key it was.
 - Return approves only when the card has the keyboard, is ready, and has no switch. Esc denies. A key that
   repeats does not count.
+- While the card has the keyboard, the button that Return presses has a small Return sign, and Deny has `esc`.
+  On a card with a switch, no button has the Return sign.
 - When the card gets the keyboard, the focus is on **Deny**, or on the PIN field when the card has one. In
   the PIN field, Return unlocks.
 - A click on a switch or a time acts at once and approves nothing.

@@ -118,6 +118,13 @@ final class CardViewTests: XCTestCase {
         }
     }
 
+    func testTheKeyboardMovesNothing() {
+        let v = checks.login(pins: [fingerprint: "web-01"])
+        let off = draw(v), on = draw(v) { $0.hasKeyboard = true }
+        XCTAssertEqual(off.size, on.size)
+        for id in ["card.details", "card.deny", "card.approve"] { XCTAssertEqual(off.frame(id), on.frame(id), id) }
+    }
+
     /// The first second, the low time, and an answer on its way must not change the height either.
     func testAPhaseDoesNotMakeTheCardShorter() {
         let v = checks.login(pins: [fingerprint: "web-01"])
