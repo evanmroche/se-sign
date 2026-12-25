@@ -343,6 +343,13 @@ final class DeskState {
         refreshAgent()
     }
 
+    /// Takes the requests that wait for an answer, the open one first.
+    func waiting(_ list: [DeskWaiting]) {
+        model.set(\.waiting, list.map {
+            .init(id: $0.id, relay: $0.relay, act: $0.act, expires: $0.expires, kind: $0.kind, level: $0.level, note: $0.note)
+        })
+    }
+
     /// Takes which relays answered. What the desk did is in the history.
     func record(reachable: [String: Bool]) {
         self.reachable = reachable

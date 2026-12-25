@@ -216,7 +216,7 @@ final class DeskRunningLoadTests: XCTestCase {
             loadKey()
             return nil
         }
-        q.owner.onPIN = { [q] _ in .pin(q.owner.notes.count == 1 ? "111111" : "222222") }
+        q.owner.onPIN = { [q] _ in .pin(q.owner.pinSteps.count == 1 ? "111111" : "222222") }
         q.add("one", to: a, key: "yk-git")
         d.startPolls()
         try await q.wait("the second load") { q.owner.locked { self.p.loads.count } == 2 }
@@ -234,9 +234,14 @@ final class DeskRunningLoadTests: XCTestCase {
     }
 
     /// The same, with the second load in the window. The request gets its turn during the load:
-    /// it asks for no PIN then. After a good load it needs none, and after a failure it is denied.
+    /// it asks for no PIN then. After a good load it needs none, and after a failure only Deny is left.
     func testACardWaitsForALoadInTheWindow() async throws {
         let q = p.q
+        q.owner.onStuck = { [q] p in
+            if p == .pin(.blocked) { return .denied }
+            q.owner.waitForDismiss(20)
+            return .timedOut
+        }
         for good in [true, false] {
             let a = try q.relay("a\(good)")
             let d = p.desk()
@@ -261,7 +266,7 @@ final class DeskRunningLoadTests: XCTestCase {
                            YubiKeyLoader.notTried + "another PIN try still runs")
             hold.signal()
             try await q.wait("the answer") { q.state("one", a) == (good ? "approved" : "denied") }
-            XCTAssertEqual(q.owner.notes, [], "a PIN card showed")
+            XCTAssertFalse(q.owner.pinSteps.contains(where: \.hasField), "a card asked for a PIN")
             XCTAssertEqual(p.loads, [])
             // The agent forgets the key for the second round.
             if good {

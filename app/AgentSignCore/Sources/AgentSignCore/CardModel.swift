@@ -176,6 +176,10 @@ public struct CardState: Equatable, Sendable {
     public var hasKeyboard = false
     /// The owner still types in another app.
     public var typing = false
+    /// The desk card takes no answer yet, so every button that answers is off.
+    public var holds = false
+    /// Deny on the desk card, while only Approve waits for a look at another time.
+    public var denyWorks = false
     public var locale = Locale.current
     public var timeZone = TimeZone.current
     /// What the owner uses to sign this request. It gives Approve its symbol.
@@ -589,6 +593,9 @@ public struct CardModel: Equatable {
             f.right = right(v, relay, s, phase)
         }
         f.buttons = buttons(v, s, phase, w)
+        if s.holds {
+            for i in f.buttons.indices where ![.close, .cancel, .checkAgain].contains(f.buttons[i].action) { f.buttons[i].isReady = false }
+        }
         addEnd(&f, v, s, phase, w)
         if w.isMac { addKeys(&f, s, phase) }
         return f
@@ -619,7 +626,7 @@ public struct CardModel: Equatable {
                 && toggles.allSatisfy(\.isOn)
             let kind = v?.kind ?? .unknown, time = v?.time(picked: s.choices.time)
             let high = level >= .high
-            return [Button(.deny, "Deny", high ? .strong : .neutral, isReady: phase == .ready || !w.isMac),
+            return [Button(.deny, "Deny", high ? .strong : .neutral, isReady: phase == .ready || !w.isMac || s.denyWorks),
                     Button(.approve, CardText.approve(kind, time: time), high ? .outline : .primary,
                            spoken: CardText.approve(kind, time: time, spoken: true), isReady: ready,
                            symbol: CardText.symbol(s.signsWith, w))]
@@ -667,9 +674,9 @@ public struct CardModel: Equatable {
 
     private func addKeys(_ f: inout Footer, _ s: CardState, _ phase: RequestPhase) {
         let keys: CardText.DeskKeys
+        if s.typing, phase.showsTime { f.keys = CardText.stopTyping; return }
         switch phase {
         case .notReady, .ready:
-            if s.typing, phase == .notReady { f.keys = CardText.stopTyping; return }
             keys = toggles.isEmpty ? .returnAndEsc : .escOnly
         case .refused, .changed: keys = .refused
         case .pin(let step): keys = step.hasField ? .pin : .escOnly
@@ -680,8 +687,8 @@ public struct CardModel: Equatable {
         guard s.hasKeyboard else { return }
         switch keys {
         case .returnAndEsc: f.returnKey = f.buttons.contains { $0.action == .approve && $0.isReady } ? .approve : nil
-        case .refused: f.returnKey = .deny
-        case .pin: f.returnKey = .unlock
+        case .refused: f.returnKey = s.holds ? nil : .deny
+        case .pin: f.returnKey = s.holds ? nil : .unlock
         case .escOnly: break
         }
     }
