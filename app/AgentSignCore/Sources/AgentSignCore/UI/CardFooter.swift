@@ -219,9 +219,16 @@ public struct CardFooter<Extra: View>: View {
     }
 
     private func row(symbols: Bool) -> some View {
-        HStack(spacing: Theme.Size.buttonGap) {
+        #if os(iOS)
+        // Deny has a fixed width beside Approve, so Approve has room for its text.
+        let narrow = footer.buttons.last?.action == .approve
+        #else
+        let narrow = false
+        #endif
+        let layout = narrow ? AnyLayout(HStackLayout(spacing: Theme.Size.buttonGap)) : AnyLayout(SharedRow(gap: Theme.Size.buttonGap))
+        return layout {
             ForEach(footer.buttons, id: \.identifier) { b in
-                one(b, symbol: symbols).modifier(NarrowDeny(isOn: b.action == .deny && footer.buttons.last?.action == .approve))
+                one(b, symbol: symbols).modifier(DenyWidth(isOn: narrow && b.action == .deny))
             }
         }
     }
@@ -236,8 +243,7 @@ public struct CardFooter<Extra: View>: View {
         CardButton(b, showsSymbol: symbol, isFocused: focused == .button(b.action)) { press(b.action) }
     }
 
-    /// On the iPhone Deny has a fixed width beside Approve, so Approve has room for its text.
-    private struct NarrowDeny: ViewModifier {
+    private struct DenyWidth: ViewModifier {
         let isOn: Bool
         func body(content: Content) -> some View {
             #if os(iOS)

@@ -55,7 +55,9 @@ struct SharedRow: Layout {
     let gap: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +) + gap * CGFloat(max(0, subviews.count - 1))
+        // Wide enough for each text in its own share.
+        let one = subviews.map { $0.sizeThatFits(.unspecified).width / $0[Share.self] }.max() ?? 0
+        let ideal = one * subviews.map { $0[Share.self] }.reduce(0, +) + gap * CGFloat(max(0, subviews.count - 1))
         let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: ideal, height: 0)).width
         let height = zip(subviews, widths(width, subviews)).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0
         return CGSize(width: width, height: height)
