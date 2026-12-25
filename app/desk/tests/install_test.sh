@@ -31,7 +31,7 @@ desk --dry-run; eq "--dry-run: exit status" "$?" 0
 eq "--dry-run installs nothing" "$(ls "$HOME")" Library
 desk; eq "install: exit status" "$?" 0
 eq "the app is there" "$(cat "$HOME/Applications/Agent Sign Desk.app/Contents/MacOS/agent-sign-desk")" binary
-eq "each state of the menu bar icon is there, at 1x and 2x" "$(ls "$HOME/.config/agent-sign/desk" | grep -c '^MenuBarIcon')" 8
+eq "each state of the menu bar icon is there, at 1x and 2x" "$(find "$HOME/.config/agent-sign/desk" -name 'MenuBarIcon*' | wc -l | tr -d ' ')" 8
 eq "the command links to it" "$(cat "$HOME/.local/bin/agent-sign-desk")" binary
 eq "a log over 5 MB keeps its last 1 MB" "$(($(wc -c <"$log")))" 1000000
 eq "with its end, in the same file" "$(tail -n 1 "$T/samefile")" last

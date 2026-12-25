@@ -9,10 +9,11 @@ import XCTest
 final class GalleryUITests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
 
-    /// Only reported: the screens that test this tool, and a contrast that Apple calls "nearly passed".
+    /// Only reported: the screens that test this tool, a contrast that Apple calls "nearly passed", and
+    /// text that stops growing at some size, as the bars of iOS and the buttons of the card do on purpose.
     /// ContrastTests measures the contrast of every color of the app.
     private func onlyReported(_ issue: XCUIAccessibilityAuditIssue, _ state: SampleState) -> Bool {
-        state.id.hasPrefix("selftest.") || issue.element?.identifier == "gallery.state" || issue.compactDescription.contains("nearly passed")
+        state.id.hasPrefix("selftest.") || issue.element?.identifier == "gallery.state" || ["nearly passed", "partially unsupported"].contains(where: issue.compactDescription.contains)
     }
 
     override func setUp() { continueAfterFailure = true }
