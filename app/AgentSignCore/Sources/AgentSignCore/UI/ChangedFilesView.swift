@@ -81,6 +81,8 @@ struct ChangedFilesView: View {
                 let form = f.forms[i]
                 (Text(verbatim: FileLine.drawn(form.folder)).foregroundColor(Theme.Ink.secondary) + Text(verbatim: FileLine.drawn(form.name)))
                     .textRole(.value)
+                    // When not even the shortest form fits, it takes two lines.
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
