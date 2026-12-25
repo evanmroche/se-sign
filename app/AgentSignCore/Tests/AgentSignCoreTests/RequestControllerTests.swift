@@ -401,7 +401,7 @@ final class RequestControllerTests: XCTestCase {
         c.recheck()
         XCTAssertEqual(c.phase, .notReady)
         XCTAssertEqual(c.card.act?.lines.first, "Log in to web-01")
-        XCTAssertEqual(c.card.checked.first?.second, "You trusted this key now")
+        XCTAssertEqual(c.card.checked.first { $0.label == "Host" }?.second, "You trusted this key now")
         XCTAssertEqual(world.answers.count, 0)
     }
 
