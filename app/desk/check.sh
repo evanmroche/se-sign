@@ -1,12 +1,12 @@
 #!/bin/sh
 # Builds and tests Agent Sign Desk and the iOS app on a Mac. An agent or a person can run it.
-#   app/desk/check.sh            build, test, render the card previews, build the iOS app
+#   app/desk/check.sh            build, test, make the pictures of the samples, build the iOS app
 #   app/desk/check.sh --install  also install the desk app and check that it runs
 # It stops at the first failure and prints the step that failed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 pkg="$here/../AgentSignCore"
-out="${TMPDIR:-/tmp}/agent-sign-cards"
+out="${TMPDIR:-/tmp}/agent-sign-pictures"
 step() { echo; echo "== $1"; }
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -18,15 +18,10 @@ swift build --package-path "$pkg" || fail "swift build"
 step "2. Run the package tests"
 swift test --package-path "$pkg" || fail "swift test"
 
-step "3. Render the approval card previews to $out"
-mkdir -p "$out"
-rm -f "$out"/desk-card-*.png
-# The desk makes its state folder at each start. This one must not make the real one.
-state=$(mktemp -d "${TMPDIR:-/tmp}/agent-sign.XXXXXX")
-trap 'rm -rf "$state"' EXIT
-AGENT_SIGN_DESK_HOME="$state" swift run --package-path "$pkg" agent-sign-desk preview "$out" || fail "preview"
-ls "$out"/desk-card-*.png >/dev/null 2>&1 || fail "no preview PNG files in $out"
-echo "Open the PNG files in $out and check the cards."
+step "3. Make and check the pictures of the samples in $out"
+"$here/../ui/check.sh" quick --out "$out" || fail "the pictures"
+ls "$out"/*.png >/dev/null 2>&1 || fail "no pictures in $out"
+echo "Open the PNG files in $out and look at them."
 
 step "4. Build the iOS app for the simulator"
 if command -v xcodegen >/dev/null 2>&1; then
