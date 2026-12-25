@@ -626,9 +626,6 @@ func (s *Server) setKeys(from phoneCall, parsed *Device) (int, any) {
 const (
 	certMaxLife  = 8*60*60 + 5*60 // 8h05m, in seconds
 	certPastSkew = 10 * 60        // valid after may be up to 10 minutes ago
-	// A one-time certificate (key ID ends in " once") lets one login start
-	// within 2 minutes. The extra minute covers clock skew.
-	certOnceLife = 3 * 60
 )
 
 // errCertEarly is a certificate that is not valid yet. The SSH server would
@@ -722,18 +719,13 @@ func (s *Server) checkCertTimes(r *request, cert *ssh.Certificate) error {
 	if m[1] != strconv.FormatInt(before, 10) {
 		return errors.New("certificate key ID until= is not valid before")
 	}
-	// A one-time certificate is only a login window. The host's session cap
-	// gives its session the normal cap, so it must end soon.
-	if m[2] != "" && before-now > certOnceLife {
-		return errors.New("one-time certificate lasts too long")
-	}
 	return nil
 }
 
-// certKeyID matches "agent-sign <relay name> req=<request id> until=<digits>",
-// with " once" at the end for a one-time certificate.
+// certKeyID matches "agent-sign <relay name> req=<request id> until=<digits>"
+// and nothing after it.
 func certKeyID(name, id string) *regexp.Regexp {
-	return regexp.MustCompile(`^agent-sign ` + regexp.QuoteMeta(name) + ` req=` + regexp.QuoteMeta(id) + ` until=(\d+)( once)?$`)
+	return regexp.MustCompile(`^agent-sign ` + regexp.QuoteMeta(name) + ` req=` + regexp.QuoteMeta(id) + ` until=(\d+)$`)
 }
 
 // handleAnswer takes the phone's approval or denial. An approval passes on

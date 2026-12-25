@@ -245,7 +245,7 @@ func TestCertRefusals(t *testing.T) {
 	ch := rawCert(t, h.sock, "ssh-ca", eph.Marshal())
 	r := h.waitPending(1)[0]
 	now := time.Now()
-	inHour := now.Add(time.Hour)
+	inHour, inMinute := now.Add(time.Hour), now.Add(time.Minute)
 	otherID := newID()
 
 	bad := map[string][]byte{
@@ -267,8 +267,8 @@ func TestCertRefusals(t *testing.T) {
 		"until differs":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix()+1, 10)}),
 		"other request":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + otherID + " until=" + strconv.FormatInt(inHour.Unix(), 10)}),
 		"other relay id":   makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign other req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10)}),
-		"once for an hour": makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10) + " once"}),
 		"key ID suffix":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inHour, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inHour.Unix(), 10) + " x"}),
+		"suffix, short":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: inMinute, keyID: "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(inMinute.Unix(), 10) + " more"}),
 		"port forwarding":  makeCert(t, r.ID, certOpts{key: eph, signer: ca, exts: map[string]string{"permit-pty": "", "permit-port-forwarding": ""}}),
 		"no extensions":    makeCert(t, r.ID, certOpts{key: eph, signer: ca, exts: map[string]string{}}),
 		"pty with value":   makeCert(t, r.ID, certOpts{key: eph, signer: ca, exts: map[string]string{"permit-pty": "x"}}),
@@ -426,22 +426,5 @@ func TestCertEightHours(t *testing.T) {
 	}
 	if got := waitBytes(t, ch); bytes.Equal(got, failureFrame) {
 		t.Fatal("8-hour certificate refused")
-	}
-}
-
-// A one-time certificate: one login may start in the next 60 seconds.
-func TestCertOnce(t *testing.T) {
-	h, ca, _ := certHarness(t)
-	eph := ed25519Pub(t)
-	ch := rawCert(t, h.sock, "ssh-ca", eph.Marshal())
-	r := h.waitPending(1)[0]
-	before := time.Now().Add(60 * time.Second)
-	keyID := "agent-sign test-relay req=" + r.ID + " until=" + strconv.FormatInt(before.Unix(), 10) + " once"
-	blob := makeCert(t, r.ID, certOpts{key: eph, signer: ca, before: before, keyID: keyID})
-	if st, b := h.answer(r.ID, true, base64.StdEncoding.EncodeToString(blob)); st != 200 {
-		t.Fatalf("answer: %d %s", st, b)
-	}
-	if got := waitBytes(t, ch); bytes.Equal(got, failureFrame) {
-		t.Fatal("one-time certificate refused")
 	}
 }
