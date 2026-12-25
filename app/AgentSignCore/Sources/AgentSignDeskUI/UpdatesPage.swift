@@ -95,7 +95,10 @@ private struct UpdateLine: View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HStack(spacing: Theme.Space.m) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
-                    if let level = StatusMark.Level(line.tone) { StatusMark(level, in: .title).frame(width: Theme.Size.leadColumn) }
+                    Group {
+                        if let level = StatusMark.Level(line.tone) { StatusMark(level, in: .title) } else { RowSymbol(.update) }
+                    }
+                    .frame(width: Theme.Size.leadColumn)
                     VStack(alignment: .leading, spacing: 2) {
                         VStack(alignment: .leading, spacing: 2) {
                             NameText(line.title).textRole(.status)

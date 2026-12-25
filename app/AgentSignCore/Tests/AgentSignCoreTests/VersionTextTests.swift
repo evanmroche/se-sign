@@ -43,8 +43,9 @@ final class VersionTextTests: XCTestCase {
         XCTAssertEqual(KeyRules.newName(kind: .git, label: "", existing: ["mac-git"], prefix: KeyNames.macPrefix), .needsLabel("mac-git"))
         XCTAssertEqual(KeyRules.newName(kind: .git, label: "", existing: ["mac-git"]), .ok("git"))
         #if canImport(SwiftUI)
-        XCTAssertTrue(KeyRules.NewName.needsLabel("git").canTry, "the tap says what is missing")
-        XCTAssertFalse(KeyRules.NewName.exists("git-work").canTry)
+        XCTAssertFalse(KeyRules.NewName.needsLabel("git").isError, "the owner did not type one yet")
+        XCTAssertNil(KeyRules.NewName.needsLabel("git").name, "so the button is off")
+        XCTAssertTrue(KeyRules.NewName.exists("git-work").isError)
         #endif
     }
 }

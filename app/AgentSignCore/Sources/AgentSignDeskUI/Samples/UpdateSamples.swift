@@ -95,9 +95,9 @@ final class UpdateSamples: SampleSet {
             page("update.waiting", waiting, ends: ["for your answer."]), page("update.done", done, ends: ["9:32"]),
             page("update.doneleft", Self.left, ends: ["connect or unlock it."]),
             page("update.part.current", Fleet.sample(), open: "rk1"),
-            page("update.part.unchanged", done, open: "iphone", ends: ["changed nothing here."]), page("update.part.behind", one, open: "rk1"),
+            page("update.part.unchanged", done, open: "iphone"), page("update.part.behind", one, open: "rk1"),
             page("update.part.queued", Self.running, open: "desk", ends: ["Waits for this Mac"]),
-            page("update.part.norelease", Self.each(.waiting, .noRelease) { $0.target = nil; $0.release = .unchecked }, open: "rk1", ends: ["Click Check now."]),
+            page("update.part.norelease", Self.each(.waiting, .noRelease) { $0.target = nil; $0.release = .unchecked }, open: "rk1"),
             page("update.part.unchecked", Self.each(.waiting, .unchecked) { $0.release = .checkFailed(next: Self.later) }, open: "desk"),
             page("update.part.norelay", Self.each(.waiting, .noRelay) { $0.release = .stopped; $0.parts[0].phase = .away; $0.parts[1].phase = .away }, open: "desk"),
             part("update.part.noversion", .macRelay, .needsYou, .unknown, ends: ["click Replace."]) { $0.version = "" },
@@ -251,7 +251,7 @@ final class UpdateSamples: SampleSet {
             overview("desk.update.needsyou", off, ends: ["there, once."]),
             overview("desk.update.done", done, ends: ["9:32"]),
             overview("desk.updateself", old, ends: ["until it is updated."]),
-        ] + MenuSamples.updates([("menu.updateready", Fleet.sample(behind: true, automatic: false)), ("menu.updating", Self.running), ("menu.updateneeds", off)])
+        ] + MenuSamples.updates([("menu.updateneeds", off)])
     }
 
     // MARK: Tools

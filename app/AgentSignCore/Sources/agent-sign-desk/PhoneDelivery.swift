@@ -33,7 +33,7 @@ struct PhoneDelivery: Codable, Equatable {
     }
 
     /// The number of the text that the owner reads before automatic uploads. A new text needs a new yes.
-    static let consentText = 1
+    static let consentText = 2
 
     /// True only with a saved consent to the present text.
     var auto: Bool { upload == .auto && consent > 0 && consentText == Self.consentText }
