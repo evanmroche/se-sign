@@ -114,7 +114,7 @@ struct OpenRow<Label: View, Facts: View>: View {
     }
 }
 
-/// One fact of an open row, from this Mac. A text of a relay goes into `OpenClaims`.
+/// One fact of an open row that this Mac knows or checked. Reported details go into `OpenClaims`.
 struct OpenFact: View {
     private let label: String
     private let value: String
@@ -152,7 +152,7 @@ struct OpenFact: View {
     }
 }
 
-/// What only the relay said, in an open row. There is no bare page here, so it stands in a cut-out.
+/// What a program on the relay could change, in an open row. There is no bare page here, so it stands in a cut-out.
 struct OpenClaims: View {
     let relay: String
     let rows: [ClaimRow]
@@ -160,8 +160,7 @@ struct OpenClaims: View {
 
     var body: some View {
         if !rows.isEmpty {
-            ClaimGroup(title: CardText.claimsTitle(relay, past: true), spoken: CardText.spokenClaim(relay, past: true), rows: rows,
-                       isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })
+            ClaimGroup(rows, relay: relay, isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })
                 .padding(.vertical, Theme.Space.s)
                 .padding(.horizontal, Theme.Space.m)
                 .background(Theme.cardPage, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
