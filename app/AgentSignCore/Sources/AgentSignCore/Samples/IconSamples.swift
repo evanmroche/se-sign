@@ -18,6 +18,8 @@ private struct IconSheet: View {
         }
         .padding(Theme.Space.l)
         .background(Theme.surface)
+        // The two columns have no room for larger text.
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
     private func column(_ symbols: ArraySlice<Symbols>) -> some View {

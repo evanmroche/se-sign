@@ -99,8 +99,9 @@ public struct Icon: View {
         /// The sidebar of the desk window.
         case sidebar
         case menu
-        /// In a button, and in the bar at the top of a page.
         case button
+        /// In the bar at the top of a page, as large as the icons of the system there. It does not grow.
+        case bar
         /// Before or after a line of text, with no slot.
         case text
         /// A small control beside a value, such as Copy.
@@ -131,7 +132,7 @@ public struct Icon: View {
         case .notice: return Metrics(size: 15, weight: .semibold, slot: column)
         case .sidebar: return Metrics(size: 14, slot: column)
         case .menu: return Metrics(size: 13, slot: column)
-        case .button: return Metrics(size: 14)
+        case .button, .bar: return Metrics(size: 14)
         case .text, .control: return Metrics(size: 13)
         case .accessory: return Metrics(size: 10, weight: .semibold)
         case .empty: return Metrics(size: 34, weight: .regular)
@@ -144,6 +145,7 @@ public struct Icon: View {
         case .cardRow: return Metrics(size: 15, slot: column, text: .subheadline)
         case .notice: return Metrics(size: 17, weight: .semibold, slot: column, text: .subheadline)
         case .button: return Metrics(size: 17, text: .headline)
+        case .bar: return Metrics(size: 21, weight: .regular)
         case .text, .control: return Metrics(size: 15, text: .subheadline)
         case .accessory: return Metrics(size: 13, weight: .semibold, text: .footnote)
         case .empty: return Metrics(size: 48, weight: .regular, text: .largeTitle)
@@ -154,7 +156,9 @@ public struct Icon: View {
 
     @Environment(\.legibilityWeight) private var legibility
     @Environment(\.displayScale) private var displayScale
-    @ScaledMetric private var scale: CGFloat
+    // Both as lengths, not as one factor: the system rounds each to a pixel, as it does for StatusMark.
+    @ScaledMetric private var size: CGFloat
+    @ScaledMetric private var slot: CGFloat
     private let symbol: Symbols
     private let metrics: Metrics
     private let grows: Bool
@@ -165,18 +169,22 @@ public struct Icon: View {
         self.symbol = symbol
         self.color = color
         metrics = Self.metrics(place)
-        if case .fit = place { grows = false } else { grows = true }
-        _scale = ScaledMetric(wrappedValue: 1, relativeTo: metrics.text)
+        switch place {
+        case .fit, .bar: grows = false
+        default: grows = true
+        }
+        _size = ScaledMetric(wrappedValue: metrics.size, relativeTo: metrics.text)
+        _slot = ScaledMetric(wrappedValue: metrics.slot ?? 0, relativeTo: metrics.text)
     }
 
     public var body: some View {
-        let factor = grows ? scale : 1, size = metrics.size * factor
+        let size = grows ? size : metrics.size
         drawing(size)
             .font(.system(size: size, weight: metrics.weight))
             .imageScale(.medium)
             .symbolRenderingMode(.monochrome)
             .modifier(Ink(color: color))
-            .frame(width: metrics.slot.map { $0 * factor })
+            .frame(width: metrics.slot == nil ? nil : slot)
             .accessibilityHidden(true)
     }
 
