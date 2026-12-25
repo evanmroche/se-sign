@@ -228,7 +228,7 @@ def check_app(app, package):
             bad("%s has the extension point %s, not %s" % (name, point, POINTS[folder]))
         if folder != "Service" and not info.get("NSFaceIDUsageDescription"):
             bad(name + " has no text for Face ID (NSFaceIDUsageDescription)")
-        if reasons(os.path.join(path, "PrivacyInfo.xcprivacy")) != {"UserDefaults", "SystemBootTime"}:
+        if reasons(os.path.join(path, "PrivacyInfo.xcprivacy")) != {"UserDefaults", "SystemBootTime", "FileTimestamp"}:
             bad(name + " has no good PrivacyInfo.xcprivacy")
         if mode == "app":
             check_signature(path, name, bid, info)

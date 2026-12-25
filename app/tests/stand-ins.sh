@@ -46,7 +46,7 @@ for path, end in ((app, ""), (app + "/PlugIns/AgentSignService.appex", ".service
     write(path + "/Info.plist", info)
     write(path + "/entitlements", rights)
     open(path + "/" + info["CFBundleExecutable"], "w").close()
-    write(path + "/PrivacyInfo.xcprivacy", {"NSPrivacyAccessedAPITypes": [reason("UserDefaults", "1C8F.1", "CA92.1"), reason("SystemBootTime", "35F9.1")]})
+    write(path + "/PrivacyInfo.xcprivacy", {"NSPrivacyAccessedAPITypes": [reason("UserDefaults", "1C8F.1", "CA92.1"), reason("SystemBootTime", "35F9.1"), reason("FileTimestamp", "C617.1")]})
     with open(path + "/signature", "w") as f:
         f.write("Authority=Apple Distribution: A Name (%s)\nAuthority=Apple Root CA\nTeamIdentifier=%s\n" % (team, team))
     # A profile is a signed message around a property list.
