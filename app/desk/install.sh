@@ -105,7 +105,7 @@ step "plutil -lint '$new/Contents/Info.plist' >/dev/null"
 step "mkdir -p '$state'"
 step "chmod 0700 '$HOME/.config/agent-sign' '$state'"
 # Copies in the state folder, for a binary that runs outside the app bundle.
-step "install -m 0644 '$here/AgentSign.icns' '$here/MenuBarIcon.png' '$here/MenuBarIcon@2x.png' '$state/'"
+step "install -m 0644 '$here/AgentSign.icns' '$here'/MenuBarIcon*.png '$state/'"
 step "sed 's#HOME_DIR#$HOME#g' '$here/$label.plist' > '$plist'"
 step "plutil -lint '$plist' >/dev/null"
 # Swap the new bundle in, just before the LaunchAgent restarts.
