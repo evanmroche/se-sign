@@ -100,13 +100,12 @@ extension AppModel {
     /// The owner's answer to the question about banners. iOS asks its own only after a yes.
     func setBanners(_ on: Bool, rk: String) async {
         async let sent: Void = engine.setBanners(on, rk: rk)
-        noteSetup()
         if on, notices?.permission != .allowed { await allowNotices() }
         await sent
     }
 
-    func relayPage(_ rk: String, at now: Date = Date()) -> RelayPageModel? {
-        let home = home(at: now)
+    func relayPage(_ rk: String, in home: HomeSnapshot) -> RelayPageModel? {
+        let now = home.time.now
         guard let r = home.relays.first(where: { $0.id == rk }) else { return nil }
         let today = Store.entries.filter { e in
             if case .request(let q) = e.content { return q.rk == rk && Calendar.current.isDate(e.date, inSameDayAs: now) }

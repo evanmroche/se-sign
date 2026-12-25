@@ -2,6 +2,15 @@ import Foundation
 
 /// Texts of the iPhone app that no other type holds.
 public enum PhoneText {
+    /// "a", "a and b", "a, b and c".
+    static func list(_ names: [String]) -> String {
+        guard names.count > 1, let last = names.last else { return names.first ?? "" }
+        return "\(names.dropLast().joined(separator: ", ")) and \(last)"
+    }
+
+    /// The text with a full stop.
+    static func sentence(_ s: String) -> String { s.hasSuffix(".") ? s : s + "." }
+
     /// After a tap on the banner of a relay that is not paired.
     public static let notPaired = Words(.notice, CardText.Banner.unpairedTap)
     /// The relays know only the connection key from before.

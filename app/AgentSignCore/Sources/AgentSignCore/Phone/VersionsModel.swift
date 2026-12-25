@@ -12,6 +12,8 @@ public enum VersionText {
         return text.isEmpty ? "?" : text
     }
 
+    static func claim(_ v: String) -> Claim? { Claim(clean(v)) }
+
     /// The numbers of "1.4.0". Nil: no release version, such as a build of the owner.
     static func numbers(_ v: String) -> [Int]? {
         let parts = clean(v).split(separator: ".", omittingEmptySubsequences: false).map { p in
@@ -70,9 +72,17 @@ public struct VersionsModel: Equatable {
     public struct Part: Equatable, Identifiable {
         public var id: String
         public var name: String
-        public var version: String
-        /// Nil: no mark.
-        public var tone: Tone?
+        /// As the relay reports it. Nil: it never did.
+        public var version: Claim?
+        public var tone: Tone
+        public var second: String?
+    }
+
+    /// Everything here is what the relays report.
+    public struct Device: Equatable, Identifiable {
+        public var id: String
+        public var name: Claim
+        public var version: Claim?
         public var second: String?
     }
 
@@ -90,7 +100,7 @@ public struct VersionsModel: Equatable {
     public var stepsFooter: String?
     public var relays: [Part]
     /// The other devices that the relays name.
-    public var devices: [Part]
+    public var devices: [Device]
 
     public init(_ home: HomeSnapshot) {
         let mine = VersionText.clean(home.app.version), life = home.app
@@ -144,12 +154,12 @@ public struct VersionsModel: Equatable {
         }
 
         relays = home.relays.map { r in
-            guard let s = r.status else { return Part(id: r.id, name: r.relay.name, version: "", tone: r.isChecked ? .gray : .busy, second: home.lastAnswer(r)) }
+            guard let s = r.status else { return Part(id: r.id, name: r.relay.name, version: nil, tone: r.isChecked ? .gray : .busy, second: home.lastAnswer(r)) }
             if r.trouble != nil, r.trouble != .relayIsNewer {
-                return Part(id: r.id, name: r.relay.name, version: VersionText.clean(s.version), tone: .gray, second: home.lastAnswer(r))
+                return Part(id: r.id, name: r.relay.name, version: VersionText.claim(s.version), tone: .gray, second: home.lastAnswer(r))
             }
             let (tone, text) = VersionText.relay(s, newest: newest, others: statuses)
-            return Part(id: r.id, name: r.relay.name, version: VersionText.clean(s.version), tone: tone, second: tone == .ok ? nil : text)
+            return Part(id: r.id, name: r.relay.name, version: VersionText.claim(s.version), tone: tone, second: tone == .ok ? nil : text)
         }
 
         // One device can be on several relays. The latest call says the most.
@@ -161,9 +171,9 @@ public struct VersionsModel: Equatable {
             }
         }
         devices = seen.values.compactMap { d in
-            guard let name = Claim(d.device, max: RelayClaims.maxName)?.text else { return nil }
+            guard let name = Claim(d.device, max: RelayClaims.maxName) else { return nil }
             let at = d.seen.map { "Seen \(home.time.moment(Date(timeIntervalSince1970: TimeInterval($0))))" }
-            return Part(id: d.device, name: name, version: d.version.map(VersionText.clean) ?? "", tone: nil, second: at)
-        }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+            return Device(id: d.device, name: name, version: d.version.flatMap(VersionText.claim), second: at)
+        }.sorted { ($0.name.text, $0.id) < ($1.name.text, $1.id) }
     }
 }

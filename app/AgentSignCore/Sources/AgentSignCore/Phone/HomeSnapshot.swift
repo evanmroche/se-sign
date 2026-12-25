@@ -117,9 +117,6 @@ extension RelayTrouble {
 
 /// Everything that the home screen and its pages show, at one moment. Pure, so a sample needs no relay.
 public struct HomeSnapshot: Equatable {
-    /// The part of the first start that comes next.
-    public enum SetupStep: Equatable, Sendable { case keys, pair, banners }
-
     public var deviceName: String
     public var keys: PhoneKeys
     public var relays: [RelayState]
@@ -134,14 +131,13 @@ public struct HomeSnapshot: Equatable {
     public var app: AppLife
     public var trustedHosts: Int
     public var historyEntries: Int
-    /// The owner finished or skipped the first start.
-    public var setupDone: Bool
+    public var setupState: SetupState
     public var time: TimeWords
 
     public init(deviceName: String = "iPhone", keys: PhoneKeys, relays: [RelayState] = [], waiting: [WaitingRequest] = [],
                 clockAhead: [String: TimeInterval] = [:], access: [OpenAccess] = [], accessGiven: Int = 0,
                 notices: NoticeSettings? = NoticeSettings(.allowed), app: AppLife, trustedHosts: Int = 0, historyEntries: Int = 0,
-                setupDone: Bool = true, time: TimeWords = TimeWords()) {
+                setupState: SetupState = SetupState(), time: TimeWords = TimeWords()) {
         self.deviceName = deviceName
         self.keys = keys
         self.relays = relays
@@ -153,17 +149,12 @@ public struct HomeSnapshot: Equatable {
         self.app = app
         self.trustedHosts = trustedHosts
         self.historyEntries = historyEntries
-        self.setupDone = setupDone
+        self.setupState = setupState
         self.time = time
     }
 
     /// Nil: the home screen shows.
-    public var setup: SetupStep? {
-        if setupDone { return nil }
-        if !keys.isReady { return .keys }
-        if relays.isEmpty { return .pair }
-        return relays.contains { $0.banners != .notAsked } ? nil : .banners
-    }
+    public var setup: SetupModel? { setupState.isOpen ? SetupModel(setupState, keysReady: keys.isReady, relays: relays) : nil }
 
     // MARK: Rows
 

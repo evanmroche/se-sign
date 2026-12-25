@@ -64,6 +64,8 @@ final class AppModel: ObservableObject {
     init() {
         Keys.finishReplacing()
         reloadKeys()
+        // A keychain that cannot be read is no reason to set up a used iPhone.
+        if let now = try? Keys.health() { Store.startSetup(hasKeys: now.transport != nil || !now.signing.isEmpty) }
         engine.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &watches)
         engine.$waiting.sink { [weak self] in self?.showCount($0) }.store(in: &watches)
     }
@@ -80,7 +82,6 @@ final class AppModel: ObservableObject {
     func run() async {
         async let settings: Void = checkNotices()
         reloadKeys()
-        noteSetup()
         Banners.sweepExpired()
         Task { await engine.cameToFront() }
         askChannel()
@@ -104,14 +105,24 @@ final class AppModel: ObservableObject {
         await engine.refresh()
     }
 
-    /// The first start is over once a relay is paired and the owner chose about banners.
-    func noteSetup() {
-        if !Store.setupDone, home().setup == nil { skipSetup() }
+    // MARK: Setup
+
+    func skip(_ step: SetupStep) { changeSetup { $0.skipped.insert(step) } }
+
+    /// `Done` on the last screen, or the owner closed the setup.
+    func finishSetup() { changeSetup { $0.isOpen = false } }
+
+    /// Settings, `Set up again`. Every step can be done now, also one that was skipped.
+    func setUpAgain() {
+        path = []
+        changeSetup { $0 = SetupState(isOpen: true) }
     }
 
-    func skipSetup() {
+    private func changeSetup(_ change: (inout SetupState) -> Void) {
+        var s = Store.setup ?? SetupState()
+        change(&s)
         objectWillChange.send()
-        Store.setupDone = true
+        Store.setup = s
     }
 
     // MARK: Buttons of the status and of a notice

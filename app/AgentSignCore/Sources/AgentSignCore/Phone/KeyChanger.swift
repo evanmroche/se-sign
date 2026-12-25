@@ -54,7 +54,7 @@ public final class KeyChanger {
         guard !isBusy else { return .failed(CardText.Keys.anotherChange) }
         isBusy = true
         defer { isBusy = false }
-        do { return try await work() } catch { return .failed(CardText.Keys.notMade(CardText.sentence("\(error)"))) }
+        do { return try await work() } catch { return .failed(CardText.Keys.notMade(PhoneText.sentence("\(error)"))) }
     }
 
     /// The first keys, or those that are missing. A key that the owner deleted does not come back.
@@ -89,7 +89,7 @@ public final class KeyChanger {
                 // The keys may have changed while Face ID was showing.
                 if let why = try refusal(k) { return .refused(why) }
             } catch {
-                return .failed(CardText.Keys.notDeleted(k.raw, CardText.sentence("\(error)")))
+                return .failed(CardText.Keys.notDeleted(k.raw, PhoneText.sentence("\(error)")))
             }
             guard services.delete(k) else { return .failed(CardText.Keys.notDeleted(k.raw, "The keychain did not delete it.")) }
             Store.forgetKeyState(k.raw)

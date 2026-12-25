@@ -12,16 +12,17 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                TimelineView(.periodic(from: .now, by: 1)) { t in
-                    let home = model.home(at: t.date)
+            // Around the list: inside of it, a section in a TimelineView becomes one row.
+            TimelineView(.periodic(from: .now, by: 1)) { t in
+                let home = model.home(at: t.date)
+                List {
                     Section { statusHeader(home) }
                     waitingSection(home)
+                    relaysSection(home)
+                    keysSection
+                    hostsSection
+                    historySection
                 }
-                relaysSection
-                keysSection
-                hostsSection
-                historySection
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
@@ -143,11 +144,10 @@ struct HomeView: View {
 
     // MARK: Relays
 
-    private var relaysSection: some View {
+    private func relaysSection(_ home: HomeSnapshot) -> some View {
         Section {
-            let home = model.home()
             ForEach(home.relays) { r in
-                if let page = model.relayPage(r.id), let row = home.relayRows.first(where: { $0.id == r.id }) {
+                if let page = model.relayPage(r.id, in: home), let row = home.relayRows.first(where: { $0.id == r.id }) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         if let mark = StatusMark.Level(row.tone) { StatusMark(mark) }
                         VStack(alignment: .leading, spacing: 3) {

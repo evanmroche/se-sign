@@ -272,7 +272,7 @@ public final class PhoneEngine: ObservableObject {
         return HomeSnapshot(deviceName: Store.deviceName ?? services.deviceName, keys: keys, relays: states, waiting: waiting.items,
                             clockAhead: Dictionary(uniqueKeysWithValues: relays.compactMap { r in RelayClient.clockAhead(r.rk).map { (r.rk, $0) } }),
                             access: Store.openAccess(now: time.now), accessGiven: given.count, notices: notices, app: app,
-                            trustedHosts: Set(Store.hosts.names.values).count, historyEntries: entries.count, setupDone: Store.setupDone, time: time)
+                            trustedHosts: Set(Store.hosts.names.values).count, historyEntries: entries.count, setupState: Store.setup ?? SetupState(), time: time)
     }
 
     // MARK: Pairing

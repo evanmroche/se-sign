@@ -152,7 +152,7 @@ public enum KeyRules {
     /// What a delete does.
     public static func deleteText(relays: [String]) -> String {
         "Servers that trust this key stop accepting it. Nobody can make the same key again."
-            + (relays.isEmpty ? "" : " \(CardText.list(relays)) \(relays.count == 1 ? "gets" : "get") the new key list.")
+            + (relays.isEmpty ? "" : " \(PhoneText.list(relays)) \(relays.count == 1 ? "gets" : "get") the new key list.")
     }
 
     /// The word that the owner types before all keys are replaced.
@@ -205,9 +205,9 @@ public enum KeyRules {
 
         public var words: Words {
             guard !failed.isEmpty else { return Words(.ok, "New keys made", "Install the new public keys on your servers and on GitHub.") }
-            var text = replaced.isEmpty ? [] : ["\(CardText.list(replaced)) replaced."]
+            var text = replaced.isEmpty ? [] : ["\(PhoneText.list(replaced)) replaced."]
             for f in failed {
-                text.append("\(f.key.raw) was not: \(CardText.sentence(ShownText.oneLine(f.reason)))")
+                text.append("\(f.key.raw) was not: \(PhoneText.sentence(ShownText.oneLine(f.reason)))")
                 if !f.wasDead { text.append("The old \(f.key.raw) still works.") }
             }
             return Words(.danger, replaced.isEmpty ? "The keys were not replaced" : "Some keys were not replaced", text.joined(separator: " "))

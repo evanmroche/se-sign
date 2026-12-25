@@ -1,0 +1,73 @@
+import Foundation
+
+/// The parts of the first start, in their order. The owner can skip each one.
+public enum SetupStep: String, Codable, CaseIterable, Sendable { case keys, pair, banners }
+
+/// What this iPhone remembers about the first start.
+public struct SetupState: Codable, Equatable, Sendable {
+    /// The setup shows in place of the home screen.
+    public var isOpen: Bool
+    public var skipped: Set<SetupStep>
+
+    public init(isOpen: Bool = false, skipped: Set<SetupStep> = []) {
+        self.isOpen = isOpen
+        self.skipped = skipped
+    }
+}
+
+/// The setup screen.
+public struct SetupModel: Equatable {
+    public enum StepState: Equatable, Sendable {
+        case done, now, skipped
+        /// It comes after another step.
+        case later
+    }
+
+    public struct Step: Equatable, Identifiable {
+        public var step: SetupStep
+        public var state: StepState
+        public var id: SetupStep { step }
+    }
+
+    /// One of the keys that the first step makes, and what it is for.
+    public struct Key: Equatable, Identifiable {
+        public var name: String
+        public var use: String
+        public var id: String { name }
+    }
+
+    public var steps: [Step]
+    /// Nil: nothing is left, so the last screen shows.
+    public var current: SetupStep? { steps.first { $0.state == .now }?.step }
+
+    public static let keysText = "Keys are made on this iPhone and never leave it."
+    public static let keys = PhoneKey.defaults.map { Key(name: $0.label, use: use($0.kind)) }
+
+    /// What a kind of key is for.
+    public static func use(_ kind: KeyKind?) -> String {
+        switch kind {
+        case .login?, nil: return "Log in to servers"
+        case .git?: return "Sign commits and tags"
+        case .sshCA?: return "Let a relay log in for a time you pick"
+        }
+    }
+
+    init(_ state: SetupState, keysReady: Bool, relays: [RelayState]) {
+        var hasNow = false
+        steps = SetupStep.allCases.map { step in
+            let isDone: Bool
+            switch step {
+            case .keys: isDone = keysReady
+            case .pair: isDone = !relays.isEmpty
+            // A relay that can send none leaves nothing to choose.
+            case .banners: isDone = relays.contains { $0.banners != .notAsked }
+            }
+            if isDone { return Step(step: step, state: .done) }
+            if state.skipped.contains(step) { return Step(step: step, state: .skipped) }
+            // Banners belong to a relay, so with none there is nothing to ask now.
+            if hasNow || (step == .banners && relays.isEmpty) { return Step(step: step, state: .later) }
+            hasNow = true
+            return Step(step: step, state: .now)
+        }
+    }
+}

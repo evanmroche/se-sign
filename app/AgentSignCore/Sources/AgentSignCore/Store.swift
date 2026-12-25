@@ -242,10 +242,15 @@ public enum Store {
 
     // MARK: Setup
 
-    /// The owner finished or skipped the first start.
-    public static var setupDone: Bool {
-        get { defaults?.object(forKey: "setupDone") != nil }
-        set { newValue ? defaults?.set("yes", forKey: "setupDone") : defaults?.removeObject(forKey: "setupDone") }
+    /// Nil: this version never started here.
+    public static var setup: SetupState? {
+        get { get("setup", SetupState.self) }
+        set { set("setup", newValue) }
+    }
+
+    /// Opens the setup on a new iPhone. An install that has keys or a relay already does not need it.
+    public static func startSetup(hasKeys: Bool) {
+        if setup == nil { setup = SetupState(isOpen: !hasKeys && relays.isEmpty) }
     }
 
     /// The key that a replacement still has to delete, by key name (`Keys.create`).

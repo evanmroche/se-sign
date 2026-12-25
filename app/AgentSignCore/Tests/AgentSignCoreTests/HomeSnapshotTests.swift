@@ -172,19 +172,44 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(Self.ready { $0.relays = [] }.statusLine, "Ann’s iPhone, no relays")
     }
 
-    func testTheFirstStart() {
-        func step(_ change: (inout HomeSnapshot) -> Void) -> HomeSnapshot.SetupStep? {
+    func testTheSetup() {
+        func setup(_ skipped: Set<SetupStep>, _ change: (inout HomeSnapshot) -> Void) -> SetupModel? {
             Self.ready {
-                $0.setupDone = false
+                $0.setupState = SetupState(isOpen: true, skipped: skipped)
                 change(&$0)
             }.setup
         }
-        XCTAssertEqual(step { ($0.keys, $0.relays) = (PhoneKeys(), []) }, .keys)
-        XCTAssertEqual(step { $0.relays = [] }, .pair)
-        XCTAssertEqual(step { $0.relays = [Self.relay("vm") { $0.banners = .notAsked }] }, .banners)
-        XCTAssertNil(step { $0.relays = [Self.relay("vm") { $0.banners = .off }] })
-        XCTAssertNil(step { $0.relays = [Self.relay("vm") { $0.banners = .notPossible }] }, "there is nothing to choose")
-        XCTAssertNil(Self.ready { $0.relays = [] }.setup, "it does not come back")
+        let new: (inout HomeSnapshot) -> Void = { ($0.keys, $0.relays) = (PhoneKeys(), []) }
+        let asked: (inout HomeSnapshot) -> Void = { $0.relays = [Self.relay("vm") { $0.banners = .notAsked }] }
+        XCTAssertEqual(setup([], new)?.steps.map(\.state), [.now, .later, .later])
+        XCTAssertEqual(setup([.keys], new)?.steps.map(\.state), [.skipped, .now, .later])
+        XCTAssertEqual(setup([]) { $0.relays = [] }?.current, .pair)
+        XCTAssertNil(setup([.pair]) { $0.relays = [] }?.current, "no relay, so nothing to ask about banners")
+        XCTAssertEqual(setup([], asked)?.current, .banners)
+        XCTAssertNil(setup([.banners], asked)?.current)
+        for b in [BannerState.off, .notPossible, .on] {
+            XCTAssertEqual(setup([]) { $0.relays = [Self.relay("vm") { $0.banners = b }] }?.steps.map(\.state), [.done, .done, .done])
+        }
+        // A skipped step that is done later is done.
+        XCTAssertEqual(setup([.keys, .pair]) { _ in }?.steps[0].state, .done)
+        XCTAssertNil(Self.ready(new).setup, "a closed setup does not come back by itself")
+        XCTAssertEqual(SetupModel.keys.map(\.use).count, 3)
+    }
+
+    func testWhenTheSetupOpens() throws {
+        defer { Store.testDefaults = nil }
+        for (hasKeys, hasRelay, opens) in [(false, false, true), (true, false, false), (false, true, false)] {
+            Store.testDefaults = try XCTUnwrap(MemoryDefaults(suiteName: nil))
+            if hasRelay { Store.relays = [Self.relay("vm").relay] }
+            Store.startSetup(hasKeys: hasKeys)
+            XCTAssertEqual(Store.setup?.isOpen, opens)
+        }
+        // The app ended after the first step: the setup goes on at the next start.
+        Store.testDefaults = try XCTUnwrap(MemoryDefaults(suiteName: nil))
+        Store.startSetup(hasKeys: false)
+        Store.setup?.skipped = [.pair]
+        Store.startSetup(hasKeys: true)
+        XCTAssertEqual(Store.setup, SetupState(isOpen: true, skipped: [.pair]))
     }
 
     // MARK: Rows
@@ -397,10 +422,10 @@ final class HomeSnapshotTests: XCTestCase {
             $0.relays[1].status = status([.init(device: "mac-desk", version: "1.4.0+dev", seen: 1_799_999_900), .init(device: "a\nb")])
         }
         let d = VersionsModel(h).devices
-        XCTAssertEqual(d.map(\.version), ["", "1.4.0"])
-        XCTAssertEqual(d[1].name, "mac-desk")
+        XCTAssertEqual(d.map(\.version?.text), [nil, "1.4.0"])
+        XCTAssertEqual(d[1].name.text, "mac-desk")
         XCTAssertEqual(d[1].second, "Seen 07:58")
-        XCTAssertFalse(d[0].name.contains("\n"))
+        XCTAssertFalse(d[0].name.text.contains("\n"))
     }
 
     // MARK: Banners
