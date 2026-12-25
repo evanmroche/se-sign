@@ -90,7 +90,7 @@ struct UploadKeySheet: View {
                         FormField("Issuer ID", text: $form.issuer, mono: true, prompt: "From the page Integrations").focused($focus, equals: .issuer)
                         note(for: .issuer)
                     }
-                    NameText("This Mac encrypts the key. Only this Mac can open it. Delete the file after that."
+                    NameText("Delete the file when the key is added."
                         + (phone.sendsAlone ? " Each upload then needs your \(phone.opener) again." : "")).textRole(.value, color: Theme.Ink.secondary)
                     if let problem, ![.keyID, .issuer].contains(problem) { FieldNote(problem.text, isError: true) }
                 }

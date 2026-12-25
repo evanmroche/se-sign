@@ -30,12 +30,8 @@ struct PhoneSettings: View {
     var body: some View {
         Section {
             if phone.readable {
-                Picker("How the iPhone app gets there", selection: Binding { phone.testFlight } set: { problem = actions.setTestFlight($0) }) {
-                    way("TestFlight", "This Mac sends each version to Apple. You install it on the iPhone.").tag(true)
-                    way("This Mac installs it with Xcode", "For developers. It needs the cable or the same Wi-Fi.").tag(false)
-                }
-                .pickerStyle(.radioGroup)
-                .labelsHidden()
+                choice(true, "TestFlight", "This Mac sends each version to Apple. You install it on the iPhone.")
+                choice(false, "This Mac installs it with Xcode", "For developers. It needs the cable or the same Wi-Fi.")
             } else {
                 PhoneRow(.notice, "This Mac cannot read how to update the iPhone", "Correct the file phone-delivery.json, or delete it.") {
                     Button("Show in Finder") { actions.showUpdateFile(.delivery) }
@@ -44,9 +40,8 @@ struct PhoneSettings: View {
         } header: {
             Text("How the iPhone app gets there").textRole(.groupHeader)
         } footer: {
-            if phone.readable {
-                footer(phone.testFlight ? "Install the app from TestFlight over the one on the iPhone. Do not delete that one first: its keys go with it."
-                    : "An app from Xcode stops when its profile ends.")
+            if phone.readable, phone.testFlight {
+                footer("Install the app from TestFlight over the one on the iPhone. Do not delete that one first: its keys go with it.")
             }
         }
         .onAppear { actions.readPhone() }
@@ -61,29 +56,22 @@ struct PhoneSettings: View {
                     }
                 }
                 PhoneRow(phone.appNumber == nil ? .notice : .ok, "App",
-                         phone.appNumber.map { "Apple’s number for it is \($0)" } ?? "Put Apple’s number for it as AGENT_SIGN_APPLE_ID in ~/.config/agent-sign/build.env.") {}
+                         phone.appNumber.map { "Number \($0)" } ?? "Put Apple’s number for it as AGENT_SIGN_APPLE_ID in ~/.config/agent-sign/build.env.") {}
                 PhoneRow(signing.level, "Signing", signing.text) {}
             } header: {
                 Text("App Store Connect").textRole(.groupHeader)
             }
             Section {
                 Toggle(isOn: Binding { phone.sendsAlone } set: { $0 ? (sheets.open = .sendAlone) : turnOff() }) {
-                    way("Send without asking", sendText)
+                    way("Send without asking", phone.keyID == nil ? "Add an upload key first." : nil)
                 }
                 .tint(Theme.Switch.on)
                 .disabled(phone.keyID == nil || isBusy)
                 if let problem { FieldNote(problem, isError: true) }
-            } footer: {
-                footer("Agent Sign never submits to the App Store. You do that yourself in App Store Connect.")
             }
         } else if let problem {
             Section { FieldNote(problem, isError: true) }
         }
-    }
-
-    private var sendText: String {
-        if phone.keyID == nil { return "Add an upload key first." }
-        return phone.sendsAlone ? "New versions go to TestFlight by themselves." : "Each upload needs your \(phone.opener)."
     }
 
     private var signing: (level: StatusMark.Level, text: String) {
@@ -95,10 +83,24 @@ struct PhoneSettings: View {
         }
     }
 
-    private func way(_ title: String, _ second: String) -> some View {
+    private func choice(_ testFlight: Bool, _ title: String, _ second: String) -> some View {
+        Button {
+            if phone.testFlight != testFlight { problem = actions.setTestFlight(testFlight) }
+        } label: {
+            HStack(spacing: Theme.Size.leadGap) {
+                RadioMark(isOn: phone.testFlight == testFlight).frame(width: Theme.Size.leadColumn)
+                way(title, second).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(phone.testFlight == testFlight ? .isSelected : [])
+    }
+
+    private func way(_ title: String, _ second: String?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: title).textRole(.row)
-            NameText(second).textRole(.note)
+            if let second { NameText(second).textRole(.note) }
         }
     }
 
@@ -120,6 +122,20 @@ struct PhoneSettings: View {
         case .sendAlone: SendAloneSheet(turnOn: { await actions.setSendsAlone(true) })
         case .removeKey: RemoveKeySheet(remove: actions.removeUploadKey)
         }
+    }
+}
+
+/// The form of the system puts its own radio buttons at the right, in the system's color, and draws no ring.
+private struct RadioMark: View {
+    let isOn: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().fill(isOn ? Theme.Fill.accent : .clear)
+            if isOn { Circle().fill(Theme.Fill.onAccent).padding(5) } else { Circle().strokeBorder(Theme.controlBorder, lineWidth: 1.5) }
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
     }
 }
 

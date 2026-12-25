@@ -52,19 +52,21 @@ final class FleetTextTests: XCTestCase {
         let install = "./install.sh --mac"
         expect(.noSigners, .notice, "Updates are off", "The list of trusted signers is missing. Run this in the source folder:", nil, install)
         f.release = .unavailable
-        expect(.unavailable, .gray, "This Mac cannot update itself", "It was not installed from a release. Run this in the source folder:", nil, install)
+        expect(.unavailable, .notice, "This Mac cannot update itself", "It was not installed from a release. Run this in the source folder:", nil, install)
         f.release = .refused
         expect(.refused, .danger, "Update refused", "The newest version is not signed by a key you trust. Every part stays as it is. Do not install it by hand.", "Details")
         f.release = .rewritten
         expect(.rewritten, .danger, "Update refused", "The update history was rewritten. Every part stays as it is. Do not install it by hand.", "Details")
         f.release = .stopped
-        expect(.stopped, .notice, "Update 1.5.0 stopped", "No relay answers. Start one, or connect this Mac to its network. The update then goes on by itself.")
+        expect(.stopped, .notice, "Update 1.5.0 stopped", "No relay answers. Start one, or connect this Mac to its network.")
         f.release = .checkFailed(next: now + 21_540)
-        expect(.checkFailed, .notice, "Could not check for updates", "Agent Sign tries again at 15:40. Nothing changed.", "Try again")
+        expect(.checkFailed, .gray, "Could not check for updates", "Agent Sign tries again at 15:40.")
         f.release = .available
-        expect(.waiting, .gray, "Update 1.5.0: 0 of 4 done", "A request waits for your answer. The update goes on after it.")
+        expect(.waiting, .gray, "Update 1.5.0: 0 of 4 done", "It goes on after the open request.")
+        XCTAssertEqual(FleetText.line(f, time, hasRequest: true).sentence, "A request waits for your answer.")
+        XCTAssertEqual(FleetText.line(f, time, hasRequest: true).button, .showRequest)
         f.parts[0] = part(.relay)
-        expect(.running, .busy, "Update 1.5.0: 1 of 4 done", "Agent Sign still answers requests.")
+        expect(.running, .busy, "Update 1.5.0: 1 of 4 done", "")
         f.parts[1] = part(.macRelay)
         expect(.needsYou, .notice, "Update 1.5.0: 2 of 4 done", "This Mac needs Go to build its relay.")
         f.parts[2] = part(.mac)
@@ -74,7 +76,7 @@ final class FleetTextTests: XCTestCase {
         expect(.available, .plain, "Update 1.5.0 is ready", "Signed by a key you trust. 2 parts to update.", "Update everything")
         f.parts[2] = part(.mac)
         f.parts[3] = part(.phone, .needsYou, .behind)
-        expect(.behind, .gray, "1 part is behind", "iPhone is on 1.4.0. The newest release is 1.5.0.", "Update everything")
+        expect(.behind, .gray, "1 part is behind", "The newest release is 1.5.0.", "Update everything")
         f.parts[3] = part(.phone, .current, .expires) { $0.ends = self.now + 12 * 86_400 }
         expect(.profile, .notice, "The iPhone app ends soon", "It opens only until 27 Jan. Connect or unlock the iPhone.")
         f.parts[3] = part(.phone, .current, .signing) { $0.ends = self.now + 20 * 86_400 }
@@ -82,28 +84,31 @@ final class FleetTextTests: XCTestCase {
         f.notes = [.mismatch, .signers]
         expect(.mismatch, .notice, "Finish the update of this Mac", "The app and its update record do not agree. Run this in the source folder:", nil, install)
         f.notes = [.signers]
-        expect(.signers, .notice, "The trusted signers differ", "This version names other signing keys than this Mac trusts. This Mac keeps its own list.", "Details")
+        expect(.signers, .gray, "The trusted signers differ", "Updates still work. This version names other signing keys than this Mac trusts.", "Details")
         f.notes = []
-        expect(.signing, .notice, "Signing for TestFlight ends soon", "It ends on 4 Feb. After that, this Mac can send no version.")
+        expect(.signing, .notice, "Signing for TestFlight ends soon", "It ends on 4 Feb. After that, this Mac can send no version. Renew the certificate or the profile.")
         f.parts[3] = part(.phone)
         f.release = .notARelease
-        expect(.notARelease, .ok, "Everything is up to date (1.5.0)", "Newer work exists, but it is not a release yet.")
+        expect(.notARelease, .ok, "Everything is up to date (1.5.0)", "")
         f.release = .current
         expect(.done, .ok, "Everything is up to date (1.5.0)", "3 parts updated today, 09:32.")
         f.doneAt = now - 86_401
-        expect(.current, .ok, "Everything is up to date (1.5.0)", "Checked today, 09:30.")
+        expect(.current, .ok, "Everything is up to date (1.5.0)", "")
+        f.checkedAt = now - 86_401
+        expect(.current, .ok, "Everything is up to date (1.5.0)", "The last check was yesterday, 09:40.")
     }
 
     func testCheckingAndNotChecked() {
         let runs = fleet(part(.relay, .updating, .building)) { $0.release = .checking }
         XCTAssertEqual(line(runs).kind, .running, "a check does not hide an update")
         XCTAssertEqual(line(fleet { $0.release = .checking }).title, "Checking for updates")
-        XCTAssertEqual(line(fleet { $0.release = .checking }).sentence, "This Mac is on 1.4.0.")
         XCTAssertEqual(line(fleet { $0.release = .unchecked }).title, "Not checked yet")
+        XCTAssertEqual(line(fleet { $0.release = .unchecked }).sentence, "Click Check now to look for a release.")
+        XCTAssertEqual(line(fleet(part(.mac, .updating, .restarting))).sentence, "This Mac restarts now. This window comes back.")
         // The desk restarted itself: the saved state goes on.
         XCTAssertEqual(line(fleet(part(.phone, .waiting, .queued)) { $0.release = .unchecked }).kind, .running)
         XCTAssertEqual(line(fleet { $0.release = .unchecked; $0.doneAt = self.now - 60 }).kind, .done)
-        XCTAssertEqual(line(fleet { $0.release = .checkFailed(next: self.now - 1) }).sentence, "Nothing changed.", "a time that is over says nothing")
+        XCTAssertEqual(line(fleet { $0.release = .checkFailed(next: self.now - 1) }).sentence, "Agent Sign tries again by itself.", "a time that is over says nothing")
     }
 
     func testTheLineCountsMoreThanOne() {
@@ -113,7 +118,8 @@ final class FleetTextTests: XCTestCase {
         // With automatic updates off, nothing else could start the others.
         XCTAssertEqual(line(fleet(part(.relay, .needsYou, .off), part(.mac, .needsYou, .behind)) { $0.started = false }).button, .updateAll)
         XCTAssertEqual(line(fleet(part(.relay, .waiting, .away))).sentence, "vm is away. It updates when it answers again.")
-        XCTAssertEqual(line(fleet(part(.relay, .waiting, .away), part(.phone, .waiting, .locked))).sentence, "2 parts are left. They update when they are back.")
+        XCTAssertEqual(line(fleet(part(.relay, .waiting, .away), part(.phone, .waiting, .locked))).sentence, "2 parts are left. They go on by themselves.")
+        XCTAssertEqual(line(fleet(part(.phone, .waiting, .locked))).sentence, "The iPhone is left. It updates when you unlock it.")
         XCTAssertEqual(line(fleet(part(.relay, .needsYou, .error) { $0.unpaired = true })).tone, .danger)
         let ended = fleet(part(.phone, .needsYou, .ended) { $0.ends = self.now - 8 * 86_400 }) { $0.phone.testFlight = true }
         XCTAssertEqual(line(ended).text, "The iPhone app no longer opens. Its time ended on 7 Jan. Send a fresh copy.")
@@ -121,21 +127,30 @@ final class FleetTextTests: XCTestCase {
     }
 
     func testCounting() {
-        XCTAssertEqual(FleetText.count(fleet()), 0)
+        XCTAssertEqual(FleetText.count(fleet(), time), 0)
         XCTAssertNil(FleetText.bar(fleet()))
         // Only the owner submits to the App Store, so an iPhone with that version is done.
         let store = fleet(part(.phone, .waiting, .appStore))
         XCTAssertEqual(line(store).kind, .current)
-        XCTAssertEqual(FleetText.count(store), 0)
+        XCTAssertEqual(FleetText.count(store, time), 0)
         XCTAssertTrue(FleetText.allDone(store))
+        XCTAssertEqual(line(store).title, "Everything that this Mac updates is up to date (1.5.0)", "the iPhone runs another version")
+        XCTAssertEqual(line(fleet(part(.phone, .needsYou, .notChosen))).title, line(store).title)
+        // One number for each part that is behind or needs a person, and none for what nobody compared.
+        XCTAssertEqual(FleetText.count(fleet { $0.notes = [.startFile] }, time), 1)
+        XCTAssertEqual(FleetText.count(fleet { $0.notes = [.signers] }, time), 0, "there is nothing to do")
+        XCTAssertEqual(FleetText.count(fleet(part(.phone, .current, .signing)), time), 1)
+        XCTAssertEqual(FleetText.count(fleet(part(.relay, .waiting, .noRelease), part(.mac, .waiting, .unchecked)) { $0.release = .checkFailed(next: nil) }, time), 0)
+        XCTAssertEqual(FleetText.count(fleet(part(.mac, .needsYou, .behind)) { $0.release = .unavailable }, time), 1)
+        XCTAssertNil(FleetText.bar(FleetSnapshot(target: .init(commit: newest, release: "1.5.0"), parts: [part(.mac, .waiting, .unchecked)], started: true)))
         // One that this Mac does not update has no place in "2 of 3".
         XCTAssertEqual(line(fleet(part(.relay, .waiting, .away), part(.phone, .needsYou, .notChosen))).title, "Update 1.5.0: 2 of 3 done")
         // An app that ends counts beside Updates, and as done in the line.
         let ends = fleet(part(.phone, .needsYou, .expires))
-        XCTAssertEqual(FleetText.count(ends), 1)
+        XCTAssertEqual(FleetText.count(ends, time), 1)
         XCTAssertEqual(line(ends).kind, .profile)
         let f = fleet(part(.relay, .updating, .asked), part(.macRelay, .updating, .testing) { $0.step = .init(4, of: 4) }, part(.mac, .waiting, .queued))
-        XCTAssertEqual(FleetText.count(f), 3)
+        XCTAssertEqual(FleetText.count(f, time), 3)
         XCTAssertEqual(FleetText.bar(f), [0.08, 0.75, 0, 1])
         XCTAssertNil(FleetText.bar(fleet(part(.relay, .needsYou, .behind)) { $0.started = false }), "it did not begin")
         XCTAssertEqual(PartBar.segments([Double](repeating: 1, count: 6) + [Double](repeating: 0.5, count: 7)), [6.0 / 13])
@@ -148,7 +163,7 @@ final class FleetTextTests: XCTestCase {
     func testEachReasonHasItsRow() {
         let all: [(Plan.Reason, Plan.Kind, Plan.State, Bool, String, Tone)] = [
             (.noRelease, .relay, .waiting, false, "No release to compare with yet", .gray),
-            (.unchecked, .desk, .waiting, false, "Waits for a good check of the release", .gray),
+            (.unchecked, .desk, .waiting, false, "Not checked", .gray),
             (.queued, .macRelay, .waiting, false, "Waits for another step on this Mac", .gray),
             (.noRelay, .desk, .waiting, false, "Waits until a relay answers", .gray),
             (.behind, .relay, .needsYou, false, "Behind", .gray),
@@ -172,14 +187,14 @@ final class FleetTextTests: XCTestCase {
             (.away, .macRelay, .waiting, false, "Cannot reach. It updates when it answers again.", .gray),
             (.away, .macRelay, .needsYou, false, "Does not run on this Mac", .notice), (.away, .macRelay, .failed, false, "Does not run on this Mac", .notice),
             (.away, .phone, .waiting, false, "Connect or unlock your iPhone", .gray),
-            (.error, .relay, .needsYou, false, "Answered with an error", .notice),
+            (.error, .relay, .needsYou, false, "Answered with an error", .gray),
             (.local, .relay, .waiting, false, "The Mac that it runs on updates it", .gray),
             (.off, .relay, .needsYou, false, "Updates are off on this relay", .notice),
             (.unreadable, .relay, .needsYou, false, "Cannot read the state of its updater", .notice),
-            (.timeout, .relay, .failed, false, "No news for 45 minutes", .notice),
-            (.failed, .relay, .failed, false, "1.5.0 could not be installed", .notice), (.failed, .desk, .failed, false, "1.5.0 did not build", .notice),
-            (.failed, .phone, .failed, false, "The app did not build", .notice), (.failed, .phone, .failed, true, "The app did not get to TestFlight", .notice),
-            (.notInstalled, .phone, .failed, false, "The app could not be installed", .notice),
+            (.timeout, .relay, .failed, false, "No news for 45 minutes", .gray),
+            (.failed, .relay, .failed, false, "1.5.0 could not be installed", .gray), (.failed, .desk, .failed, false, "1.5.0 did not build", .gray),
+            (.failed, .phone, .failed, false, "The app did not build", .gray), (.failed, .phone, .failed, true, "The app did not get to TestFlight", .gray),
+            (.notInstalled, .phone, .failed, false, "The app could not be installed", .gray),
             (.wentBack, .relay, .failed, false, "1.5.0 did not start, so 1.4.0 is back", .notice), (.wentBack, .macRelay, .failed, false, "1.5.0 did not start, so 1.4.0 is back", .notice),
             (.wentBack, .desk, .failed, false, "1.5.0 did not start, so 1.4.0 is back", .notice),
             (.interrupted, .desk, .failed, false, "The update stopped in the middle. Tries again at 10:05.", .gray),
@@ -191,7 +206,7 @@ final class FleetTextTests: XCTestCase {
             (.notTrusted, .phone, .needsYou, false, "The iPhone does not trust this Mac", .notice), (.noDevMode, .phone, .needsYou, false, "Developer Mode is off", .notice),
             (.noXcode, .phone, .needsYou, false, "Xcode is missing on this Mac", .notice), (.noXcode, .phone, .needsYou, true, "TestFlight needs Xcode 26 or newer", .notice),
             (.noXcodeGen, .phone, .needsYou, true, "xcodegen is missing on this Mac", .notice), (.noSettings, .phone, .needsYou, true, "The build settings are not complete", .notice),
-            (.noIdentity, .phone, .needsYou, false, "Xcode has no signing certificate", .notice), (.notChosen, .phone, .needsYou, false, "This Mac does not update it", .gray),
+            (.noIdentity, .phone, .needsYou, false, "Xcode has no signing certificate", .notice), (.notChosen, .phone, .needsYou, false, "Runs 1.4.0. This Mac does not update it.", .gray),
             (.expires, .phone, .current, false, "The app opens only until 27 Jan", .notice), (.ended, .phone, .needsYou, true, "The app no longer opens", .danger),
             (.archiving, .phone, .updating, true, "Building, step 1 of 4", .busy), (.sending, .phone, .updating, true, "Sending to Apple, step 2 of 4", .busy),
             (.appleChecks, .phone, .updating, true, "Apple checks it, step 3 of 4", .busy), (.inTestFlight, .phone, .updating, true, "In TestFlight, step 4 of 4", .busy),
@@ -202,7 +217,7 @@ final class FleetTextTests: XCTestCase {
             (.agreement, .phone, .needsYou, true, "Apple waits for you", .notice), (.timeout, .phone, .failed, true, "Apple did not finish its check", .notice),
             (.signing, .phone, .needsYou, true, "The app cannot be signed for TestFlight", .notice),
             (.signing, .phone, .current, true, "Up to date. Signing for TestFlight ends on 4 Feb", .notice),
-            (.appStore, .phone, .waiting, true, "In TestFlight. The App Store has 1.4.0.", .gray),
+            (.appStore, .phone, .waiting, true, "Runs 1.4.0 from the App Store. 1.5.0 is in TestFlight.", .gray),
             (.badDelivery, .phone, .needsYou, true, "This Mac cannot read how to update the iPhone", .notice),
         ]
         for (reason, kind, state, testFlight, want, tone) in all {
@@ -227,13 +242,43 @@ final class FleetTextTests: XCTestCase {
         }
         XCTAssertEqual(words(.appleChecks, .updating) { $0.sent = self.now - 7200 }.tone, .busy)
         let slow = words(.appleChecks, .updating) { $0.sent = self.now - 7201 }
-        XCTAssertEqual([slow.state, slow.sentence], ["Apple still checks it", "It started at 07:40. This can take hours."])
+        XCTAssertEqual([slow.state, slow.sentence], ["Apple still checks it", "This can take hours."])
         XCTAssertEqual(words(.inTestFlight, .waiting) { $0.ready = self.now - 86_401 }.state, "The iPhone does not have 1.5.0 yet")
         XCTAssertEqual(words(.sent, .waiting) { $0.ready = self.now - 86_401 }.state, "The iPhone does not have 1.5.0 yet")
+        XCTAssertEqual(words(.inTestFlight, .waiting) { $0.ready = self.now - 86_401 }.tone, .notice, "a person must open TestFlight now")
+        XCTAssertEqual(words(.inTestFlight, .waiting) { $0.ready = self.now - 86_399 }.tone, .gray)
         // Gray, so the whole line goes gray too, and the check button works again.
         let f = fleet(part(.phone, .updating, .appleChecks) { $0.sent = self.now - 9000 }) { $0.phone.testFlight = true }
         XCTAssertEqual(line(f).kind, .left)
         XCTAssertEqual(line(f).sentence, "The iPhone is left. Apple still checks the app.")
+    }
+
+    /// Gray goes on by itself. Amber needs a person.
+    func testAFailedPartThatTriesAgainIsGray() {
+        for (kind, phase, testFlight) in [(PartSnapshot.Kind.relay, PartPhase.failed, false), (.relay, .timeout, false), (.macRelay, .failed, false), (.mac, .failed, false),
+                                          (.phone, .failed, false), (.phone, .failed, true), (.phone, .notInstalled, false)] {
+            func made(_ change: @escaping (inout PartSnapshot) -> Void) -> (FleetText.Row, FleetText.Line) {
+                let f = fleet(part(kind, .failed, phase, change)) { $0.phone.testFlight = testFlight }
+                return (FleetText.row(f.parts.first { $0.kind == kind }!, in: f, time), line(f))
+            }
+            let (gray, left) = made { $0.nextTry = self.now + 1440 }
+            XCTAssertEqual([gray.tone, left.tone], [.gray, .gray], "\(phase)")
+            XCTAssertTrue(left.sentence.hasSuffix("did not update. It tries again at 10:05."), left.sentence)
+            XCTAssertTrue(made { $0.nextTry = self.now - 1 }.1.sentence.hasSuffix("did not update. It tries again by itself."))
+            // Automatic updates are off, or the relay skips it.
+            let (amber, needs) = made { _ in }
+            XCTAssertEqual([amber.tone, needs.tone], [.notice, .notice], "\(phase)")
+            XCTAssertFalse(needs.sentence.contains("tries again"))
+            XCTAssertEqual(made { ($0.nextTry, $0.stopped) = (self.now + 9, true) }.0.tone, .notice)
+        }
+        XCTAssertEqual(row(part(.phone, .failed, .failed)).sentence, "The iPhone stays on 1.4.0 and works as before. Open Details for the reason, then click Try again.")
+    }
+
+    func testAnErrorOfARelayFirstWaits() {
+        let new = row(part(.relay, .needsYou, .error) { $0.troubleSince = self.now - 600 }), old = row(part(.relay, .needsYou, .error) { $0.troubleSince = self.now - 601 })
+        XCTAssertEqual([new.tone, old.tone], [.gray, .notice])
+        XCTAssertEqual([new.buttons.map(\.title), old.buttons.map(\.title)], [["Details"], ["Pair again…", "Details"]])
+        XCTAssertEqual(old.short, "vm answers with an error. Pair it again.")
     }
 
     func testAButtonFitsWhatTheEngineCanDo() {
@@ -322,7 +367,7 @@ final class FleetTextTests: XCTestCase {
         XCTAssertNil(command { $0.release = .rewritten })
         XCTAssertNil(command { $0.target = nil })
         for bad in ["", "abc", newest.uppercased(), newest + "\n", "\(newest.dropLast(2));x"] { XCTAssertNil(command { $0.target?.commit = bad }, bad) }
-        XCTAssertEqual(row(part(.relay, .needsYou, .off)) { $0.checked = false }.sentence, "Only its owner can turn them on. Click Check now first.")
+        XCTAssertEqual(row(part(.relay, .needsYou, .off)) { $0.checked = false }.sentence, "Click Check now first.")
         XCTAssertEqual(command { $0.repo = "https://git.example.com/a/b.git" }, "sudo agent-sign-update enable \(newest) --repo https://git.example.com/a/b.git")
         for bad in ["https://a.example/x;reboot", "https://user:pw@a.example/x", "http://a.example/x", "/home/me/x", "https://a.example/$(id)", "https://a.example/a b"] {
             XCTAssertNil(command { $0.repo = bad }, bad)
@@ -367,12 +412,11 @@ final class FleetTextTests: XCTestCase {
         XCTAssertEqual(row(part(.relay, .failed, .wentBack) { $0.version = "" }).state, "1.5.0 did not start, so the old version is back")
     }
 
+    /// It explains nothing. It only says what the switch does not do.
     func testTheSwitch() {
-        XCTAssertEqual(FleetText.automatic(fleet { $0.automatic = false }), "Nothing starts by itself. This page still shows what is behind.")
-        XCTAssertTrue(FleetText.automatic(fleet()).hasPrefix("For the relays, this Mac and the iPhone. Checks every 6 hours."))
-        XCTAssertTrue(FleetText.automatic(fleet { $0.phone.testFlight = true }).hasPrefix("For the relays and this Mac. The iPhone app waits for your Touch ID."))
-        XCTAssertTrue(FleetText.automatic(fleet { $0.phone = .init(testFlight: true, usesPassword: true) }).contains("your login password"))
-        XCTAssertTrue(FleetText.automatic(fleet { $0.phone = .init(testFlight: true, sendsAlone: true) }).hasPrefix("For the relays, this Mac and the iPhone."))
+        for f in [fleet(), fleet { $0.automatic = false }, fleet { $0.phone = .init(testFlight: true, sendsAlone: true) }] { XCTAssertNil(FleetText.automatic(f)) }
+        XCTAssertEqual(FleetText.automatic(fleet { $0.phone.testFlight = true }), "The iPhone app still waits for your Touch ID.")
+        XCTAssertEqual(FleetText.automatic(fleet { $0.phone = .init(testFlight: true, usesPassword: true) }), "The iPhone app still waits for your login password.")
     }
 
     // MARK: Other places
@@ -381,6 +425,7 @@ final class FleetTextTests: XCTestCase {
         func notice(_ f: FleetSnapshot) -> FleetText.Notice? { FleetText.notice(f, time) }
         XCTAssertNil(notice(fleet()))
         XCTAssertNil(notice(fleet { $0.release = .checkFailed(next: nil) }), "it tries again by itself")
+        XCTAssertNil(notice(fleet { $0.notes = [.signers] }), "there is nothing to do")
         let runs = fleet(part(.macRelay, .updating, .building) { $0.step = .init(2, of: 4) })
         XCTAssertEqual(notice(runs), .init(kind: .running, tone: .busy, title: "Update 1.5.0: 3 of 4 done", second: "mini: building, step 2 of 4", part: "rk2"))
         XCTAssertEqual(notice(fleet { $0.doneAt = self.now - 60; $0.doneParts = 1 })?.second, "1 part updated today, 09:40.")

@@ -260,6 +260,7 @@ extension FleetSnapshot {
             parts[i].lastAnswer = r.lastAnswer
             guard away.contains(parts[i].id), let trouble = r.fault?.trouble(relay: parts[i].name) else { continue }
             parts[i].unpaired = trouble == .unpaired
+            parts[i].troubleSince = r.fault?.since
             parts[i].trouble = CardText.trouble(trouble, relay: parts[i].name, .mac).fact
             if trouble == .relayIsNewer, newerRelay == nil { newerRelay = parts[i].name }
         }

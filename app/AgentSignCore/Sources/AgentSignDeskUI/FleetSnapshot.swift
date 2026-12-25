@@ -192,6 +192,8 @@ public struct PartSnapshot: Equatable, Identifiable {
     public var unpaired = false
     public var lastAnswer: Date?
     public var trouble: String?
+    /// Since when it does not answer well.
+    public var troubleSince: Date?
     /// The engine's own text, for the details only. It can hold words of a relay: never build a
     /// title, a button, or a command from it.
     public var rawReason: String
