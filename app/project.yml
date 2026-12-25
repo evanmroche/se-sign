@@ -1,127 +1,209 @@
-# SE Sign: the iOS app. Build it with ./build.sh, which reads the per-developer values from
-# ~/.config/se-sign/build.env and exports them for XcodeGen (${VAR} below). See build.env.example.
+# Agent Sign: the iOS app. Build it with ./build.sh, which reads the per-developer values from
+# ~/.config/agent-sign/build.env and exports them for XcodeGen (${VAR} below). See build.env.example.
 # The wire contract with the relay is ../docs/design.md.
-name: SESign
+name: AgentSign
 options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
+# Debug and Release are signed for development. Store is only for App Store Connect (build.sh archive).
+configs:
+  Debug: debug
+  Release: release
+  Store: release
 packages:
-  SESignCore:
-    path: SESignCore
+  AgentSignCore:
+    path: AgentSignCore
 settings:
   base:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: ${SESIGN_TEAM_ID}
+    DEVELOPMENT_TEAM: ${AGENT_SIGN_TEAM_ID}
+    # The release text of the source. build.sh sets it, the marketing version, and the commit.
+    AGENT_SIGN_RELEASE: dev
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
+    # The full commit of the source, for the version that the app sends to the relays. A build
+    # from a checked release sets it on the xcodebuild command line, with MARKETING_VERSION.
+    AGENT_SIGN_COMMIT: dev
+    # The Unix time of the build. build.sh sets it.
+    AGENT_SIGN_BUILT: "0"
 targets:
-  SESign:
+  AgentSign:
     type: application
     platform: iOS
     sources: [App]
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: SE Sign
+        CFBundleDisplayName: Agent Sign
         # Background pushes clear a banner whose request ended on another device or expired.
         UIBackgroundModes: [remote-notification]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AgentSignCommit: $(AGENT_SIGN_COMMIT)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSFaceIDUsageDescription: SE Sign uses Face ID to approve each signature.
-        SESignKeychainGroup: $(AppIdentifierPrefix)${SESIGN_BUNDLE_ID}
-        SESignAppGroup: ${SESIGN_APP_GROUP}
-        SESignKeyPrefix: ${SESIGN_KEY_PREFIX}
-        SESignAPNSEnv: $(SESIGN_APNS_ENV)
+        NSFaceIDUsageDescription: Agent Sign uses Face ID to approve each signature.
+        NSCameraUsageDescription: Agent Sign reads the pairing code of your relay with the camera. It keeps no picture.
+        # In the app only: the extensions share the permission of the app.
+        NSLocalNetworkUsageDescription: Agent Sign connects to your own relay when it is on your local network.
+        # The app signs, hashes, and uses HTTPS with the libraries of iOS only.
+        ITSAppUsesNonExemptEncryption: false
+        AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
+        AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
+        AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
+        AgentSignRelease: $(AGENT_SIGN_RELEASE)
+        AgentSignBuilt: $(AGENT_SIGN_BUILT)
+        AgentSignAPNSEnv: $(AGENT_SIGN_APNS_ENV)
         CFBundleURLTypes:
-          - CFBundleURLName: ${SESIGN_BUNDLE_ID}.pair
-            CFBundleURLSchemes: ["${SESIGN_URL_SCHEME}"]
+          - CFBundleURLName: ${AGENT_SIGN_BUNDLE_ID}.pair
+            CFBundleURLSchemes: ["${AGENT_SIGN_URL_SCHEME}"]
     entitlements:
-      path: App/SESign.entitlements
+      path: App/AgentSign.entitlements
       properties:
-        aps-environment: $(SESIGN_APNS_ENV)
+        aps-environment: $(AGENT_SIGN_APNS_ENV)
         com.apple.developer.usernotifications.time-sensitive: true
         keychain-access-groups:
-          - $(AppIdentifierPrefix)${SESIGN_BUNDLE_ID}
+          - $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         com.apple.security.application-groups:
-          - ${SESIGN_APP_GROUP}
+          - ${AGENT_SIGN_APP_GROUP}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ${SESIGN_BUNDLE_ID}
+        PRODUCT_BUNDLE_IDENTIFIER: ${AGENT_SIGN_BUNDLE_ID}
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        SESIGN_APNS_ENV: development
+        AGENT_SIGN_APNS_ENV: development
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
       configs:
-        Release:
-          SESIGN_APNS_ENV: production
+        Store:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: ${AGENT_SIGN_PROFILE_APP}
+          # Only this signing has Apple's production push.
+          AGENT_SIGN_APNS_ENV: production
     dependencies:
-      - package: SESignCore
-      - target: SESignService
-      - target: SESignContent
-  SESignService:
+      - package: AgentSignCore
+      - target: AgentSignService
+      - target: AgentSignContent
+  AgentSignService:
     type: app-extension
     platform: iOS
     sources: [Service]
     info:
       path: Service/Info.plist
       properties:
-        CFBundleDisplayName: SE Sign Service
+        CFBundleDisplayName: Agent Sign Service
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        SESignKeychainGroup: $(AppIdentifierPrefix)${SESIGN_BUNDLE_ID}
-        SESignAppGroup: ${SESIGN_APP_GROUP}
-        SESignKeyPrefix: ${SESIGN_KEY_PREFIX}
+        AgentSignCommit: $(AGENT_SIGN_COMMIT)
+        AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
+        AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
+        AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
+        AgentSignRelease: $(AGENT_SIGN_RELEASE)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
     entitlements:
-      path: Service/SESignService.entitlements
+      path: Service/AgentSignService.entitlements
       properties:
         keychain-access-groups:
-          - $(AppIdentifierPrefix)${SESIGN_BUNDLE_ID}
+          - $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         com.apple.security.application-groups:
-          - ${SESIGN_APP_GROUP}
+          - ${AGENT_SIGN_APP_GROUP}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ${SESIGN_BUNDLE_ID}.service
+        PRODUCT_BUNDLE_IDENTIFIER: ${AGENT_SIGN_BUNDLE_ID}.service
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+      configs:
+        Store:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: ${AGENT_SIGN_PROFILE_SERVICE}
     dependencies:
-      - package: SESignCore
+      - package: AgentSignCore
       - sdk: UserNotifications.framework
-  SESignContent:
+  AgentSignContent:
     type: app-extension
     platform: iOS
     sources: [Content]
     info:
       path: Content/Info.plist
       properties:
-        CFBundleDisplayName: SE Sign Content
+        CFBundleDisplayName: Agent Sign Content
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSFaceIDUsageDescription: SE Sign uses Face ID to approve each signature.
-        SESignKeychainGroup: $(AppIdentifierPrefix)${SESIGN_BUNDLE_ID}
-        SESignAppGroup: ${SESIGN_APP_GROUP}
-        SESignKeyPrefix: ${SESIGN_KEY_PREFIX}
+        AgentSignCommit: $(AGENT_SIGN_COMMIT)
+        NSFaceIDUsageDescription: Agent Sign uses Face ID to approve each signature.
+        AgentSignKeychainGroup: $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
+        AgentSignAppGroup: ${AGENT_SIGN_APP_GROUP}
+        AgentSignKeyPrefix: ${AGENT_SIGN_KEY_PREFIX}
+        AgentSignRelease: $(AGENT_SIGN_RELEASE)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController
           NSExtensionAttributes:
-            UNNotificationExtensionCategory: SIGN_REQUEST
-            UNNotificationExtensionInitialContentSizeRatio: 1.0
+            # DEMO_REQUEST: the sample banner of the demo, which the app makes itself.
+            UNNotificationExtensionCategory: [SIGN_REQUEST, DEMO_REQUEST]
+            UNNotificationExtensionInitialContentSizeRatio: 1.2
             UNNotificationExtensionUserInteractionEnabled: true
             UNNotificationExtensionDefaultContentHidden: true
     entitlements:
-      path: Content/SESignContent.entitlements
+      path: Content/AgentSignContent.entitlements
       properties:
         keychain-access-groups:
-          - $(AppIdentifierPrefix)${SESIGN_BUNDLE_ID}
+          - $(AppIdentifierPrefix)${AGENT_SIGN_BUNDLE_ID}
         com.apple.security.application-groups:
-          - ${SESIGN_APP_GROUP}
+          - ${AGENT_SIGN_APP_GROUP}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ${SESIGN_BUNDLE_ID}.content
+        PRODUCT_BUNDLE_IDENTIFIER: ${AGENT_SIGN_BUNDLE_ID}.content
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+      configs:
+        Store:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: ${AGENT_SIGN_PROFILE_CONTENT}
     dependencies:
-      - package: SESignCore
+      - package: AgentSignCore
       - sdk: UserNotificationsUI.framework
       - sdk: UserNotifications.framework
+  # The pictures and checks of the samples (build.sh ui). No other build makes it.
+  AgentSignUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+      # The list of the states. The tests do not link the package.
+      - path: AgentSignCore/Sources/AgentSignCore/Samples/SampleState.swift
+        group: UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${AGENT_SIGN_BUNDLE_ID}.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: AgentSign
+schemes:
+  AgentSign:
+    build:
+      targets:
+        AgentSign: all
+    archive:
+      config: Store
+  AgentSignUITests:
+    build:
+      targets:
+        AgentSign: [test]
+        AgentSignUITests: [test]
+    test:
+      config: Debug
+      targets: [AgentSignUITests]

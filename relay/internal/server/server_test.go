@@ -30,7 +30,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/caller"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 type syncBuf struct {
@@ -121,17 +122,17 @@ func authorizedLine(pub ssh.PublicKey, comment string) string {
 }
 
 func x963(k *ecdsa.PublicKey) string {
-	b := make([]byte, 65)
-	b[0] = 4
-	k.X.FillBytes(b[1:33])
-	k.Y.FillBytes(b[33:])
+	b, err := k.Bytes()
+	if err != nil {
+		panic(err)
+	}
 	return base64.StdEncoding.EncodeToString(b)
 }
 
 func (h *harness) pairBody(code string) []byte {
 	return h.pairBodyKeys(code, map[string]string{
-		"login": authorizedLine(h.loginPub, "iphone-se-sign-login"),
-		"git":   authorizedLine(h.gitPub, "iphone-se-sign-git"),
+		"login": authorizedLine(h.loginPub, "iphone-agent-sign-login"),
+		"git":   authorizedLine(h.gitPub, "iphone-agent-sign-git"),
 	})
 }
 
@@ -154,7 +155,7 @@ func (h *harness) newLink() (ed25519.PublicKey, string) {
 		h.t.Fatal(err)
 	}
 	u, err := url.Parse(link)
-	if err != nil || u.Scheme != "sesign" || u.Host != "pair" {
+	if err != nil || u.Scheme != "agentsign" || u.Host != "pair" {
 		h.t.Fatalf("bad link %q", link)
 	}
 	q := u.Query()
@@ -176,9 +177,12 @@ func (h *harness) pair() {
 	if st != 200 {
 		h.t.Fatalf("pair: %d %s", st, body)
 	}
-	var r map[string]string
+	var r struct {
+		Relay, RK string
+		Protocol  int
+	}
 	json.Unmarshal(body, &r)
-	if r["relay"] != "test-relay" || r["rk"] != RK(key) {
+	if r.Relay != "test-relay" || r.RK != RK(key) || r.Protocol != 1 {
 		h.t.Fatalf("pair response %s", body)
 	}
 }
@@ -187,6 +191,8 @@ type authOpts struct {
 	key   *ecdsa.PrivateKey
 	time  int64
 	nonce string
+	// rk is the relay that the call is for, and version what the device says it runs.
+	rk, version string
 }
 
 func (h *harness) headers(method, path string, body []byte, o authOpts) http.Header {
@@ -201,18 +207,25 @@ func (h *harness) headers(method, path string, body []byte, o authOpts) http.Hea
 		rand.Read(n)
 		o.nonce = base64.RawURLEncoding.EncodeToString(n)
 	}
+	if o.rk == "" {
+		o.rk = h.s.RK()
+	}
+	if o.version == "" {
+		o.version = "1.0.0+dev"
+	}
 	ts := strconv.FormatInt(o.time, 10)
 	bs := sha256.Sum256(body)
-	msg := "se-sign-phone-v1\n" + method + "\n" + path + "\n" + ts + "\n" + o.nonce + "\n" + hex.EncodeToString(bs[:])
+	msg := "agent-sign-phone-v1\n" + o.rk + "\n" + method + "\n" + path + "\n" + ts + "\n" + o.nonce + "\n" + o.version + "\n" + hex.EncodeToString(bs[:])
 	sum := sha256.Sum256([]byte(msg))
 	der, err := ecdsa.SignASN1(rand.Reader, o.key, sum[:])
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	hd := http.Header{}
-	hd.Set("SE-Sign-Time", ts)
-	hd.Set("SE-Sign-Nonce", o.nonce)
-	hd.Set("SE-Sign-Auth", base64.StdEncoding.EncodeToString(der))
+	hd.Set("Agent-Sign-Time", ts)
+	hd.Set("Agent-Sign-Nonce", o.nonce)
+	hd.Set("Agent-Sign-Version", o.version)
+	hd.Set("Agent-Sign-Auth", base64.StdEncoding.EncodeToString(der))
 	return hd
 }
 
@@ -232,7 +245,7 @@ func (h *harness) raw(method, path string, body []byte, hd http.Header) (int, []
 	if resp.Header.Get("Content-Type") != "application/json" {
 		h.t.Fatalf("%s %s: content type %q", method, path, resp.Header.Get("Content-Type"))
 	}
-	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("SE-Sign-Signature"))
+	sig, err := base64.StdEncoding.DecodeString(resp.Header.Get("Agent-Sign-Signature"))
 	if err != nil {
 		h.t.Fatalf("%s %s: no signature header", method, path)
 	}
@@ -240,7 +253,7 @@ func (h *harness) raw(method, path string, body []byte, hd http.Header) (int, []
 	if pub == nil {
 		pub = h.s.PublicKey()
 	}
-	if !ed25519.Verify(pub, []byte("se-sign-relay-v1\n"+path+"\n"+string(b)), sig) {
+	if !ed25519.Verify(pub, []byte("agent-sign-relay-v1\n"+path+"\n"+string(b)), sig) {
 		h.t.Fatalf("%s %s: relay signature does not verify", method, path)
 	}
 	return resp.StatusCode, b
@@ -358,8 +371,8 @@ func TestAgentProtocol(t *testing.T) {
 		t.Fatalf("list: %v %v", keys, err)
 	}
 	// Sorted by name: git, then login.
-	if !bytes.Equal(keys[0].Blob, h.gitPub.Marshal()) || keys[0].Comment != "iphone-se-sign-git" ||
-		!bytes.Equal(keys[1].Blob, h.loginPub.Marshal()) || keys[1].Comment != "iphone-se-sign-login" {
+	if !bytes.Equal(keys[0].Blob, h.gitPub.Marshal()) || keys[0].Comment != "iphone-agent-sign-git" ||
+		!bytes.Equal(keys[1].Blob, h.loginPub.Marshal()) || keys[1].Comment != "iphone-agent-sign-login" {
 		t.Fatalf("keys: %+v", keys)
 	}
 	if err := c.Add(agent.AddedKey{PrivateKey: p256(t)}); err == nil {
@@ -418,6 +431,8 @@ func TestSessionBindAndLogin(t *testing.T) {
 	if _, err := c.Extension(extSessionBind, []byte("junk")); err == nil {
 		t.Fatal("junk bind accepted")
 	}
+	// A refused bind spoils its connection (see TestRefusedBindStopsSignatures), so start again.
+	c = h.client()
 	resp, err := c.Extension(extSessionBind, bindContents(t, hostKey, sessID, sessID, true))
 	if err != nil || len(resp) != 1 || resp[0] != agentSuccess {
 		t.Fatalf("good bind: %v %v", resp, err)
@@ -549,7 +564,7 @@ func TestPhoneAuth(t *testing.T) {
 	if st, _ := h.raw("GET", path, nil, stale); st != 401 {
 		t.Fatalf("stale time: %d", st)
 	}
-	future := h.headers("GET", path, nil, authOpts{time: time.Now().Unix() + 121})
+	future := h.headers("GET", path, nil, authOpts{time: time.Now().Unix() + 130})
 	if st, _ := h.raw("GET", path, nil, future); st != 401 {
 		t.Fatalf("future time: %d", st)
 	}
@@ -581,9 +596,7 @@ func TestPhoneAuth(t *testing.T) {
 	if st, _ := h.do("GET", "/v1/requests/AAAAAAAAAAAAAAAAAAAAAA", nil); st != 404 {
 		t.Fatalf("unknown id: %d", st)
 	}
-	if st, _ := h.do("GET", "/v1/nothing", nil); st != 404 {
-		t.Fatalf("unknown path: %d", st)
-	}
+	// TestUnknownPathIsNotSigned covers a path that the API does not have.
 	if st, _ := h.do("DELETE", "/v1/requests", nil); st != 405 {
 		t.Fatalf("wrong method: %d", st)
 	}
@@ -678,7 +691,7 @@ func TestUnpairAndControl(t *testing.T) {
 		}
 		return r
 	}
-	if r := call("pair"); !r.OK || !strings.HasPrefix(r.Link, "sesign://pair?v=1&name=test-relay&url=https%3A%2F%2Fsigner.test&key=") {
+	if r := call("pair"); !r.OK || !strings.HasPrefix(r.Link, "agentsign://pair?v=1&name=test-relay&url=https%3A%2F%2Fsigner.test&key=") {
 		t.Fatalf("pair: %+v", r)
 	}
 	if r := call("bogus"); r.OK {
@@ -787,9 +800,106 @@ func TestGitPayloadRemote(t *testing.T) {
 		h.answer(r.ID, false, "")
 		waitResult(t, ch)
 	}
-	// Bytes after the remote are refused.
-	if _, err := c.Extension(extPayload, ssh.Marshal(struct{ P, R, X []byte }{[]byte("p"), []byte("r"), []byte("x")})); err == nil {
-		t.Fatal("trailing bytes accepted")
+	// Bytes after the objects are refused, and so is a string that is cut off.
+	good := ssh.Marshal(struct{ P, R, O []byte }{[]byte("p"), []byte("r"), []byte("o")})
+	for name, b := range map[string][]byte{
+		"trailing string": sshwire.AppendString(bytes.Clone(good), []byte("x")), "trailing byte": append(bytes.Clone(good), 0),
+		"short objects": good[:len(good)-1], "short length": good[:len(good)-3],
+	} {
+		if _, err := c.Extension(extPayload, b); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+}
+
+// Git objects can come after the remote. The relay passes them on as they are, for this payload
+// and this uid only, and a push never has them.
+func TestGitPayloadObjects(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	c := h.client()
+	ask := func(payload []byte) Request {
+		data := sshsigData(payload)
+		ch := asyncSign(c, h.gitPub, data)
+		r := h.waitPending(1)[0]
+		h.answer(r.ID, false, "")
+		waitResult(t, ch)
+		if r.Payload == nil {
+			t.Fatal("the payload is lost")
+		}
+		return r
+	}
+	send := func(payload, objects []byte) {
+		resp, err := c.Extension(extPayload, ssh.Marshal(struct{ P, R, O []byte }{payload, nil, objects}))
+		if err != nil || resp[0] != agentSuccess {
+			t.Fatalf("payload: %v %v", resp, err)
+		}
+	}
+	junk := []byte("tree 3\x00\xff\x00\n not a git object")
+	for _, tc := range []struct {
+		name    string
+		objects []byte
+		want    bool
+	}{
+		{"any bytes", junk, true},
+		{"none", nil, false},
+		{"the most", bytes.Repeat([]byte{7}, maxObjects), true},
+		{"too large", make([]byte, maxObjects+1), false},
+	} {
+		payload := []byte("tree 1234\n\n" + tc.name + "\n")
+		send(payload, tc.objects)
+		r := ask(payload)
+		if (r.Objects != nil) != tc.want || (tc.want && *r.Objects != base64.StdEncoding.EncodeToString(tc.objects)) {
+			t.Fatalf("%s: wrong objects", tc.name)
+		}
+		if r.Remote != nil {
+			t.Fatalf("%s: remote %q from an empty one", tc.name, *r.Remote)
+		}
+	}
+	// The largest payload with the largest objects still fits into one message.
+	send(make([]byte, maxPayload), make([]byte, maxObjects))
+
+	// Another payload gets no objects of the first one, and the last message about a payload counts.
+	a, b := []byte("tree a\n"), []byte("tree b\n")
+	send(a, junk)
+	send(b, nil)
+	if ask(a).Objects == nil || ask(b).Objects != nil {
+		t.Fatal("the objects are not bound to their payload")
+	}
+	send(a, nil)
+	if ask(a).Objects != nil {
+		t.Fatal("old objects stayed")
+	}
+	if strings.Contains(h.logs.String(), "not a git object") {
+		t.Fatal("the log holds the objects")
+	}
+}
+
+// Only the newest payloads of a uid keep their objects. The older ones stay without them.
+func TestGitObjectsPerUID(t *testing.T) {
+	s := &Server{payloads: map[uint32]map[[sha512.Size]byte]payloadEntry{}}
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	put := func(uid uint32, name string) {
+		now = now.Add(time.Millisecond)
+		st := &agentConn{caller: caller.Info{UID: uid}}
+		if r := s.storePayload(st, ssh.Marshal(struct{ P, R, O []byte }{[]byte(name), nil, []byte("o")})); r[0] != agentSuccess {
+			t.Fatal("refused")
+		}
+	}
+	has := func(uid uint32, name string) bool { return s.payloads[uid][sha512.Sum512([]byte(name))].objects != nil }
+	put(1, "other uid")
+	for i := range maxObjectsUID + 2 {
+		put(0, strconv.Itoa(i))
+	}
+	put(0, strconv.Itoa(maxObjectsUID+1)) // the same one again takes no other's place
+	for i := range maxObjectsUID + 2 {
+		if has(0, strconv.Itoa(i)) != (i >= 2) {
+			t.Errorf("payload %d: objects %v", i, has(0, strconv.Itoa(i)))
+		}
+	}
+	if len(s.payloads[0]) != maxObjectsUID+2 || !has(1, "other uid") {
+		t.Fatal("a payload is lost")
 	}
 }
 
@@ -843,8 +953,9 @@ func TestRateLimit(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
-	if notes != 1 {
-		t.Fatalf("ntfy messages: %d, want 1", notes)
+	// One for the first uid's own cap, and one for the total cap.
+	if notes != 2 {
+		t.Fatalf("ntfy messages: %d, want 2", notes)
 	}
 }
 
@@ -917,16 +1028,16 @@ func TestAnyKeyName(t *testing.T) {
 	work := p256(t)
 	workPub, _ := ssh.NewPublicKey(&work.PublicKey)
 	body := h.pairBodyKeys(code, map[string]string{
-		"login": authorizedLine(h.loginPub, "iphone-se-sign-login"),
-		"git":   authorizedLine(h.gitPub, "iphone-se-sign-git"),
-		"work":  authorizedLine(workPub, "iphone-se-sign-work"),
+		"login": authorizedLine(h.loginPub, "iphone-agent-sign-login"),
+		"git":   authorizedLine(h.gitPub, "iphone-agent-sign-git"),
+		"work":  authorizedLine(workPub, "iphone-agent-sign-work"),
 	})
 	if st, b := h.raw("POST", "/v1/pair", body, nil); st != 200 {
 		t.Fatalf("pair: %d %s", st, b)
 	}
 	c := h.client()
 	keys, err := c.List()
-	if err != nil || len(keys) != 3 || keys[2].Comment != "iphone-se-sign-work" || !bytes.Equal(keys[2].Blob, workPub.Marshal()) {
+	if err != nil || len(keys) != 3 || keys[2].Comment != "iphone-agent-sign-work" || !bytes.Equal(keys[2].Blob, workPub.Marshal()) {
 		t.Fatalf("list: %v %v", keys, err)
 	}
 	data := []byte("work data")

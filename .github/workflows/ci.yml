@@ -1,0 +1,322 @@
+# Every check of this repo. It runs for each push and each pull request, with no path filter. The
+# last job, "check", passes only when every other job passes: make that one the required check.
+# It has no secrets, and it publishes nothing. No cache is shared between runs.
+name: ci
+on:
+  push:
+    # Dependabot's branches get the pull request run.
+    branches-ignore: ["dependabot/**"]
+  pull_request:
+  schedule:
+    # Once a week: new advisories, new base images for the end to end test, and longer fuzzing.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # On main, each commit has a group of its own, so a newer push cancels neither its run nor its
+  # place in the queue. On other refs, only the newest commit matters.
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+defaults:
+  run:
+    shell: bash
+env:
+  GOTOOLCHAIN: local
+  STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
+  ACTIONLINT: github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+  SHELLCHECK_VERSION: v0.12.0
+  SHELLCHECK_SHA256: 11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
+  XCODEGEN_VERSION: 2.49.1
+  XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [relay, e2e/phone]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache: false
+      - name: Format
+        run: |
+          gofmt -d .
+          test -z "$(gofmt -l .)"
+      - name: Module files are tidy
+        run: go mod tidy -diff
+      - name: Vet
+        run: |
+          for os in linux darwin; do GOOS=$os go vet -tags e2e ./...; done
+      - name: Staticcheck
+        run: |
+          go install "$STATICCHECK"
+          for os in linux darwin; do GOOS=$os "$(go env GOPATH)/bin/staticcheck" -tags e2e ./...; done
+      - name: Test with the race detector
+        run: go test -race -shuffle=on ./...
+
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: Govulncheck
+        run: |
+          go install "$GOVULNCHECK"
+          for os in linux darwin; do
+            echo "== $os"
+            (cd relay && GOOS=$os "$(go env GOPATH)/bin/govulncheck" ./...)
+          done
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: Fuzz each target
+        env:
+          FUZZ_TIME: ${{ github.event_name == 'schedule' && '5m' || '20s' }}
+        run: .github/scripts/fuzz.sh "$FUZZ_TIME"
+
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # allowed-signers.sh reads the history
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: Install shellcheck
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o shellcheck.tgz "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.gz"
+          echo "$SHELLCHECK_SHA256  shellcheck.tgz" | sha256sum -c
+          tar -xzf shellcheck.tgz
+          echo "$PWD/shellcheck-$SHELLCHECK_VERSION" >> "$GITHUB_PATH"
+      - name: Shellcheck
+        run: .github/scripts/shellcheck.sh
+      - name: Actionlint
+        run: go run "$ACTIONLINT"
+      - name: Shell tests
+        run: .github/scripts/shell-tests.sh
+      - name: The keys that may sign updates
+        # The updaters refuse an unsigned newest commit on main, so say it here first.
+        env:
+          TIP: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--tip' || '' }}
+        run: .github/scripts/allowed-signers.sh ${TIP:+"$TIP"}
+
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: Build the Linux bundles
+        run: |
+          for arch in amd64 arm64; do GOARCH=$arch relay/deploy/build.sh "$RUNNER_TEMP/$arch"; done
+      - name: Check them
+        run: |
+          want=go$(cd relay && go list -m -f '{{.GoVersion}}')
+          for arch in amd64 arm64; do
+            cd "$RUNNER_TEMP/$arch"
+            sha256sum -c SHA256SUMS
+            for c in agent-sign agent-sign-git; do
+              # The bundle must have the Go version that the tests ran with.
+              [ "$(go version "$c")" = "$c: $want" ] || { go version "$c"; echo "want $want" >&2; exit 1; }
+              grep "GOARCH=$arch" <<<"$(go version -m "$c")"
+            done
+          done
+          [ "$("$RUNNER_TEMP/amd64/agent-sign" version)" = "agent-sign $(cat "$RUNNER_TEMP/amd64/VERSION")" ]
+
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: Login, certificate, and git signature through the relay
+        run: |
+          umask 002 # run.sh must not depend on the caller's umask
+          e2e/run.sh test
+      - name: The same with a normal user on the server
+        run: AGENT_SIGN_E2E_USER=deploy e2e/run.sh test
+
+  containers:
+    # The shell tests that need root, systemd, or a real sshd. They skip in the job "shell".
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: The updater, the units, and install.sh under systemd
+        run: AGENT_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh
+      - name: The session cap and the unlock helper with two versions of OpenSSH
+        run: contrib/tests/containers.sh
+
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # Apple takes uploads from Xcode 26 or later only. The same version as in the job "ui".
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: relay/go.mod
+          cache: false
+      - name: Build the relay
+        working-directory: relay
+        run: go build -o "$RUNNER_TEMP/bin/" ./cmd/...
+      - name: Test the relay with the race detector
+        working-directory: relay
+        run: go test -race ./...
+      - name: Shell tests
+        run: .github/scripts/shell-tests.sh
+      - name: Test the core package against this relay
+        timeout-minutes: 20 # A test that waits for a person must not use the time of the whole job.
+        working-directory: app/AgentSignCore
+        env:
+          NSUnbufferedIO: "YES" # Without it, a test that hangs leaves no test output in the log.
+          AGENT_SIGN_RELAY_BIN: ${{ runner.temp }}/bin/agent-sign
+          AGENT_SIGN_GIT_BIN: ${{ runner.temp }}/bin/agent-sign-git
+        run: |
+          swift test 2>&1 | tee "$RUNNER_TEMP/swift.log"
+          # A skip for a missing relay would hide a broken contract.
+          if grep -E 'AGENT_SIGN_(RELAY|GIT)_BIN.* not set' "$RUNNER_TEMP/swift.log"; then
+            echo "tests against the relay did not run" >&2
+            exit 1
+          fi
+          grep -E "RelayIntegrationTests testGitSignatureEndToEnd.* passed" "$RUNNER_TEMP/swift.log"
+      - name: Build the desk app as its updater does
+        # From here on, each step runs after a failure too, so one run shows every failure.
+        if: ${{ !cancelled() }}
+        run: |
+          ./install.sh --mac --stage "$RUNNER_TEMP/stage" --commit "$GITHUB_SHA"
+          app="$RUNNER_TEMP/stage/Agent Sign Desk.app"
+          codesign --verify --strict "$app"
+          mkdir "$RUNNER_TEMP/desk-home"
+          AGENT_SIGN_DESK_HOME="$RUNNER_TEMP/desk-home" "$app/Contents/MacOS/agent-sign-desk" list
+          app/ui/check.sh no-samples "$app"
+      - name: Install XcodeGen
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Build the iPhone app for the simulator, unsigned
+        if: ${{ !cancelled() }}
+        # No dotfile in CI, so build.sh uses the values in app/build.env.example.
+        run: app/build.sh sim | tail -n 60
+      - name: Archive the iPhone app as for the App Store, unsigned
+        if: ${{ !cancelled() }}
+        run: app/build.sh archive-check | tail -n 80
+
+  ui:
+    # The iPhone screens in the simulator: the buttons, and Apple's accessibility audit. In parts,
+    # because each screen takes a few seconds. A new group of screens needs a place in one of them.
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        screens:
+          - "card.,selftest.,icons."
+          - "phase.,refused.,fit.,stress.,motion."
+          - "home.,setup.,install.,pair."
+          - "sheet.,demo.,banner."
+          - "detail."
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Start the simulator
+        # A new machine can need some minutes before it knows its simulators.
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: |
+          for _ in $(seq 20); do
+            if xcrun simctl boot "iPhone 17" || xcrun simctl list devices booted | grep -F "iPhone 17 ("; then break; fi
+            sleep 15
+          done
+          xcrun simctl bootstatus "iPhone 17"
+      - name: UI tests
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+          AGENT_SIGN_SIMULATOR: iPhone 17
+          AGENT_SIGN_UI_RESULT: ${{ runner.temp }}/ui.xcresult
+          GALLERY_ONLY: ${{ matrix.screens }}
+        run: app/build.sh ui | tail -n 200
+      - name: Keep the pictures of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-pictures-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/ui.xcresult
+          retention-days: 7
+
+  check:
+    if: always()
+    needs: [go, vulnerabilities, fuzz, shell, bundle, e2e, containers, macos, ui]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null

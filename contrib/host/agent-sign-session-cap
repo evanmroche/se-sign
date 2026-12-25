@@ -1,0 +1,277 @@
+#!/bin/bash
+# agent-sign-session-cap: the server-side end of an Agent Sign unlock window. Run it as root every
+# minute (agent-sign-session-cap.timer). It ends SSH connections from the relay machine (SRC) that
+# are past their window, by killing that connection's sshd processes. The relay machine cannot
+# stop it, but a session with root rights on this server can. Connections from every other source
+# are never touched.
+#
+# Why: sshd checks a certificate only at login, so an open master connection outlives the
+# certificate. ControlPersist counts idle time only, and the relay machine's own lock timer
+# runs as the agent's user, which the agent can stop.
+#
+# Windows:
+# - A connection that logged in with a certificate from the pinned Agent Sign CA ends at the
+#   certificate's own end time, which you picked on the phone. The end time comes from sshd's
+#   own "Accepted publickey" line for the connection's client port, matched whole: the key ID
+#   holds "until=<unix>", and the line must end with a pinned CA fingerprint (the phone's
+#   ssh-ca, the YubiKey's yk-ca, or both: one per line in CA_FP_FILE). The end is
+#   never later than login + HARD_MAX.
+# - A certificate from the pinned CA with a key ID that the cap cannot read (often a wrong
+#   RELAY_NAME) gets only 15 minutes, because its end time is not known.
+# - Optional: a connection that logged in with the per-login key (LOGIN_FP_FILE) skips the
+#   time picker on the phone, so it gets a short cap (LOGIN_MAX).
+# - Every other connection from SRC ends after MAX_AGE.
+# - No connection from SRC outlives HARD_MAX (at most 8h05m).
+#
+# When something is missing, it says so. It exits 1 when ss or journalctl fails, when it cannot see
+# the processes of a connection (it needs CAP_SYS_PTRACE for a normal user), or when RELAY_NAME is
+# set and no CA fingerprint loads. It still applies MAX_AGE and HARD_MAX to every connection that it
+# can see. A connection whose "Accepted" line is not in the journal keeps MAX_AGE, with a warning
+# (and one ntfy message, when the unit gives it a RuntimeDirectory).
+#
+# Settings: /etc/agent-sign/session-cap.conf (KEY=value lines). See session-cap.conf.example.
+#   agent-sign-session-cap [-c FILE] [--dry-run]
+#   --dry-run reports what it would end, ends nothing, and sends nothing.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CEILING=29100   # 8h05m: the relay refuses certificates longer than 8h05m.
+UNREAD_MAX=900  # 15 min, for a certificate with a key ID that the cap cannot read
+
+CONF=/etc/agent-sign/session-cap.conf
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    -c) CONF=${2:?-c needs a file}; shift 2 ;;
+    *) echo "usage: agent-sign-session-cap [-c FILE] [--dry-run]" >&2; exit 2 ;;
+  esac
+done
+die() { echo "agent-sign-session-cap: $*" >&2; exit 1; }
+[ -r "$CONF" ] || die "cannot read $CONF"
+
+# conf_get KEY prints the last KEY=value in the config. Optional quotes around the value go.
+conf_get() {
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" | tail -n 1 |
+    sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+num() { [[ "$2" =~ ^[0-9]+$ ]] || die "$1 must be a number of seconds, not '$2'"; }
+
+SRC=$(conf_get SRC)
+RELAY_NAME=$(conf_get RELAY_NAME)
+CA_FP_FILE=$(conf_get CA_FP_FILE); CA_FP_FILE=${CA_FP_FILE:-/etc/agent-sign/ca.fp}
+SSH_USER=$(conf_get USER); SSH_USER=${SSH_USER:-root}
+SSH_PORT=$(conf_get PORT); SSH_PORT=${SSH_PORT:-22}
+MAX_AGE=$(conf_get MAX_AGE); MAX_AGE=${MAX_AGE:-14700}       # 4h05m
+HARD_MAX=$(conf_get HARD_MAX); HARD_MAX=${HARD_MAX:-$CEILING}
+SSHD_UNIT=$(conf_get SSHD_UNIT); SSHD_UNIT=${SSHD_UNIT:-ssh.service}
+LOGIN_FP_FILE=$(conf_get LOGIN_FP_FILE)
+LOGIN_MAX=$(conf_get LOGIN_MAX); LOGIN_MAX=${LOGIN_MAX:-900}  # 15 min
+NTFY_URL=$(conf_get NTFY_URL)
+
+[[ "$SRC" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "SRC must be the relay machine's IPv4 address, not '$SRC'"
+[ -z "$RELAY_NAME" ] || [[ "$RELAY_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad RELAY_NAME '$RELAY_NAME'"
+[[ "$SSH_USER" =~ ^[a-z_][a-z0-9_.-]*$ ]] || die "bad USER '$SSH_USER'"
+[[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "bad PORT '$SSH_PORT'"
+[[ "$SSHD_UNIT" =~ ^[A-Za-z0-9@._-]+$ ]] || die "bad SSHD_UNIT '$SSHD_UNIT'"
+num MAX_AGE "$MAX_AGE"; num HARD_MAX "$HARD_MAX"; num LOGIN_MAX "$LOGIN_MAX"
+[ "$HARD_MAX" -le "$CEILING" ] || HARD_MAX=$CEILING
+[ "$MAX_AGE" -le "$HARD_MAX" ] || MAX_AGE=$HARD_MAX
+[ "$UNREAD_MAX" -le "$HARD_MAX" ] || UNREAD_MAX=$HARD_MAX
+
+rc=0
+# warn reports a problem that weakens the cap. The run goes on, and exits 1 at the end.
+warn() { echo "agent-sign-session-cap: warning: $*" >&2; rc=1; }
+
+# The Agent Sign CA keys' fingerprints (SHA256:...), one per line: the phone's ssh-ca and the
+# YubiKey's yk-ca. Other lines are ignored. No RELAY_NAME, or no fingerprint: no certificate
+# windows, and certificate logins keep MAX_AGE.
+CA_FP=""
+if [ -n "$RELAY_NAME" ]; then
+  if [ -r "$CA_FP_FILE" ]; then
+    CA_FP=$(tr -d ' \r' <"$CA_FP_FILE" | grep -E '^SHA256:[A-Za-z0-9+/]+$' | head -n 4 | tr '\n' ' ')
+    CA_FP=${CA_FP% }
+  fi
+  [ -n "$CA_FP" ] || warn "RELAY_NAME is set, but $CA_FP_FILE has no CA fingerprint. Certificate logins keep $((MAX_AGE / 60)) minutes."
+fi
+# Is $1 one of the pinned CA fingerprints? Whole-word match, never a prefix.
+pinned_ca() { local f; for f in $CA_FP; do [ "$f" = "$1" ] && return 0; done; return 1; }
+LOGIN_FP=""
+[ -n "$LOGIN_FP_FILE" ] && [ -r "$LOGIN_FP_FILE" ] && LOGIN_FP=$(head -n 1 "$LOGIN_FP_FILE" | tr -d ' \r\n')
+
+dur() { printf '%dh%02dm' $(($1 / 3600)) $((($1 % 3600) / 60)); }
+
+notify() {
+  [ "$DRY_RUN" = 1 ] && return 0
+  [ -n "$NTFY_URL" ] || return 0
+  curl -sf -m 10 -H "Title: $1" -H "Tags: lock" -d "$2" "$NTFY_URL" >/dev/null || true
+}
+
+# Regex-safe forms of the values that go into the log patterns.
+src_re=${SRC//./\\.}
+name_re=${RELAY_NAME//./\\.}
+
+# proc_start PID prints the process's start time in clock ticks (/proc/PID/stat, field 22). With
+# the PID, it names one process, also when the PID is used again later.
+proc_start() {
+  local s
+  { read -r s <"/proc/$1/stat"; } 2>/dev/null || return 1
+  s=${s##*) }                                     # the process name may hold spaces
+  # shellcheck disable=SC2086
+  set -- $s
+  echo "${20}"
+}
+
+# signal_conn SIGNAL "PID:START ..." signals each process that is still the same sshd process.
+signal_conn() {
+  local p
+  for p in $2; do
+    [ "$(proc_start "${p%:*}")" = "${p#*:}" ] && kill "-$1" "${p%:*}" 2>/dev/null
+  done
+  return 0
+}
+
+# --- 1. The established connections to the local SSH port from $SRC, one entry per connection.
+peers=(); ports=(); ages=(); procs=()
+now=$(date +%s)
+oldest=0
+conns=$(ss -tnpH state established "( sport = :$SSH_PORT and dst $SRC )") || warn "ss failed. Some connections are not checked."
+while read -r line; do
+  [ -n "$line" ] || continue
+  peer=$(awk '{print $4}' <<<"$line")
+  # A dual-stack listener (systemd's ssh.socket) shows an IPv4 peer as [::ffff:10.0.0.30]:port.
+  addr=${peer%:*}; addr=${addr#[}; addr=${addr%]}; addr=${addr#::ffff:}
+  [ "$addr" = "$SRC" ] || continue                # exact source match, never a prefix
+  pids=$(grep -oE 'pid=[0-9]+' <<<"$line" | cut -d= -f2 | sort -un)
+  # A root without CAP_SYS_PTRACE (in a container, for example) cannot see the processes of a
+  # normal user's connection, so it cannot end them.
+  [ -n "$pids" ] || warn "ss shows no process for the connection from $addr:${peer##*:}, so it is not checked. The cap needs CAP_SYS_PTRACE."
+  # Session age = age of the oldest sshd process on this socket (the [priv] monitor).
+  age=0; sshd_procs=""
+  for p in $pids; do
+    { comm=$(<"/proc/$p/comm"); } 2>/dev/null || continue
+    case "$comm" in sshd|sshd-session) ;; *) continue ;; esac
+    st=$(proc_start "$p") || continue
+    a=$(ps -o etimes= -p "$p" | tr -d ' ')
+    if [ -z "$a" ]; then
+      [ -e "/proc/$p" ] && warn "cannot read the age of process $p"
+      continue
+    fi
+    sshd_procs="$sshd_procs $p:$st"
+    [ "$a" -gt "$age" ] && age=$a
+  done
+  [ -n "$sshd_procs" ] || continue
+  peers+=("$addr:${peer##*:}"); ports+=("${peer##*:}"); ages+=("$age"); procs+=("${sshd_procs# }")
+  [ "$age" -gt "$oldest" ] && oldest=$age
+done <<<"$conns"
+
+# --- 2. sshd's own "Accepted" lines from $SRC, in the order of the journal. A client can put its
+# own text into sshd's log (a certificate key ID on a failed attempt), so every match is on the
+# whole line, from its first word. The lines go back to 10 minutes before the oldest connection.
+log_at=(); log_msg=()
+declare -A by_port=()
+cert_re="^Accepted publickey for ${SSH_USER} from ${src_re} port [0-9]+ ssh2: (ED25519|ECDSA)-CERT SHA256:[A-Za-z0-9+/]+ ID agent-sign ${name_re} req=[A-Za-z0-9_-]+ until=([0-9]{1,12}) \\(serial [0-9]+\\) CA ECDSA (SHA256:[A-Za-z0-9+/]+)\$"
+login_re="^Accepted publickey for ${SSH_USER} from ${src_re} port [0-9]+ ssh2: ECDSA (SHA256:[A-Za-z0-9+/]+)\$"
+other_cert_re="^Accepted publickey for ${SSH_USER} from ${src_re} port [0-9]+ ssh2: [A-Z0-9-]+-CERT SHA256:.* CA ECDSA (SHA256:[A-Za-z0-9+/]+)\$"
+any_re="^Accepted [^ ]+ for .+ from ${src_re} port ([0-9]+) ssh2"
+# short-unix prints "<seconds>.<fraction> <host> sshd[<pid>]: <message>".
+stamp_re='^([0-9]+)\.[0-9]+ [^ ]+ [^ ]+: (.*)$'
+use_log=0
+if [ "${#peers[@]}" -gt 0 ] && { [ -n "$CA_FP" ] || [ -n "$LOGIN_FP" ]; }; then
+  use_log=1
+  [ "$oldest" -le "$HARD_MAX" ] || oldest=$HARD_MAX
+  log=$(set -o pipefail
+    journalctl _UID=0 _SYSTEMD_UNIT="$SSHD_UNIT" --since "@$((now - oldest - 600))" -o short-unix |
+      { grep -F ': Accepted ' || true; }) || warn "journalctl failed. Certificate windows are not applied to every connection."
+  while IFS= read -r l; do
+    l=${l%$'\r'}   # sshd's own log file ends lines with CR LF
+    [[ "$l" =~ $stamp_re ]] || continue
+    at=${BASH_REMATCH[1]}; l=${BASH_REMATCH[2]}
+    [[ "$l" =~ $any_re ]] || continue
+    n=${#log_msg[@]}
+    port=${BASH_REMATCH[1]}
+    log_at+=("$at"); log_msg+=("$l"); by_port[$port]="${by_port[$port]:-} $n"
+  done <<<"$log"
+fi
+
+# --- 3. Decide for each connection.
+end=(); summary=""; unlogged=""; new_unlogged=""
+warned=${RUNTIME_DIRECTORY:+$RUNTIME_DIRECTORY/unlogged}
+for c in "${!peers[@]}"; do
+  peer=${peers[$c]}; port=${ports[$c]}; age=${ages[$c]}
+  pids=""; for p in ${procs[$c]}; do pids="$pids ${p%:*}"; done
+  # Is this an Agent Sign certificate login, or a per-login key login? The first line for this
+  # client port after the connection started tells. There is no upper limit on its time: a client
+  # can hold the login back until sshd's LoginGraceTime ends, and the port is not used again
+  # while the connection is open. The end is never later than login + HARD_MAX.
+  until=""; unread=0; login_key=0; logged=0
+  start=$((now - age))
+  for n in ${by_port[$port]:-}; do
+    [ "${log_at[$n]}" -ge $((start - 5)) ] || continue
+    logged=1
+    l=${log_msg[$n]}
+    if [ -n "$CA_FP" ] && [[ "$l" =~ $cert_re ]] && pinned_ca "${BASH_REMATCH[3]}"; then
+      until=${BASH_REMATCH[2]}
+      [ "$until" -le $((start + HARD_MAX)) ] || until=$((start + HARD_MAX))
+      break
+    fi
+    if [ -n "$CA_FP" ] && [[ "$l" =~ $other_cert_re ]] && pinned_ca "${BASH_REMATCH[1]}"; then
+      unread=1
+      break
+    fi
+    if [ -n "$LOGIN_FP" ] && [[ "$l" =~ $login_re ]] && [ "${BASH_REMATCH[1]}" = "$LOGIN_FP" ]; then
+      login_key=1
+      break
+    fi
+  done
+  reason=""; note=""
+  if [ "$age" -gt "$HARD_MAX" ]; then
+    reason="ceiling $(dur "$HARD_MAX")"
+  elif [ -n "$until" ]; then
+    note=" until $(date -d "@$until" +%H:%M)"
+    [ "$now" -ge "$until" ] && reason="certificate window ended $(date -d "@$until" +%H:%M)"
+  elif [ "$unread" = 1 ]; then
+    note=" (cannot read the end time in the certificate's key ID: the cap of $(dur "$UNREAD_MAX") applies. Check RELAY_NAME)"
+    [ "$age" -gt "$UNREAD_MAX" ] && reason="certificate with no readable end time, cap $(dur "$UNREAD_MAX")"
+  elif [ "$login_key" = 1 ]; then
+    [ "$age" -gt "$LOGIN_MAX" ] && reason="per-login key cap $(dur "$LOGIN_MAX")"
+  elif [ "$age" -gt "$MAX_AGE" ]; then
+    reason="cap $(dur "$MAX_AGE")"
+  elif [ "$use_log" = 1 ] && [ "$logged" = 0 ]; then
+    if [ "$age" -lt 150 ]; then
+      note=" (not logged in yet)"                 # LoginGraceTime is 120 s, plus jitter
+    else
+      note=" (no Accepted line found: only the cap of $(dur "$MAX_AGE") applies. Check SSHD_UNIT, sshd's LogLevel, and the journal)"
+      unlogged="$unlogged$port ${procs[$c]}"$'\n'
+      if [ -n "$warned" ] && ! grep -qxF "$port ${procs[$c]}" "$warned" 2>/dev/null; then
+        new_unlogged="$new_unlogged $peer"
+      fi
+    fi
+  fi
+  if [ -z "$reason" ]; then
+    echo "keep: $peer age $(dur "$age") pids$pids$note"
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "DRY RUN would end: $peer age $(dur "$age") pids$pids ($reason)"
+  else
+    echo "ending: $peer age $(dur "$age") pids$pids ($reason)"
+    end+=("${procs[$c]}")
+    [ "${#end[@]}" -gt 10 ] || summary="$summary"$'\n'"$peer after $(dur "$age") ($reason)"
+  fi
+done
+
+# --- 4. End them all at once, so that many connections do not hold each other open. Messages go
+# out last, because a slow ntfy server must not delay the end.
+if [ "${#end[@]}" -gt 0 ]; then
+  for p in "${end[@]}"; do signal_conn TERM "$p"; done
+  sleep 3
+  for p in "${end[@]}"; do signal_conn KILL "$p"; done
+  [ "${#end[@]}" -le 10 ] || summary="$summary"$'\n'"and $((${#end[@]} - 10)) more"
+  notify "$(hostname): Agent Sign session ended by the host cap" \
+    "Ended ${#end[@]} SSH connection(s). The relay machine did not close them first.$summary"
+fi
+if [ "$DRY_RUN" = 0 ] && [ -n "$warned" ]; then
+  printf '%s' "$unlogged" >"$warned" || warn "cannot write $warned"
+  [ -z "$new_unlogged" ] || notify "$(hostname): Agent Sign cap found no login line" \
+    "No Accepted line in the journal for:$new_unlogged. Only the cap of $(dur "$MAX_AGE") applies to it."
+fi
+echo "checked ${#peers[@]} connection(s) from $SRC"
+exit $rc

@@ -71,7 +71,7 @@ func TestJWT(t *testing.T) {
 }
 
 func TestTokenRenewal(t *testing.T) {
-	c := New(testKey(t), "K", "T", "com.example.sesign")
+	c := New(testKey(t), "K", "T", "com.example.agentsign")
 	now := time.Unix(1000, 0)
 	c.Now = func() time.Time { return now }
 	a, _ := c.Token()
@@ -102,7 +102,7 @@ func TestSend(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 
-	c := New(k, "KID", "TEAM", "com.example.sesign")
+	c := New(k, "KID", "TEAM", "com.example.agentsign")
 	c.DevURL = srv.URL
 	c.ProdURL = "https://invalid.example"
 	c.HTTP = srv.Client()
@@ -118,7 +118,7 @@ func TestSend(t *testing.T) {
 		t.Errorf("path %s %s", g.r.Method, g.r.URL.Path)
 	}
 	want := map[string]string{
-		"Apns-Topic":       "com.example.sesign",
+		"Apns-Topic":       "com.example.agentsign",
 		"Apns-Push-Type":   "alert",
 		"Apns-Priority":    "10",
 		"Apns-Expiration":  "1797465660",
@@ -138,9 +138,9 @@ func TestSend(t *testing.T) {
 	}
 	a := p["aps"].(map[string]any)
 	al := a["alert"].(map[string]any)
-	if al["title"] != "SE Sign" || al["body"] != "New request from build-vm" || a["sound"] != "default" ||
+	if al["title"] != "Agent Sign" || al["body"] != "New request from build-vm" || a["sound"] != "default" ||
 		a["mutable-content"] != float64(1) || a["interruption-level"] != "time-sensitive" ||
-		a["category"] != "SIGN_REQUEST" || a["thread-id"] != "se-sign" || p["rid"] != n.ID || p["rk"] != n.RK {
+		a["category"] != "SIGN_REQUEST" || a["thread-id"] != "agent-sign" || p["rid"] != n.ID || p["rk"] != n.RK {
 		t.Errorf("body %s", g.body)
 	}
 }
@@ -162,7 +162,7 @@ func TestSendRetriesAHungConnection(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	c := New(k, "KID", "TEAM", "com.example.sesign")
+	c := New(k, "KID", "TEAM", "com.example.agentsign")
 	c.DevURL = srv.URL
 	c.HTTP = srv.Client()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -187,13 +187,13 @@ func TestClearIsABackgroundPush(t *testing.T) {
 	}))
 	defer srv.Close()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	c := New(k, "KID", "TEAM", "com.example.sesign")
+	c := New(k, "KID", "TEAM", "com.example.agentsign")
 	c.DevURL = srv.URL
 	c.HTTP = srv.Client()
 	if err := c.Clear(context.Background(), "development", "tok", Notification{ID: "rid1", RK: "rk1"}); err != nil {
 		t.Fatal(err)
 	}
-	if hdr.Get("apns-push-type") != "background" || hdr.Get("apns-priority") != "5" || hdr.Get("apns-topic") != "com.example.sesign" {
+	if hdr.Get("apns-push-type") != "background" || hdr.Get("apns-priority") != "5" || hdr.Get("apns-topic") != "com.example.agentsign" {
 		t.Fatalf("headers %v", hdr)
 	}
 	if string(body) != `{"aps":{"content-available":1},"clear":"rid1","rk":"rk1"}` {

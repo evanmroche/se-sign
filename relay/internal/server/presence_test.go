@@ -1,15 +1,13 @@
 package server
 
 import (
-	"bytes"
 	"encoding/binary"
 	"io"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/evanmroche/se-sign/relay/internal/sshwire"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
 // rawAgent sends one agent message on a new connection and returns the reply.
@@ -40,31 +38,16 @@ func (h *harness) rawAgentWait(msg []byte, wait time.Duration) []byte {
 	return b
 }
 
-// pickRaw asks the relay to pick from the candidate list and returns the reply.
-func (h *harness) pickRaw(list string) []byte {
-	h.t.Helper()
-	msg := sshwire.AppendString([]byte{agentExtension}, []byte(extPick))
-	msg = sshwire.AppendString(msg, []byte(list))
-	return h.rawAgent(msg)
-}
-
-// pickName returns the picked key name and blob, or "" on FAILURE.
-func (h *harness) pickName(list string) (string, []byte) {
-	h.t.Helper()
-	b := h.pickRaw(list)
-	if len(b) == 1 && b[0] == agentFailure {
-		return "", nil
+// active reports whether a device holds key and says that its owner is there and can use it.
+func (h *harness) active(key string) bool {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	for _, d := range h.s.devices {
+		if d.findName(key) != nil && h.s.activeLocked(d, key, h.s.Now()) {
+			return true
+		}
 	}
-	if b[0] != agentSuccess {
-		h.t.Fatalf("pick reply %x", b)
-	}
-	r := sshwire.NewReader(b[1:])
-	name := r.String()
-	blob := r.String()
-	if err := r.Done(); err != nil {
-		h.t.Fatalf("pick reply %x: %v", b, err)
-	}
-	return string(name), blob
+	return false
 }
 
 func (h *harness) presenceAs(d *signer, body string) (int, []byte) {
@@ -72,8 +55,8 @@ func (h *harness) presenceAs(d *signer, body string) (int, []byte) {
 	return h.doAs(d, "POST", "/v1/presence", []byte(body))
 }
 
-// pickSetup pairs the phone (git, login) and the desk (yk-git, yk-login, mac-git).
-func pickSetup(t *testing.T) (*harness, *signer, *signer) {
+// pairTwo pairs the phone (git, login) and the desk (yk-git, yk-login, mac-git).
+func pairTwo(t *testing.T) (*harness, *signer, *signer) {
 	h := newHarness(t, nil)
 	phone := newSigner(t, "iphone", "git", "login")
 	desk := newSigner(t, "desk", "yk-git", "yk-login", "mac-git")
@@ -83,15 +66,13 @@ func pickSetup(t *testing.T) (*harness, *signer, *signer) {
 }
 
 func TestPresenceValidation(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+	h, phone, desk := pairTwo(t)
 	cases := map[string]string{
 		"not JSON":       `{`,
 		"missing active": `{"keys":[]}`,
 		"missing keys":   `{"active":true}`,
 		"unknown field":  `{"active":true,"keys":[],"x":1}`,
 		"trailing":       `{"active":true,"keys":[]} {}`,
-		"unknown key":    `{"active":true,"keys":["nope"]}`,
-		"other device's": `{"active":true,"keys":["git"]}`,
 		"duplicate":      `{"active":true,"keys":["yk-git","yk-git"]}`,
 		"too many":       `{"active":true,"keys":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]}`,
 	}
@@ -119,102 +100,49 @@ func TestPresenceValidation(t *testing.T) {
 	}
 }
 
-func TestPickByPresence(t *testing.T) {
-	h, phone, desk := pickSetup(t)
+func TestActiveByPresence(t *testing.T) {
+	h, _, desk := pairTwo(t)
 	base := time.Now()
 	now := base
 	h.s.Now = func() time.Time { return now }
-
-	// No report: the fallback, the last candidate.
-	if n, blob := h.pickName("yk-git,git"); n != "git" || !bytes.Equal(blob, phone.pub("git").Marshal()) {
-		t.Fatalf("no report: %q", n)
+	report := func(body string) {
+		t.Helper()
+		if st, b := h.presenceAs(desk, body); st != 200 {
+			t.Fatalf("report: %d %s", st, b)
+		}
 	}
-	// The desk is active and lists yk-git.
-	if st, b := h.presenceAs(desk, `{"active":true,"keys":["yk-git","yk-login"]}`); st != 200 {
-		t.Fatalf("report: %d %s", st, b)
+	check := func(what string, want bool) {
+		t.Helper()
+		if h.active("yk-git") != want {
+			t.Errorf("%s: want active %v", what, want)
+		}
 	}
-	if n, blob := h.pickName("yk-git,git"); n != "yk-git" || !bytes.Equal(blob, desk.pub("yk-git").Marshal()) {
-		t.Fatalf("active: %q", n)
-	}
-	// The first candidate wins even if a later one is active too.
-	if n, _ := h.pickName("yk-login,yk-git,git"); n != "yk-login" {
-		t.Fatalf("order: %q", n)
-	}
-	// A key the report does not list is not picked.
-	if n, _ := h.pickName("mac-git,git"); n != "git" {
-		t.Fatalf("unlisted key: %q", n)
+	check("no report", false)
+	report(`{"active":true,"keys":["yk-git","yk-login"]}`)
+	check("active", true)
+	if h.active("mac-git") {
+		t.Error("a key that the report does not list is active")
 	}
 	// Exactly 20 seconds old is still fresh. Older is inactive.
 	now = base.Add(20 * time.Second)
-	if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
-		t.Fatalf("20s: %q", n)
-	}
+	check("20s", true)
 	now = base.Add(21 * time.Second)
-	if n, _ := h.pickName("yk-git,git"); n != "git" {
-		t.Fatalf("stale: %q", n)
-	}
-	// An idle desk.
-	if st, _ := h.presenceAs(desk, `{"active":false,"keys":["yk-git"]}`); st != 200 {
-		t.Fatal("idle report")
-	}
-	if n, _ := h.pickName("yk-git,git"); n != "git" {
-		t.Fatalf("idle: %q", n)
-	}
-	// Active, but the YubiKey is out of the agent.
-	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["mac-git"]}`); st != 200 {
-		t.Fatal("no yubikey report")
-	}
-	if n, _ := h.pickName("yk-git,git"); n != "git" {
-		t.Fatalf("no yubikey: %q", n)
-	}
-	// Unknown names are skipped, for the fallback too.
-	if n, _ := h.pickName("yk-git,git,nope"); n != "git" {
-		t.Fatalf("unknown last: %q", n)
-	}
-	if n, _ := h.pickName("nope,mac-git"); n != "mac-git" {
-		t.Fatalf("unknown first: %q", n)
-	}
-	// No valid candidate, or bad contents: FAILURE.
-	for _, list := range []string{"nope", "nope,other", "", "a,,b", "Git", "yk-git,git,", "a b",
-		"a,b,c,d,e,f,g,h,i", strings.Repeat("a", 33)} {
-		if n, _ := h.pickName(list); n != "" {
-			t.Errorf("%q picked %q", list, n)
-		}
-	}
-	// Trailing bytes after the string: FAILURE.
-	msg := sshwire.AppendString([]byte{agentExtension}, []byte(extPick))
-	msg = sshwire.AppendString(msg, []byte("git"))
-	if b := h.rawAgent(append(msg, 0)); len(b) != 1 || b[0] != agentFailure {
-		t.Fatalf("trailing: %x", b)
-	}
-
-	// The exact reply bytes.
-	b := h.pickRaw("git")
-	want := sshwire.AppendString([]byte{agentSuccess}, []byte("git"))
-	want = sshwire.AppendString(want, phone.pub("git").Marshal())
-	if !bytes.Equal(b, want) {
-		t.Fatalf("reply %x, want %x", b, want)
-	}
-	// A pick makes no request.
-	if rs := h.pendingAs(phone); len(rs) != 0 {
-		t.Fatalf("pick made %d requests", len(rs))
-	}
-	logs := h.logs.String()
-	if !strings.Contains(logs, "candidates=yk-git,git chosen=git reason=fallback") ||
-		!strings.Contains(logs, "candidates=yk-git,git chosen=yk-git reason=active") {
-		t.Fatalf("log: %s", logs)
-	}
+	check("stale", false)
+	report(`{"active":false,"keys":["yk-git"]}`)
+	check("idle", false)
+	report(`{"active":true,"keys":["mac-git"]}`)
+	check("the YubiKey is out", false)
 }
 
 func TestPresenceDroppedOnPairChange(t *testing.T) {
-	h, _, desk := pickSetup(t)
+	h, _, desk := pairTwo(t)
 	report := func() {
 		t.Helper()
 		if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`); st != 200 {
 			t.Fatal("report")
 		}
-		if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
-			t.Fatalf("after report: %q", n)
+		if !h.active("yk-git") {
+			t.Fatal("after report: not active")
 		}
 	}
 	report()
@@ -222,21 +150,18 @@ func TestPresenceDroppedOnPairChange(t *testing.T) {
 	if st, b := h.doAs(desk, "POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"production"}`)); st != 200 {
 		t.Fatalf("token: %d %s", st, b)
 	}
-	if n, _ := h.pickName("yk-git,git"); n != "yk-git" {
-		t.Fatalf("after token: %q", n)
+	if !h.active("yk-git") {
+		t.Fatal("after token: not active")
 	}
 	// A re-pair drops it.
 	h.mustPair(desk)
-	if n, _ := h.pickName("yk-git,git"); n != "git" {
-		t.Fatalf("after re-pair: %q", n)
+	if h.active("yk-git") {
+		t.Fatal("after re-pair: active")
 	}
 	report()
-	// Unpairing the desk drops it, and its keys are no longer candidates.
+	// Unpairing the desk drops it.
 	if err := h.s.UnpairDevice("desk"); err != nil {
 		t.Fatal(err)
-	}
-	if n, _ := h.pickName("yk-git,git"); n != "git" {
-		t.Fatalf("after unpair: %q", n)
 	}
 	h.s.mu.Lock()
 	left := len(h.s.presence)
@@ -244,7 +169,40 @@ func TestPresenceDroppedOnPairChange(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("%d reports left after unpair", left)
 	}
-	if n, _ := h.pickName("yk-git"); n != "" {
-		t.Fatalf("unpaired key picked: %q", n)
+}
+
+func TestPayloadAndPresenceAgeByWallClock(t *testing.T) {
+	h, _, desk := pairTwo(t)
+	st := &agentConn{}
+	h.s.storePayload(st, sshwire.AppendString(nil, []byte("p")))
+	h.presenceAs(desk, `{"active":true,"keys":["yk-git"]}`)
+	for _, e := range h.s.payloads[0] {
+		if e.expires != e.expires.Round(0) {
+			t.Error("the payload expiry has a monotonic reading")
+		}
+	}
+	for _, p := range h.s.presence {
+		if p.at != p.at.Round(0) {
+			t.Error("the presence time has a monotonic reading")
+		}
+	}
+	if len(h.s.payloads[0]) != 1 || len(h.s.presence) != 1 {
+		t.Fatal("nothing stored")
+	}
+}
+
+func TestPresenceIgnoresUnknownNames(t *testing.T) {
+	h, _, desk := pairTwo(t)
+	// "new" is a key this relay does not have yet. "git" is a key of the phone.
+	if st, b := h.presenceAs(desk, `{"active":true,"keys":["new","git","yk-git"]}`); st != 200 {
+		t.Fatalf("report: %d %s", st, b)
+	}
+	if !h.active("yk-git") {
+		t.Fatal("the known name did not count")
+	}
+	for _, p := range h.s.presence {
+		if len(p.keys) != 1 || p.keys[0] != "yk-git" {
+			t.Fatalf("stored %v", p.keys)
+		}
 	}
 }

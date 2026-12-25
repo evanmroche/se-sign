@@ -1,7 +1,7 @@
-# SSH keys that may sign the commits an SE Sign Desk installs by itself ("Install updates
+# SSH keys that may sign the commits an Agent Sign Desk installs by itself ("Install updates
 # automatically"). Format: ssh-keygen(1) ALLOWED SIGNERS. The desk keeps the copy from its last
 # install and checks each new commit on main against that copy, so a change here takes effect
 # only through a commit that a key in the old copy signed.
 # To revoke a key, delete its line. Do not use valid-before: the signer chooses the commit date.
-owner namespaces="git" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJutb5w59Y6enBVKXBqVKVAoKloC3jRtm6gWxD8F68waop+LQxo491JPwCZMg8SKCELhfvyx2mRqqf518di8niI= iphone-se-sign-git
+owner namespaces="git" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJutb5w59Y6enBVKXBqVKVAoKloC3jRtm6gWxD8F68waop+LQxo491JPwCZMg8SKCELhfvyx2mRqqf518di8niI= iphone-agent-sign-git
 owner namespaces="git" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFBuN3VlGu2NhJwgwhSYJcUVdR4VN7mJpVeHtxHOZlFP0WsIP5jaL+6uH1dkVeYJNMR8tWKAdyIOXN5oZDBYm1g= yubikey-yk-git

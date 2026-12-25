@@ -1,0 +1,122 @@
+#!/bin/sh
+# agent-sign-unlock: open an SSH master connection to a server with a short-lived certificate that
+# the phone signs. Every later `ssh <host>` by this user reuses the master until it closes. No
+# long-lived private key is stored on this machine.
+#
+# 1. It makes an ephemeral Ed25519 key in the user's runtime directory.
+# 2. `agent-sign cert` asks the phone to certify it with the paired CA key (ssh-ca). You pick the
+#    time on the phone (15 min to 8 h) and approve with Face ID.
+# 3. It opens the master with that key only (IdentityAgent=none), then deletes the key.
+# 4. ControlPersist is the window. ControlPersist counts idle time only, so it also arms a
+#    systemd user timer that runs agent-sign-lock at the end time, when systemd-run is available.
+#    The server's session cap (contrib/host/agent-sign-session-cap) ends the connection at the
+#    certificate's end time in all cases. sshd checks a certificate only at login.
+#
+# Settings, from the environment or else /etc/agent-sign/unlock.conf (KEY=value lines):
+#   AGENT_SIGN_HOST        HOST        SSH host alias of the server          (default: server)
+#   AGENT_SIGN_SSH_CONFIG  SSH_CONFIG  ssh config file, passed with -F       (default: /etc/ssh/ssh_config)
+#   AGENT_SIGN_SOCK        SOCK        the relay's agent socket              (default: /run/agent-sign/agent.sock)
+#   AGENT_SIGN_CA_KEY      CA_KEY      paired CA key, or a comma list such as yk-ca,ssh-ca:
+#                                   every device gets it, first approval wins (default: ssh-ca)
+#   AGENT_SIGN_UNLOCK_CONF names another config file.
+# The ssh config file is read with -F, so ~/.ssh/config is never read. Keep it root-owned.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset LD_PRELOAD LD_LIBRARY_PATH
+
+# conf_get FILE KEY prints the last KEY=value in FILE. Optional quotes around the value go.
+conf_get() {
+  [ -r "$1" ] || return 0
+  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 |
+    sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+die() { echo "agent-sign-unlock: $*" >&2; exit 1; }
+
+CONF=${AGENT_SIGN_UNLOCK_CONF:-/etc/agent-sign/unlock.conf}
+HOST=${AGENT_SIGN_HOST:-$(conf_get "$CONF" HOST)}
+HOST=${HOST:-server}
+SSH_CONFIG=${AGENT_SIGN_SSH_CONFIG:-$(conf_get "$CONF" SSH_CONFIG)}
+SSH_CONFIG=${SSH_CONFIG:-/etc/ssh/ssh_config}
+SOCK=${AGENT_SIGN_SOCK:-$(conf_get "$CONF" SOCK)}
+SOCK=${SOCK:-/run/agent-sign/agent.sock}
+CA_KEY=${AGENT_SIGN_CA_KEY:-$(conf_get "$CONF" CA_KEY)}
+CA_KEY=${CA_KEY:-ssh-ca}
+AGENT_SIGN=/usr/local/bin/agent-sign
+LOCK=$(cd "$(dirname "$0")" && pwd)/agent-sign-lock
+
+case "$HOST" in ''|-*|*[!A-Za-z0-9._-]*) die "bad host alias: $HOST" ;; esac
+case "$CA_KEY" in ''|-*|,*|*,|*,,*|*[!A-Za-z0-9._,-]*) die "bad key name: $CA_KEY" ;; esac
+[ -r "$SSH_CONFIG" ] || die "cannot read $SSH_CONFIG"
+[ -S "$SOCK" ] || die "no relay socket at $SOCK"
+[ -x "$AGENT_SIGN" ] || die "no $AGENT_SIGN"
+UNIT=agent-sign-autolock-$HOST
+
+# File descriptor 9 holds the lock below. The master must not inherit it, or it would hold the
+# lock for the whole window.
+ssh_() { ssh -F "$SSH_CONFIG" "$@" 9>&-; }
+
+# Check the place of the control socket before the phone is asked. Otherwise ssh finds the
+# problem only after the approval.
+ctl=$(ssh_ -G "$HOST" | sed -n 's/^controlpath //p')
+case "$ctl" in
+  /*) ;;
+  *) die "$SSH_CONFIG sets no ControlPath for $HOST. See contrib/vm/50-agent-sign.conf" ;;
+esac
+ctldir=$(dirname "$ctl")
+[ -d "$ctldir" ] && [ -w "$ctldir" ] && [ -x "$ctldir" ] ||
+  die "cannot make the control socket in $ctldir. If it is a /run/user folder, run as root: loginctl enable-linger $(id -un)"
+
+# One unlock at a time for this host. A second one would open a connection of its own, which
+# agent-sign-lock and the lock timer do not know. An approval takes about a minute at most.
+command -v flock >/dev/null 2>&1 || die "no flock (package util-linux)"
+exec 9>>"$ctl.lock"
+flock -w 150 9 || die "another agent-sign-unlock for $HOST is still running"
+
+if ssh_ -O check "$HOST" 2>/dev/null; then
+  echo "Already unlocked. Run agent-sign-lock first to start a new window."
+  exit 0
+fi
+
+# The window closes after $1 seconds even when the master is busy.
+arm_autolock() {
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemctl --user stop "$UNIT.timer" 2>/dev/null || true
+    systemctl --user reset-failed "$UNIT.service" "$UNIT.timer" 2>/dev/null || true
+    if systemd-run --user --quiet --unit="$UNIT" --on-active="${1}s" \
+      --setenv=AGENT_SIGN_HOST="$HOST" --setenv=AGENT_SIGN_SSH_CONFIG="$SSH_CONFIG" "$LOCK" 2>/dev/null 9>&-; then
+      return 0
+    fi
+  fi
+  echo "Note: no systemd user manager, so no lock timer here. ControlPersist closes the master" \
+    "only when it is idle. The server's session cap ends it at the certificate's end time." >&2
+}
+
+dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-sign-unlock.XXXXXX")
+trap 'rm -rf "$dir"' EXIT INT TERM
+ssh-keygen -q -t ed25519 -N '' -C agent-sign-unlock -f "$dir/key"
+case "$CA_KEY" in
+  *,*) echo "Approve on any device that got the request. The first approval wins." ;;
+  *) echo "Approve on the device that holds $CA_KEY: pick how long, then approve." ;;
+esac
+echo "The request shows this key: $(ssh-keygen -lf "$dir/key.pub" | awk '{print $2}')"
+"$AGENT_SIGN" cert -key "$CA_KEY" -in "$dir/key.pub" -out "$dir/key-cert.pub" -sock "$SOCK"
+# The signer writes the end time into the key ID: "agent-sign <relay> req=<id> until=<unix>".
+# A key ID with anything after that is refused.
+keyid=$(ssh-keygen -L -f "$dir/key-cert.pub" | sed -n 's/^[[:space:]]*Key ID: "\(.*\)"$/\1/p' | head -n 1)
+until=$(printf '%s\n' "$keyid" | sed -n 's/.* until=\([0-9][0-9]*\)$/\1/p')
+now=$(date +%s)
+[ -n "$until" ] || die "the certificate has no usable end time"
+[ "$until" -gt "$now" ] || die "the certificate has no usable end time"
+secs=$((until - now))
+if ssh_ -O check "$HOST" 2>/dev/null; then
+  echo "Something else opened a connection to $HOST during the approval. The new certificate is not used."
+  exit 0
+fi
+# This key only. Never the relay's other keys, and never a forwarded agent.
+ssh_ -o ControlMaster=yes -o ControlPersist="${secs}s" -o IdentityAgent=none -o IdentitiesOnly=yes \
+  -o IdentityFile="$dir/key" -o CertificateFile="$dir/key-cert.pub" -fN "$HOST"
+# The master is authenticated, so the key is no longer needed.
+rm -rf "$dir"
+arm_autolock "$secs"
+ssh_ -O check "$HOST"
+echo "Unlocked until $(date -d "@$until" '+%H:%M'). Run agent-sign-lock to close it sooner."

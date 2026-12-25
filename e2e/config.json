@@ -3,6 +3,8 @@
   "url": "https://signer.example.com",
   "listen": "0.0.0.0:7443",
   "allow_from": [],
+  "apns": {"key_file": "/run/fakeapns/apns.p8", "key_id": "MAINKEY", "team_id": "TEAM", "topic": "com.example.agentsign",
+           "sandbox": {"key_file": "/run/fakeapns/apns.p8", "key_id": "SANDBOXKEY"}},
   "ntfy_url": "",
   "timeout_seconds": 30,
   "rate": {"max": 20, "window_seconds": 600}

@@ -12,3 +12,5 @@ const Supported = false
 func Get(c *net.UnixConn) (Info, error) {
 	return Info{Chain: []string{}}, nil
 }
+
+func peerCred(c *net.UnixConn) (uid uint32, pid int, err error) { return 0, 0, nil }

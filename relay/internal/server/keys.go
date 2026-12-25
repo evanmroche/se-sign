@@ -6,12 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 // LoadOrCreateKey reads the relay's Ed25519 seed, or makes one on first start.
-// The file is 0600 and holds the 32-byte seed only.
+// The file is 0600 and holds the 32-byte seed only. It appears complete or not
+// at all, so a full disk or a crash on the first start leaves no short file.
 func LoadOrCreateKey(path string) (ed25519.PrivateKey, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -19,19 +22,18 @@ func LoadOrCreateKey(path string) (ed25519.PrivateKey, error) {
 		if _, err := rand.Read(seed); err != nil {
 			return nil, err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		tmp, err := writeTemp(path, seed)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := f.Write(seed); err != nil {
-			f.Close()
+		defer os.Remove(tmp)
+		// Link, not rename: it fails when the file exists, so it never replaces a key.
+		if err := os.Link(tmp, path); err != nil {
 			return nil, err
 		}
-		if err := f.Sync(); err != nil {
-			f.Close()
-			return nil, err
-		}
-		if err := f.Close(); err != nil {
+		// When only the sync fails, the key is in place and usable. The first pairing syncs
+		// the same directory again, and nothing depends on the key before that.
+		if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, errNotSynced) {
 			return nil, err
 		}
 		return ed25519.NewKeyFromSeed(seed), nil
@@ -40,7 +42,8 @@ func LoadOrCreateKey(path string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	if len(b) != ed25519.SeedSize {
-		return nil, errors.New("relay key: file is not a 32-byte seed")
+		// Never repair it here: a new key would break every pairing.
+		return nil, fmt.Errorf("relay key: %s is not a 32-byte seed. Restore it from a backup. Delete it only if no device was ever paired", path)
 	}
 	return ed25519.NewKeyFromSeed(b), nil
 }

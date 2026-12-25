@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Agent Sign relay, a per-user LaunchAgent. install.sh fills in the bin and home paths and writes
+     the result to ~/Library/LaunchAgents/agent-sign.relay.plist. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>agent-sign.relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@BIN@/agent-sign</string>
+		<string>serve</string>
+		<string>-config</string>
+		<string>@HOME@/.config/agent-sign/config.json</string>
+		<string>-state</string>
+		<string>@HOME@/.local/state/agent-sign</string>
+		<string>-run</string>
+		<string>@HOME@/.local/state/agent-sign/run</string>
+		<string>-agent-mode</string>
+		<string>0600</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/agent-sign.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/agent-sign.log</string>
+</dict>
+</plist>

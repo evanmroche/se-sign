@@ -11,7 +11,7 @@ func TestConfigAPNsNeedsEveryField(t *testing.T) {
 		t.Fatalf("no apns: %v", err)
 	}
 	c = base()
-	c.APNs = &APNsConfig{KeyFile: "apns.p8", KeyID: "ABC123DEFG", TeamID: "ABCDE12345", Topic: "com.example.sesign"}
+	c.APNs = &APNsConfig{KeyFile: "apns.p8", KeyID: "ABC123DEFG", TeamID: "ABCDE12345", Topic: "com.example.agentsign"}
 	if err := c.Check(); err != nil {
 		t.Fatalf("full apns: %v", err)
 	}
@@ -21,10 +21,17 @@ func TestConfigAPNsNeedsEveryField(t *testing.T) {
 		func(a *APNsConfig) { a.Topic = "" },
 	} {
 		c = base()
-		c.APNs = &APNsConfig{KeyFile: "apns.p8", KeyID: "ABC123DEFG", TeamID: "ABCDE12345", Topic: "com.example.sesign"}
+		c.APNs = &APNsConfig{KeyFile: "apns.p8", KeyID: "ABC123DEFG", TeamID: "ABCDE12345", Topic: "com.example.agentsign"}
 		f(c.APNs)
 		if err := c.Check(); err == nil {
 			t.Fatalf("accepted %+v", *c.APNs)
+		}
+	}
+	for k, ok := range map[APNsKey]bool{{"s.p8", "SANDBOX123"}: true, {"", "SANDBOX123"}: false, {"s.p8", ""}: false} {
+		c = base()
+		c.APNs = &APNsConfig{KeyFile: "apns.p8", KeyID: "ABC123DEFG", TeamID: "ABCDE12345", Topic: "com.example.agentsign", Sandbox: &k}
+		if err := c.Check(); (err == nil) != ok {
+			t.Errorf("sandbox %+v: %v", k, err)
 		}
 	}
 }

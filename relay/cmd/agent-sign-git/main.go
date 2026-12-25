@@ -1,0 +1,382 @@
+// Command agent-sign-git is git's gpg.ssh.program. For "-Y sign" it sends the
+// payload file (the one file argument) to the agent with the
+// payload@agent-sign.evanmroche.com extension, so the phone can show the commit,
+// the files that it changes, and the repo's remote, then runs ssh-keygen with the same arguments. When agent-sign.prefer (or
+// $AGENT_SIGN_PREFER) is set, it asks the relay to sign with whichever of those
+// keys the owner approves first (sign-any@agent-sign.evanmroche.com) and writes the
+// signature file itself. When the relay can ask for none of them, ssh-keygen signs with the
+// configured key. Every other mode goes straight to ssh-keygen.
+package main
+
+import (
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/evanmroche/agent-sign/relay/internal/agentclient"
+	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
+)
+
+const (
+	defaultKeygen = "/usr/bin/ssh-keygen"
+	extPayload    = "payload@agent-sign.evanmroche.com"
+	extSignAny    = "sign-any@agent-sign.evanmroche.com"
+	agentFailure  = 5
+	agentExtFail  = 28
+	maxPayload    = 1 << 20
+	maxRemote     = 512
+	agentSuccess  = 6
+	agentExt      = 27
+)
+
+func main() {
+	args := os.Args[1:]
+	keygen := os.Getenv("AGENT_SIGN_SSH_KEYGEN")
+	if keygen == "" {
+		keygen = defaultKeygen
+	}
+	if isSign(args) {
+		ns, file, err := signArgs(args)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-sign-git:", err)
+			os.Exit(1)
+		}
+		// If the payload does not reach the relay, sign nothing.
+		if err := sendPayload(file); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-sign-git:", err)
+			os.Exit(1)
+		}
+		if pref := preference(); pref != "" {
+			switch err := signAny(ns, file, pref); {
+			case err == nil:
+				os.Exit(0)
+			case errors.Is(err, errNoSignAny):
+				fmt.Fprintln(os.Stderr, "agent-sign-git: the relay asked no device for agent-sign.prefer, signing with the configured key")
+			default:
+				// The request was made and not approved. Do not ask again another way.
+				fmt.Fprintln(os.Stderr, "agent-sign-git:", err)
+				os.Exit(1)
+			}
+		}
+	}
+	err := syscall.Exec(keygen, append([]string{keygen}, args...), os.Environ())
+	fmt.Fprintln(os.Stderr, "agent-sign-git: cannot run ssh-keygen:", err)
+	os.Exit(1)
+}
+
+// preference returns $AGENT_SIGN_PREFER, else git's agent-sign.prefer, else "".
+func preference() string {
+	if v := strings.TrimSpace(os.Getenv("AGENT_SIGN_PREFER")); v != "" {
+		return v
+	}
+	out, err := gitConfig("--get", "agent-sign.prefer")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// gitConfig runs "git config" with args in the current folder and returns its output.
+// "git config" reads config files only: it runs no hooks.
+func gitConfig(args ...string) (string, error) {
+	git, err := gitPath()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, git, append([]string{"config"}, args...)...).Output()
+	return string(out), err
+}
+
+func gitPath() (string, error) {
+	const git = "/usr/bin/git"
+	if _, err := os.Stat(git); err == nil {
+		return git, nil
+	}
+	return exec.LookPath("git")
+}
+
+// remote returns the URL of the repo's remote "origin", or of its only remote, without
+// credentials. It returns "" when the repo has no such remote, or git cannot tell.
+func remote() string {
+	out, err := gitConfig("--null", "--get-regexp", `^remote\..*\.url$`)
+	if err != nil {
+		return ""
+	}
+	urls := map[string]string{}
+	// With --null, each entry is "key\nvalue\x00".
+	for _, entry := range strings.Split(out, "\x00") {
+		k, v, ok := strings.Cut(entry, "\n")
+		if !ok {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(k, "remote."), ".url")
+		if _, seen := urls[name]; !seen {
+			urls[name] = v
+		}
+	}
+	u, ok := urls["origin"]
+	if !ok && len(urls) == 1 {
+		for _, v := range urls {
+			u = v
+		}
+	}
+	return cleanRemote(u)
+}
+
+// helperURL matches git's <helper>::<address> form. The helper name has the characters of a
+// URL scheme, so ssh://[::1]/r does not match.
+var helperURL = regexp.MustCompile(`^[A-Za-z0-9+.-]*::`)
+
+// cleanRemote removes what can hold a secret from a remote URL: the user name and password
+// (an HTTPS token often sits there), the query, and the fragment. It returns "" for a value
+// that is too long or holds control characters, and for a remote-helper URL
+// (<helper>::<address>): only the helper knows where its address holds a secret.
+func cleanRemote(u string) string {
+	u = strings.TrimSpace(u)
+	if u == "" || len(u) > maxRemote || strings.IndexFunc(u, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return ""
+	}
+	if helperURL.MatchString(u) {
+		return ""
+	}
+	if strings.Contains(u, "://") {
+		p, err := url.Parse(u)
+		// Without a host, the user part can sit where url.Parse does not find it.
+		if err != nil || p.Opaque != "" || (p.Host == "" && p.Scheme != "file") {
+			return ""
+		}
+		p.User, p.RawQuery, p.ForceQuery, p.Fragment, p.RawFragment = nil, "", false, "", ""
+		return p.String()
+	}
+	// The scp-like form, [user@]host:path. A colon before any slash marks it.
+	colon, slash := strings.Index(u, ":"), strings.Index(u, "/")
+	if colon > 0 && (slash < 0 || colon < slash) {
+		if at := strings.LastIndex(u[:colon], "@"); at >= 0 {
+			u = u[at+1:]
+		}
+	}
+	return u
+}
+
+// roundTrip sends one agent message on a new connection and returns the reply.
+func roundTrip(msg []byte, wait time.Duration) ([]byte, error) {
+	sock := os.Getenv("SSH_AUTH_SOCK")
+	if sock == "" {
+		return nil, errors.New("SSH_AUTH_SOCK is not set")
+	}
+	return agentclient.RoundTrip(sock, msg, wait)
+}
+
+// isSign reports whether the arguments hold "-Y sign".
+func isSign(args []string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-Y" && args[i+1] == "sign" {
+			return true
+		}
+	}
+	return false
+}
+
+// sendPayload sends the payload, the repo's remote, and the git objects that show which files a
+// commit changes. A relay that refuses them gets the payload alone.
+func sendPayload(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxPayload {
+		return errors.New("payload file is not a regular file of at most 1 MiB")
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(payload) > maxPayload {
+		return errors.New("payload file is over 1 MiB")
+	}
+	msg := []byte{agentExt}
+	msg = sshwire.AppendString(msg, []byte(extPayload))
+	msg = sshwire.AppendString(msg, payload)
+	alone := len(msg)
+	r, objects := remote(), commitObjects(payload)
+	if r != "" || objects != nil {
+		msg = sshwire.AppendString(msg, []byte(r))
+	}
+	if objects != nil {
+		msg = sshwire.AppendString(msg, objects)
+	}
+	taken, err := sendOne(msg)
+	if err == nil && !taken && len(msg) > alone {
+		taken, err = sendOne(msg[:alone])
+	}
+	if err == nil && !taken {
+		err = errors.New("the agent refused the payload")
+	}
+	return err
+}
+
+// sendOne reports whether the agent took msg. Only a one-byte SSH_AGENT_SUCCESS counts.
+func sendOne(msg []byte) (bool, error) {
+	reply, err := roundTrip(msg, 15*time.Second)
+	return err == nil && len(reply) == 1 && reply[0] == agentSuccess, err
+}
+
+// errNoSignAny means the relay asked no device: none can use the keys now, or a limit applies.
+var errNoSignAny = errors.New("the relay asked no device")
+
+// signArgs reads the namespace (-n) and the file to sign from "ssh-keygen -Y sign" arguments.
+// It takes exactly one file, which is not the key file, so that nothing but the message goes to
+// the relay. ssh-keygen itself can also sign stdin or several files.
+func signArgs(args []string) (ns, file string, err error) {
+	key := ""
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if len(a) < 2 || a[0] != '-' {
+			break // ssh-keygen takes no options after the first file
+		}
+		switch a {
+		case "-U", "-q", "-v":
+			continue
+		case "-Y", "-n", "-f", "-O":
+		default:
+			return "", "", fmt.Errorf("unknown option %q for -Y sign", a)
+		}
+		i++
+		if i == len(args) {
+			return "", "", fmt.Errorf("option %s has no value", a)
+		}
+		switch a {
+		case "-n":
+			ns = args[i]
+		case "-f":
+			key = args[i]
+		}
+	}
+	files := args[min(i, len(args)):]
+	switch {
+	case ns == "":
+		return "", "", errors.New("no -n namespace")
+	case len(files) != 1 || files[0] == "-":
+		return "", "", errors.New("-Y sign needs exactly one file to sign (stdin does not work)")
+	case sameFile(files[0], key):
+		return "", "", errors.New("the file to sign is the key file")
+	}
+	return ns, files[0], nil
+}
+
+// sameFile reports whether both paths name the same file.
+func sameFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+// signedData is the sshsig blob a key signs: MAGIC, namespace, reserved, hash algorithm, hash
+// (PROTOCOL.sshsig). agent-sign-git always uses sha512, as ssh-keygen does by default.
+func signedData(ns string, msg []byte) []byte {
+	sum := sha512.Sum512(msg)
+	b := []byte("SSHSIG")
+	b = sshwire.AppendString(b, []byte(ns))
+	b = sshwire.AppendString(b, nil)
+	b = sshwire.AppendString(b, []byte("sha512"))
+	return sshwire.AppendString(b, sum[:])
+}
+
+// armor builds the "-----BEGIN SSH SIGNATURE-----" file that ssh-keygen -Y sign writes.
+func armor(pub, ns, sig []byte) []byte {
+	b := []byte("SSHSIG")
+	b = sshwire.AppendUint32(b, 1)
+	b = sshwire.AppendString(b, pub)
+	b = sshwire.AppendString(b, ns)
+	b = sshwire.AppendString(b, nil)
+	b = sshwire.AppendString(b, []byte("sha512"))
+	b = sshwire.AppendString(b, sig)
+	enc := base64.StdEncoding.EncodeToString(b)
+	var out strings.Builder
+	out.WriteString("-----BEGIN SSH SIGNATURE-----\n")
+	for len(enc) > 70 {
+		out.WriteString(enc[:70] + "\n")
+		enc = enc[70:]
+	}
+	out.WriteString(enc + "\n-----END SSH SIGNATURE-----\n")
+	return []byte(out.String())
+}
+
+// signAny asks the relay to sign with the first of the preferred keys that the owner
+// approves, checks the signature, and writes it where ssh-keygen would: FILE.sig.
+func signAny(ns, file, pref string) error {
+	msg, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	data := signedData(ns, msg)
+	req := []byte{agentExt}
+	req = sshwire.AppendString(req, []byte(extSignAny))
+	req = sshwire.AppendString(req, []byte(pref))
+	req = sshwire.AppendString(req, data)
+	req = sshwire.AppendUint32(req, 0)
+	// The relay answers after timeout_seconds at the latest, which is at most 70.
+	reply, err := roundTrip(req, 90*time.Second)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(reply) == 1 && reply[0] == agentFailure:
+		return errNoSignAny
+	case len(reply) == 1 && reply[0] == agentExtFail:
+		return errors.New("not approved (denied, expired, or failed)")
+	case len(reply) == 0 || reply[0] != agentSuccess:
+		return errors.New("bad sign-any reply")
+	}
+	r := sshwire.NewReader(reply[1:])
+	name, blob, sig := r.String(), r.String(), r.String()
+	if r.Done() != nil || len(name) == 0 {
+		return errors.New("bad sign-any reply")
+	}
+	pub, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		return errors.New("the signing key does not parse")
+	}
+	sr := sshwire.NewReader(sig)
+	format, sb := sr.String(), sr.String()
+	if sr.Done() != nil || pub.Verify(data, &ssh.Signature{Format: string(format), Blob: sb}) != nil {
+		return errors.New("the signature does not verify")
+	}
+	out, err := os.OpenFile(file+".sig", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(armor(blob, []byte(ns), sig)); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Signed with %s through Agent Sign\n", name)
+	return nil
+}

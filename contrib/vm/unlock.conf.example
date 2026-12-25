@@ -1,14 +1,11 @@
-# /etc/se-sign/unlock.conf, read by se-sign-unlock and se-sign-lock. KEY=value, one per line.
-# Every value here is the default. Environment variables SE_SIGN_<KEY> win over this file.
+# /etc/agent-sign/unlock.conf, read by agent-sign-unlock and agent-sign-lock. KEY=value, one per line.
+# Every value here is the default. Environment variables AGENT_SIGN_<KEY> win over this file.
 
 # The SSH host alias of the server. The ssh config file must define it.
 HOST=server
 # The ssh config file, passed with -F, so ~/.ssh/config is never read. Keep it root-owned.
 SSH_CONFIG=/etc/ssh/ssh_config
 # The relay's agent socket.
-SOCK=/run/se-sign/agent.sock
+SOCK=/run/agent-sign/agent.sock
 # The name of the paired CA key: ssh-ca (the phone) or yk-ca (the YubiKey on the Mac).
 CA_KEY=ssh-ca
-# The longest a "One time" master stays up, in seconds (4h05m, the server's normal cap). It
-# closes sooner: 60 seconds after its last session ends. At least 60.
-ONCE_MAX=14700

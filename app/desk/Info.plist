@@ -1,24 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- SE Sign Desk.app. Installed by app/desk/install.sh.
+<!-- Agent Sign Desk.app. Installed by app/desk/install.sh.
      LSUIElement keeps the app out of the Dock: it lives in the menu bar.
      The bundle identifier is the LaunchAgent's label (launchAgentLabel in main.swift).
-     Do not add SESignKeyPrefix or SESignKeychainGroup: the desk made its keys without them,
+     Do not add AgentSignKeyPrefix or AgentSignKeychainGroup: the desk made its keys without them,
      and with them it no longer finds those keys. -->
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>se-sign.desk</string>
-  <key>CFBundleName</key><string>SE Sign Desk</string>
-  <key>CFBundleDisplayName</key><string>SE Sign Desk</string>
-  <key>CFBundleExecutable</key><string>se-sign-desk</string>
-  <key>CFBundleIconFile</key><string>SESign</string>
+  <key>CFBundleIdentifier</key><string>agent-sign.desk</string>
+  <key>CFBundleName</key><string>Agent Sign Desk</string>
+  <key>CFBundleDisplayName</key><string>Agent Sign Desk</string>
+  <key>CFBundleExecutable</key><string>agent-sign-desk</string>
+  <key>CFBundleIconFile</key><string>AgentSign</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <!-- Always 0.0.0. bundle.sh writes the commit count in CFBundleVersion and the short git
-       commit of the build in SESignCommit. -->
+  <!-- bundle.sh writes these four: the release, the commit count, and the release text and the
+       full commit that the app reports to the relays. -->
   <key>CFBundleShortVersionString</key><string>0.0.0</string>
   <key>CFBundleVersion</key><string>0</string>
-  <key>SESignCommit</key><string>0</string>
+  <key>AgentSignRelease</key><string>dev</string>
+  <key>AgentSignCommit</key><string>dev</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

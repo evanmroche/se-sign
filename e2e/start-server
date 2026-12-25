@@ -1,0 +1,6 @@
+#!/bin/bash
+# Runs sshd on the host container, and keeps its log as `journalctl -o short-unix` prints it.
+set -u
+/usr/sbin/sshd -D -e 2>&1 | while IFS= read -r l; do
+  printf '%s server sshd[1]: %s\n' "$EPOCHREALTIME" "$l" >> /var/log/sshd.log
+done

@@ -1,119 +1,121 @@
-import SESignCore
+import AgentSignCore
 import SwiftUI
 
 /// Makes one new signing key: the owner picks the kind and may type a label.
 struct NewKeySheet: View {
-    @EnvironmentObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var kind: KeyKind = .login
-    @State private var label = ""
-    @State private var working = false
-    @State private var error: String?
-
-    private var result: KeyRules.NewName { model.newKeyName(kind: kind, label: label) }
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("Kind", selection: $kind) {
-                        ForEach(KeyKind.allCases, id: \.self) { k in
-                            Text(k.label).tag(k)
-                        }
-                    }
-                    TextField("Label (optional), for example work", text: $label)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } footer: {
-                    Text("The key is made in the Secure Enclave. Its private key never leaves this iPhone. The paired relays get its public key.")
-                }
-                Section {
-                    switch result {
-                    case .ok(let name):
-                        LabeledContent("Name") { Text(name).font(.body.monospaced()) }
-                    case .exists, .invalid:
-                        Label(result.text, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote).foregroundStyle(Theme.danger)
-                    }
-                    if let error {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote).foregroundStyle(Theme.danger)
-                    }
-                }
-            }
-            .navigationTitle("New key")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working {
-                        ProgressView()
-                    } else {
-                        Button("Create") {
-                            working = true
-                            Task {
-                                error = await model.createKey(kind: kind, label: label)
-                                working = false
-                                if error == nil { dismiss() }
-                            }
-                        }
-                        .disabled(result.name == nil)
-                    }
-                }
+        FitSheet("New key") {
+            KeyForm(name: model.newKeyName) { kind, label in
+                model.end(await model.makeKey(kind: kind, label: label))
+            } cancel: {
+                model.closeSheet()
             }
         }
-        .interactiveDismissDisabled(working)
     }
 }
 
-/// Step 2 of a delete: the owner must type the key's exact name before Delete works.
+/// The owner must type the key's exact name before Delete works.
 struct DeleteKeySheet: View {
-    @EnvironmentObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var model: AppModel
     let key: PhoneKey
-    @State private var typed = ""
-    @State private var working = false
-    @State private var error: String?
-
-    private var matches: Bool { KeyNames.confirmationMatches(typed: typed, name: key.raw) }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text("To delete this key, type its name:")
-                    Text(key.raw).font(.title3.monospaced().weight(.semibold)).textSelection(.disabled)
-                    TextField("Key name", text: $typed)
-                        .font(.body.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } footer: {
-                    Text("\(key.label). The private key is destroyed and cannot be made again.")
+        DeleteKeyForm(key: key, refusal: model.deleteRefusal(key)) {
+            model.end(await model.deleteKey(key, typed: $0))
+        } close: {
+            model.closeSheet()
+        }
+    }
+}
+
+struct DeleteKeyForm: View {
+    let key: PhoneKey
+    let refusal: String?
+    var typed = ""
+    let delete: @MainActor (String) async -> String?
+    let close: () -> Void
+
+    var body: some View {
+        let title = "Delete \(key.raw)?"
+        FitSheet("Delete key") {
+            if let refusal {
+                VStack(alignment: .leading, spacing: Theme.Space.l) {
+                    ResultLine(.init(Words(.notice, "\(key.raw) was not deleted", refusal)))
+                    SheetButton("Close", .neutral, action: close)
                 }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote).foregroundStyle(Theme.danger)
-                }
-                Section {
-                    Button(role: .destructive) {
-                        working = true
-                        Task {
-                            error = await model.deleteKey(key)
-                            working = false
-                            if error == nil { dismiss() }
-                        }
-                    } label: {
-                        if working { ProgressView() } else { Text("Delete \(key.raw)").frame(maxWidth: .infinity) }
-                    }
-                    .disabled(!matches || working)
-                }
-            }
-            .navigationTitle("Delete key")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TypedConfirm(Words(.plain, title, KeyRules.deleteText), field: "Type \(key.raw) to delete it", word: key.raw,
+                             button: "Delete \(key.raw)", running: "Deleting", typed: typed, run: delete, cancel: close)
             }
         }
-        .interactiveDismissDisabled(working)
+    }
+}
+
+struct ReplaceKeysSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var result: KeyRules.Replacement?
+    @State private var only: [PhoneKey]?
+
+    /// `only`: the keys that failed the last time, or one of them. Nil: all.
+    init(only: [PhoneKey]?) { _only = State(initialValue: only) }
+
+    var body: some View {
+        ReplaceKeysForm(count: only?.count ?? model.keys.signing.count, result: result) { typed in
+            let out = await model.replaceKeys(only: only, typed: typed)
+            if case .replaced(let r) = out { result = r }
+            return out.problem
+        } tryAgain: {
+            only = result?.failed.map(\.key)
+            result = nil
+        } showKeys: {
+            model.closeSheet()
+            model.path = [.installKeys]
+        } close: {
+            model.closeSheet()
+        }
+    }
+}
+
+struct ReplaceKeysForm: View {
+    let count: Int
+    /// Nil: the owner is asked first.
+    let result: KeyRules.Replacement?
+    let replace: @MainActor (String) async -> String?
+    let tryAgain: () -> Void
+    /// Opens the steps that install the new keys.
+    let showKeys: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        FitSheet("Replace all keys") {
+            if let result {
+                VStack(alignment: .leading, spacing: Theme.Space.l) {
+                    ResultLine(.init(result.words))
+                    VStack(spacing: Theme.Space.s) {
+                        if !result.failed.isEmpty { SheetButton("Try again", action: tryAgain) }
+                        if !result.replaced.isEmpty { SheetButton("Show the keys", result.failed.isEmpty ? .primary : .neutral, action: showKeys) }
+                        SheetButton("Close", .neutral, action: close)
+                    }
+                }
+            } else {
+                TypedConfirm(Words(.plain, "Make \(count) new key\(count == 1 ? "" : "s")?",
+                                   "The old keys stop working when the new ones are ready. Then install the new public keys on every server and on GitHub."),
+                             field: "Type \(KeyRules.replaceWord) to go on", word: KeyRules.replaceWord, button: "Replace all keys",
+                             running: "Making keys", run: replace, cancel: close)
+            }
+        }
+        // The new keys must get to the servers, so a swipe does not close this by accident.
+        .interactiveDismissDisabled(result != nil)
+    }
+}
+
+private extension AppModel {
+    /// Closes the sheet when the change is done, and returns what is wrong. After a canceled Face ID it stays.
+    func end(_ out: KeyChanger.Outcome) -> String? {
+        if out.problem == nil, out != .canceled { closeSheet() }
+        return out.problem
     }
 }

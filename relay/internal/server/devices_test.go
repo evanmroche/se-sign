@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"os"
@@ -40,10 +41,13 @@ func (d *signer) pub(n string) ssh.PublicKey {
 	return p
 }
 
+// comment is the comment of the key n. A comment holds no space.
+func (d *signer) comment(n string) string { return strings.ReplaceAll(d.name, " ", "-") + "-" + n }
+
 func (d *signer) body(code string) []byte {
 	lines := map[string]string{}
 	for n := range d.keys {
-		lines[n] = authorizedLine(d.pub(n), d.name+"-"+n)
+		lines[n] = authorizedLine(d.pub(n), d.comment(n))
 	}
 	b, _ := json.Marshal(map[string]any{
 		"code":          code,
@@ -134,7 +138,7 @@ func TestTwoDevices(t *testing.T) {
 	h.mustPair(b)
 
 	// Every key of every device, sorted by name.
-	want := []string{"16 Pro-git", "16 Pro-login", "16 Pro-ssh-ca", "desk-yk-git", "desk-yk-login"}
+	want := []string{"16-Pro-git", "16-Pro-login", "16-Pro-ssh-ca", "desk-yk-git", "desk-yk-login"}
 	if got := listNames(t, h); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("list: %v", got)
 	}
@@ -226,8 +230,9 @@ func TestRepairReplaces(t *testing.T) {
 	chB := asyncSign(h.client(), b.pub("yk-git"), []byte("b"))
 	rB := h.waitPendingAs(b)
 
-	// The phone pairs again with new keys and a new transport key.
+	// The phone pairs again with a new transport key and a new login key. It keeps its git key.
 	a2 := newSigner(t, "16 Pro", "login", "git", "ssh-ca")
+	a2.keys["git"] = a.keys["git"]
 	h.mustPair(a2)
 	if waitResult(t, chA).err == nil {
 		t.Fatal("the old phone's request survived the new pairing")
@@ -240,7 +245,7 @@ func TestRepairReplaces(t *testing.T) {
 		t.Fatal("the desk's request was failed")
 	}
 	h.s.mu.Unlock()
-	want := []string{"16 Pro-git", "16 Pro-login", "16 Pro-ssh-ca", "desk-yk-git"}
+	want := []string{"16-Pro-git", "16-Pro-login", "16-Pro-ssh-ca", "desk-yk-git"}
 	if got := listNames(t, h); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("list: %v", got)
 	}
@@ -316,12 +321,15 @@ func TestPairConflicts(t *testing.T) {
 	}
 
 	// A fourth device fits. A fifth is refused.
-	h.mustPair(newSigner(t, "fourth", "k4"))
+	fourth := newSigner(t, "fourth", "k4")
+	h.mustPair(fourth)
 	if st, body := h.pairSigner(newSigner(t, "fifth", "k5")); st != 409 {
 		t.Fatalf("fifth device: %d %s", st, body)
 	}
 	// Re-pairing one of the four still works.
-	h.mustPair(newSigner(t, "fourth", "k4b"))
+	again := newSigner(t, "fourth", "k4b")
+	again.transport = fourth.transport
+	h.mustPair(again)
 	if n := len(h.s.Devices()); n != 4 {
 		t.Fatalf("devices: %d", n)
 	}
@@ -360,12 +368,15 @@ func TestMigrateOldPairing(t *testing.T) {
 		"apns_env":      "development",
 		"transport_key": x963(&transport.PublicKey),
 		"keys": map[string]string{
-			"login": authorizedLine(loginPub, "iphone-se-sign-login"),
-			"git":   authorizedLine(gitPub, "iphone-se-sign-git"),
+			"login": authorizedLine(loginPub, "iphone-agent-sign-login"),
+			"git":   authorizedLine(gitPub, "iphone-agent-sign-git"),
 		},
 		"paired": 1797465600,
 	}, "", "  ")
 	path := filepath.Join(dir, "pairing.json")
+	if _, err := LoadOrCreateKey(filepath.Join(dir, "relay.key")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, old, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -387,9 +398,9 @@ func TestMigrateOldPairing(t *testing.T) {
 	if res := waitResult(t, ch); res.err != nil || loginPub.Verify(data, res.sig) != nil {
 		t.Fatalf("sign after migration: %v", res.err)
 	}
-	// Loading alone does not rewrite the file. The next save writes the new format.
-	if b, _ := os.ReadFile(path); !bytes.Equal(b, old) {
-		t.Fatal("load rewrote pairing.json")
+	// The first start writes the new format, because it adds the relay's name.
+	if ds, err := loadDevices(path); err != nil || len(ds) != 1 || ds[0].Relay != "test-relay" || ds[0].APNsToken != "abcd" || len(ds[0].Keys) != 2 || ds[0].Paired != 1797465600 {
+		t.Fatalf("saved at the first start: %+v %v", ds, err)
 	}
 	if st, _ := h.do("POST", "/v1/token", []byte(`{"apns_token":"beef","apns_env":"development"}`)); st != 200 {
 		t.Fatal("token update refused")
@@ -483,7 +494,7 @@ func TestControlDevices(t *testing.T) {
 		t.Fatal("the phone's request was failed")
 	}
 	h.s.mu.Unlock()
-	if got := listNames(t, h); strings.Join(got, ",") != "16 Pro-git,16 Pro-login" {
+	if got := listNames(t, h); strings.Join(got, ",") != "16-Pro-git,16-Pro-login" {
 		t.Fatalf("list: %v", got)
 	}
 	if st, _ := h.doAs(b, "GET", "/v1/requests", nil); st != 401 {
@@ -501,5 +512,45 @@ func TestControlDevices(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.s.stateDir, "pairing.json")); !os.IsNotExist(err) {
 		t.Fatal("pairing.json still there")
+	}
+}
+
+// The signed answer to a pairing names the body that the relay took. So a device notices when a
+// proxy changed one key, and when a proxy answers with an older, signed answer.
+func TestPairAnswerNamesTheBody(t *testing.T) {
+	h := newHarness(t, nil)
+	phone := newSigner(t, "iphone", "login", "ssh-ca")
+	pair := func(change func(body []byte) []byte) (sent []byte, answer string) {
+		t.Helper()
+		key, code := h.newLink()
+		h.relayPub = key // raw checks the signature of the answer
+		sent = phone.body(code)
+		st, b := h.raw("POST", "/v1/pair", change(sent), nil)
+		var r struct {
+			Relay, RK string
+			Body      string `json:"body_sha256"`
+		}
+		if err := json.Unmarshal(b, &r); st != 200 || err != nil || r.RK != h.s.RK() || r.Relay != "test-relay" {
+			t.Fatalf("pair: %d %s", st, b)
+		}
+		return sent, r.Body
+	}
+	hexSum := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
+
+	sent, first := pair(func(b []byte) []byte { return b })
+	if first != hexSum(sent) {
+		t.Fatalf("answer %q for the body %s", first, sent)
+	}
+	// The same device and the same keys, with a new code: the older answer does not fit.
+	sent, second := pair(func(b []byte) []byte { return b })
+	if second != hexSum(sent) || second == first {
+		t.Fatalf("second answer %q, first %q", second, first)
+	}
+	other := newSigner(t, "iphone", "ssh-ca")
+	sent, got := pair(func(b []byte) []byte {
+		return bytes.Replace(b, []byte(authorizedLine(phone.pub("ssh-ca"), "")), []byte(authorizedLine(other.pub("ssh-ca"), "")), 1)
+	})
+	if got == "" || got == hexSum(sent) {
+		t.Fatalf("a changed key gives the answer %q", got)
 	}
 }

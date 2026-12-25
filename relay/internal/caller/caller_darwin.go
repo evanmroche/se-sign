@@ -15,7 +15,7 @@ import (
 const Supported = true
 
 // macOS constants. They are stable kernel ABI. The syscall package does not
-// export them, and golang.org/x/sys is not a dependency of the relay.
+// export them. The relay needs golang.org/x/sys only through x/crypto.
 const (
 	solLocal        = 0 // SOL_LOCAL
 	localPeerCred   = 1 // LOCAL_PEERCRED, struct xucred
@@ -35,22 +35,17 @@ const (
 	sizeofVnodePath = 2352
 	offCdirPath     = 152 // proc_vnodepathinfo.pvi_cdir.vip_path
 	maxPath         = 1024
-	maxArgs         = 256 << 10
+	maxArgs         = 1 << 20 // ARG_MAX. The kernel refuses a larger buffer.
 )
 
-// Get reads LOCAL_PEERCRED and LOCAL_PEERPID from the socket, then the
-// caller's process with sysctl and proc_info. The uid comes from the kernel.
-// Everything else is best effort, because the process can exit or change
-// between the read and the use. The kernel gives exe, cmdline, and cwd only
-// for a process of the same uid (or to root), so for another user's process
-// those fields stay empty. Nothing here blocks.
-func Get(c *net.UnixConn) (Info, error) {
+// peerCred reads the uid and the pid of the peer from the kernel (LOCAL_PEERCRED and
+// LOCAL_PEERPID).
+func peerCred(c *net.UnixConn) (uid uint32, pid int, err error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return Info{}, err
+		return 0, 0, err
 	}
 	var cred [sizeofXucred]byte
-	var pid int
 	var credErr, pidErr error
 	err = raw.Control(func(fd uintptr) {
 		n := uint32(len(cred))
@@ -64,18 +59,31 @@ func Get(c *net.UnixConn) (Info, error) {
 		pid, pidErr = syscall.GetsockoptInt(int(fd), solLocal, localPeerPID)
 	})
 	if err != nil {
-		return Info{}, err
+		return 0, 0, err
 	}
 	if credErr != nil {
-		return Info{}, credErr
+		return 0, 0, credErr
 	}
 	if binary.LittleEndian.Uint32(cred[0:4]) != xucredVersion {
-		return Info{}, errors.New("caller: unknown xucred version")
+		return 0, 0, errors.New("caller: unknown xucred version")
 	}
 	if pidErr != nil || pid <= 0 {
-		return Info{}, errors.New("caller: no peer pid")
+		return 0, 0, errors.New("caller: no peer pid")
 	}
-	uid := binary.LittleEndian.Uint32(cred[4:8])
+	return binary.LittleEndian.Uint32(cred[4:8]), pid, nil
+}
+
+// Get reads LOCAL_PEERCRED and LOCAL_PEERPID from the socket, then the
+// caller's process with sysctl and proc_info. The uid comes from the kernel.
+// Everything else is best effort, because the process can exit or change
+// between the read and the use. The kernel gives exe, cmdline, and cwd only
+// for a process of the same uid (or to root), so for another user's process
+// those fields stay empty. Nothing here blocks.
+func Get(c *net.UnixConn) (Info, error) {
+	uid, pid, err := peerCred(c)
+	if err != nil {
+		return Info{}, err
+	}
 	info := Info{UID: uid, PID: int32(pid), User: userName(uid)}
 	info.Exe, info.Cmdline = procArgs(pid)
 	info.Cwd = procCwd(pid)
@@ -96,63 +104,16 @@ func sysctl(mib []int32, buf []byte) (int, error) {
 	return int(n), nil
 }
 
-// procArgs reads kern.procargs2: int32 argc, the exec path, NUL padding, then
-// argc NUL-terminated arguments, then the environment (not read).
+// procArgs reads kern.procargs2 of pid. When the buffer is too small, the kernel fills it with
+// the end of the data, without an error. The caller could then choose the exec path that the
+// phone shows, or a part of its environment would show there. So a full buffer gives nothing.
 func procArgs(pid int) (exe, cmdline string) {
 	buf := make([]byte, maxArgs)
 	n, err := sysctl([]int32{ctlKern, kernProcArgs2, int32(pid)}, buf)
-	if err != nil || n < 4 {
+	if err != nil || n < 4 || n == len(buf) {
 		return "", ""
 	}
 	return parseProcArgs(buf[:n])
-}
-
-func parseProcArgs(b []byte) (exe, cmdline string) {
-	if len(b) < 4 {
-		return "", ""
-	}
-	argc := int(binary.LittleEndian.Uint32(b[0:4]))
-	b = b[4:]
-	i := bytes.IndexByte(b, 0)
-	if i < 0 {
-		return string(b), ""
-	}
-	exe = string(b[:i])
-	b = b[i:]
-	// Skip the padding after the exec path.
-	for len(b) > 0 && b[0] == 0 {
-		b = b[1:]
-	}
-	args := make([]string, 0, argc)
-	size := 0
-	for len(args) < argc && len(b) > 0 {
-		j := bytes.IndexByte(b, 0)
-		if j < 0 {
-			j = len(b)
-		}
-		args = append(args, string(b[:j]))
-		size += j + 1
-		if j == len(b) || size > maxCmdline {
-			break
-		}
-		b = b[j+1:]
-	}
-	cmdline = joinArgs(args)
-	if len(cmdline) > maxCmdline {
-		cmdline = cmdline[:maxCmdline]
-	}
-	return exe, cmdline
-}
-
-func joinArgs(a []string) string {
-	var bb bytes.Buffer
-	for i, s := range a {
-		if i > 0 {
-			bb.WriteByte(' ')
-		}
-		bb.WriteString(s)
-	}
-	return bb.String()
 }
 
 // procCwd asks proc_info for PROC_PIDVNODEPATHINFO and returns the current
