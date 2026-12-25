@@ -6,10 +6,13 @@ import SwiftUI
 public struct StatusHeader: View {
     public struct Step {
         let title: String
+        let isMain: Bool
         let run: () -> Void
 
-        public init(_ title: String, run: @escaping () -> Void) {
+        /// `isMain`: a filled button, for a step that cannot wait.
+        public init(_ title: String, isMain: Bool = false, run: @escaping () -> Void) {
             self.title = title
+            self.isMain = isMain
             self.run = run
         }
     }
@@ -58,7 +61,12 @@ public struct StatusHeader: View {
                         : AnyLayout(HStackLayout(spacing: Theme.Space.xl))
                     layout {
                         ForEach(steps.indices, id: \.self) { i in
-                            CardLink(text: steps[i].title, identifier: "status.step.\(i + 1)", action: steps[i].run)
+                            if steps[i].isMain {
+                                Button(action: steps[i].run) { Text(verbatim: steps[i].title) }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
+                                    .accessibilityIdentifier("status.step.\(i + 1)")
+                            } else {
+                                CardLink(text: steps[i].title, identifier: "status.step.\(i + 1)", action: steps[i].run)
+                            }
                         }
                     }
                     .padding(.top, Theme.Space.s)

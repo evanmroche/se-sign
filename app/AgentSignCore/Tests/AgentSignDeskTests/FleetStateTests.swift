@@ -82,6 +82,7 @@ private final class Worker: FleetWorker {
     /// The number of actions that wait for the clock.
     var asleep = 0
     var checked = true
+    var checksByItself = true
     /// How long the owner takes for Touch ID, and a disk that takes no more files.
     var prompt: TimeInterval = 0, full = false
     var delivery = PhoneDelivery()
@@ -582,7 +583,7 @@ final class FleetStateTests: XCTestCase {
         begin(automatic: false)
         await run(3600)
         XCTAssertEqual(d.actions, [])
-        XCTAssertEqual(f.overall, "Update 1.5.0 is ready")
+        XCTAssertEqual(f.overall, "Update 1.5.0 is available")
         w.newest = c2
         f.updateAll()
         // The check of the click finds the newer release, and the click covers it.
@@ -920,6 +921,18 @@ final class FleetStateTests: XCTestCase {
         installFromTestFlight()
         await run(120)
         XCTAssertTrue(allDone, f.overall)
+    }
+
+    /// A relay reports a commit that this Mac does not know. With the checks off, that asks nobody.
+    func testNoCheckByItselfWithTheChecksOff() async {
+        begin(automatic: false)
+        d.checksByItself = false
+        w.relays["vm"]!.commit = c3
+        await run(3600)
+        XCTAssertEqual(d.checks, 0)
+        f.updateAll()
+        await run(10)
+        XCTAssertGreaterThan(d.checks, 0, "a click checks")
     }
 
     func testUnpairedRelayGoesAway() async {

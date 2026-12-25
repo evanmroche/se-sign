@@ -48,14 +48,14 @@ enum DeskTab: String, CaseIterable, Identifiable {
     }
 
     /// The number beside the name.
-    func count(_ desk: DeskSnapshot) -> Int? {
+    func count(_ desk: DeskSnapshot, now: Date = Date()) -> Int? {
         switch self {
         case .overview, .history: return nil
         case .relays: return desk.relays.count
         case .keys: return desk.keys.count
         case .hosts: return Set(desk.hosts.map(\.name)).count
         case .updates:
-            let open = FleetText.count(desk.fleet)
+            let open = FleetText.count(desk.fleet, ListTime(now: now, locale: .current, timeZone: .current))
             return open == 0 ? nil : open
         }
     }
@@ -220,13 +220,14 @@ private struct SidebarRow: View {
 struct DeskWindowView: View {
     @ObservedObject var model: DeskModel
     @ObservedObject var navigation: DeskNavigation
+    @Environment(\.now) private var now
     @FocusState private var inSidebar: Bool
 
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: Binding { navigation.tab } set: { navigation.tab = $0 ?? navigation.tab }) {
                 ForEach(DeskTab.allCases) { tab in
-                    SidebarRow(tab: tab, count: tab.count(model.snapshot), hasKeyboard: inSidebar && tab == navigation.tab).tag(tab)
+                    SidebarRow(tab: tab, count: tab.count(model.snapshot, now: now()), hasKeyboard: inSidebar && tab == navigation.tab).tag(tab)
                 }
             }
             .focused($inSidebar)

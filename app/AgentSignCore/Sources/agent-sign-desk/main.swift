@@ -257,7 +257,7 @@ func updateCommand(_ a: [String]) {
     switch a.first {
     case nil:
         // The setting of the app, also when this command does not run in its bundle.
-        let automatic = UserDefaults(suiteName: launchAgentLabel)?.bool(forKey: DeskSettings.autoKey) ?? UserDefaults.standard.bool(forKey: DeskSettings.autoKey)
+        let automatic = DeskSettings.installs(UserDefaults(suiteName: launchAgentLabel) ?? .standard)
         print(FleetPlan.report(r, automatic: automatic, delivery: PhoneDelivery.load(store.dir), done: store.data.update))
         if !deskRuns() { print("Agent Sign Desk does not run, so this is the last known state.") }
         return
@@ -413,7 +413,7 @@ func startApp(showWindow: Bool) -> Never {
     }
     UserDefaults.standard.register(defaults: [DeskSettings.showMenuBarIconKey: true, DeskSettings.showDetailsKey: false,
                                               DeskSettings.soundKey: true, DeskSettings.shortcutKey: false,
-                                              DeskSettings.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
+                                              DeskSettings.autoCheckKey: true, DeskSettings.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
     // Never on from an earlier run: the owner turns it on for each delete.
     DeskSettings.turnOffYubiKeyDelete()
     // After a rollback, no poll (and no approval card) until the restart.

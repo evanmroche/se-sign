@@ -9,6 +9,8 @@ protocol FleetWorker: AnyObject {
     var now: Date { get }
     /// "Install updates automatically".
     var automatic: Bool { get }
+    /// "Check for updates automatically". False: only a click may contact the source.
+    var checksByItself: Bool { get }
     /// How the iPhone gets a new version.
     var delivery: PhoneDelivery { get }
     /// When the first of the certificate and the profiles for TestFlight ends. nil: not known.
@@ -263,6 +265,7 @@ final class FleetState: ObservableObject {
         let first = strange[commit] ?? now
         strange[commit] = first
         if let at = lookedWell, at >= first { return false }
+        guard worker.checksByItself || lookup != nil else { return false }
         if lookup == nil, looked.map({ abs(now.timeIntervalSince($0)) >= Self.lookGap }) ?? true {
             looked = now
             lookup = Task {

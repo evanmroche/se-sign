@@ -965,6 +965,34 @@ the relay on its own Mac, then itself, then the iPhone app.
 - The desk's client for App Store Connect can only read, and only `/v1/apps/{id}`, `/v1/builds`, and
   `/v1/buildUploads/{id}`.
 
+### The prepared version of the desk
+
+The desk can build its own next version before the owner clicks. The click then only replaces the app and
+restarts.
+
+- **Checks.** `Check for updates automatically` is on at first. When it is off, the desk contacts the
+  source only after a click, and `Install updates automatically` is off too.
+- **When.** After a good check that offers a release for the desk. This Mac must be on power, or have more
+  than 30% battery. No start while the desk works on a request, and none while a key change runs. The
+  build has background priority. A build that failed starts again after the waits of a failed check.
+- **How.** The same steps as an install, up to the replacement: the release is checked again, a clean
+  extract is built, and the new app passes the self-check. There is no other way to a prepared version.
+- **Where.** In a folder next to the installed app, as each build. `staged.json` in the desk's folder
+  names it, with the commit and the SHA-256 of the whole bundle: each path, its type, its mode, and its
+  content or link target. The desk writes this file last. A folder that no file names is deleted at start.
+- **One.** There is at most one prepared version. A newer release replaces it. A version that crashed
+  before is never prepared.
+- **Before the replacement,** the desk checks the release against the pinned keys again. It compares the
+  commit and the hash, and it checks the code signature. When the hash or the signature is wrong, it
+  deletes the folder and builds again. It compares the hash one more time when it holds the gate, directly
+  before the swap.
+- **Limit.** The folder and `staged.json` belong to the user, as the installed app does. A program that
+  runs as the user can change all of them. The hash finds damage and a change to the bundle alone.
+- Relays build on their own machine, so the desk cannot prepare them.
+
+`Update ready` shows only when the last check was good, a part is behind, the desk's own version is
+prepared or current, and the update does not start by itself.
+
 ## Adding a method
 
 A method is one kind of thing the phone signs: an SSH login, a git signature, and later

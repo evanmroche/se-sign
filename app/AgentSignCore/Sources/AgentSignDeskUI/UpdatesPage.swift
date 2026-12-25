@@ -4,7 +4,7 @@ import AppKit
 import SwiftUI
 
 /// Is every part on the same release, and if not, is there one step for the owner? One line for the whole
-/// system, one row for each part, and the switch. `FleetText` has the words.
+/// system, and one row for each part. `FleetText` has the words. The switches are in the settings.
 struct UpdatesPage: View {
     @EnvironmentObject private var navigation: DeskNavigation
     @Environment(\.now) private var now
@@ -20,7 +20,7 @@ struct UpdatesPage: View {
     var body: some View {
         // Some words change with the time, for example when Apple takes long.
         TimelineView(.periodic(from: .now, by: 30)) { _ in
-            let time = time, line = FleetText.line(fleet, time)
+            let time = time, line = FleetText.line(fleet, time, hasRequest: !desk.waiting.isEmpty)
             DeskPage("Updates", rows: fleet.parts.map { DeskNavigation.partRow($0.id) }) {
                 DeskGroup("Versions") {
                     DeskRows(fleet.parts) { DeskNavigation.partRow($0.id) } row: { p in
@@ -28,7 +28,6 @@ struct UpdatesPage: View {
                     }
                 }
                 if !fleet.otherDevices.isEmpty { otherDevices }
-                DeskGroup { automatic }
             } action: {
                 Button("Check now") { actions.check() }
                     .keyboardShortcut("r")
@@ -50,38 +49,21 @@ struct UpdatesPage: View {
     }
 
     private var otherDevices: some View {
-        VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-            DeskGroup("Other devices") {
-                DeskRows(fleet.otherDevices) { "other.\($0.id)" } row: { d in
-                    RowLabel(d.name, d.isMac ? "Updates itself" : "Updated from another Mac") { StatusMark(.off) } trailing: {
-                        Text(verbatim: FleetText.version(d.version)).textRole(.note).monospacedDigit()
-                    }
-                    .padding(Theme.rowPadding)
-                    .accessibilityElement(children: .combine)
+        DeskGroup("Other devices") {
+            DeskRows(fleet.otherDevices) { "other.\($0.id)" } row: { d in
+                RowLabel(d.name, d.isMac ? "Updates itself" : "Updated from another Mac") { StatusMark(.off) } trailing: {
+                    Text(verbatim: FleetText.version(d.version)).textRole(.note).monospacedDigit()
                 }
+                .padding(Theme.rowPadding)
+                .accessibilityElement(children: .combine)
             }
-            Text("Paired with your relays, but not updated from this Mac.").textRole(.note).padding(.leading, Theme.rowPadding.leading)
         }
-    }
-
-    private var automatic: some View {
-        Toggle(isOn: Binding { fleet.automatic } set: { actions.setAutomatic($0) }) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Install updates automatically").textRole(.row)
-                NameText(FleetText.automatic(fleet)).textRole(.note)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .toggleStyle(.switch)
-        .tint(Theme.Switch.on)
-        .disabled(!fleet.canUpdate)
-        .padding(Theme.rowPadding)
     }
 
     private func run(_ b: FleetButton, _ part: PartSnapshot?) {
         switch b.does {
         case .updateAll: actions.updateAll()
-        case .check: actions.check()
+        case .showRequest: actions.showRequest()
         case .details: details = UpdateDetails(part, fleet, time)
         case .retry: if let part { actions.retry(part.id) }
         case .restart: actions.restart()
@@ -117,7 +99,7 @@ private struct UpdateLine: View {
                     VStack(alignment: .leading, spacing: 2) {
                         VStack(alignment: .leading, spacing: 2) {
                             NameText(line.title).textRole(.status)
-                            if !line.whole.isEmpty { NameText(line.whole).textRole(.value, color: Theme.Ink.secondary) }
+                            if !line.whole.isEmpty { NameText(line.whole).textRole(.value, color: [.notice, .danger].contains(line.tone) ? Theme.Ink.primary : Theme.Ink.secondary) }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.isHeader)

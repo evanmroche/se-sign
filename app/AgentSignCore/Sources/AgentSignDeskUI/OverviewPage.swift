@@ -174,7 +174,7 @@ private struct StatusPage: View {
     }
 
     private func status(_ s: DeskStatus) -> some View {
-        StatusHeader(asking ? .checking : s.level, s.title, lines: s.lines, text: s.text, steps: s.step.map { step in [.init(step.title) { run(step) }] } ?? [])
+        StatusHeader(asking ? .checking : s.level, s.title, lines: s.lines, text: s.text, steps: s.step.map { step in [.init(step.title, isMain: step == .updateAll) { run(step) }] } ?? [])
             .padding(Theme.Space.m)
     }
 

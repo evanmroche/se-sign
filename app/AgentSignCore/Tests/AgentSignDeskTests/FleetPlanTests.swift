@@ -522,7 +522,7 @@ final class FleetPlanTests: XCTestCase {
         automatic = false
         XCTAssertEqual(step(relay(), mac(), desk(), phone()), [])
         for id in ["rk1", "rkm", "desk", "iphone"] { check(id, .needsYou, "1.5.0 is available", "Update everything") }
-        XCTAssertEqual(Plan.overall(r, automatic: false).title, "Update 1.5.0 is ready")
+        XCTAssertEqual(Plan.overall(r, automatic: false).title, "Update 1.5.0 is available")
         Plan.updateAll(&r)
         XCTAssertEqual(step(relay(), mac(), desk(), phone()), [.ask("rk1")])
         XCTAssertEqual(Plan.overall(r, automatic: false).title, "Update 1.5.0: 0 of 4 done")

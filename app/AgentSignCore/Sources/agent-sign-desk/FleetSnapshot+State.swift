@@ -40,6 +40,10 @@ final class FleetFeed: NSObject {
             UserDefaults.standard.set($0, forKey: DeskSettings.autoKey)
             update()
         }
+        model.actions.setChecks = { [unowned self] in
+            DeskSettings.setChecks($0)
+            update()
+        }
         model.actions.restart = { Task { await updater.restartNow() } }
         model.actions.sendPhone = { fleet.sendPhone() }
         // They say it before the change, so read them one turn later.
@@ -206,13 +210,16 @@ extension OtherDevice {
 extension FleetSnapshot {
     @MainActor
     init(_ u: Updater, _ fleet: FleetState, _ delivery: PhoneDelivery) {
-        self.init(fleet.rollout, automatic: UserDefaults.standard.bool(forKey: DeskSettings.autoKey), delivery: delivery, done: nil)
+        self.init(fleet.rollout, automatic: DeskSettings.installs(), delivery: delivery, done: nil)
         release = ReleasePhase(u, parts)
         (version, checkedAt, busy, checked) = (u.current, u.lastChecked, u.busy, u.checked)
         if u.mismatchNote != nil { notes.insert(.mismatch) }
         if u.agentNote != nil { notes.insert(.startFile) }
         if u.signersNote != nil { notes.insert(.signers) }
         rawProblem = u.checkProblem ?? u.signersNote ?? ""
+        checksByItself = DeskSettings.checks()
+        isPreparing = u.isPreparing
+        hasPrepared = u.checked && target != nil && u.prepared == target?.commit
     }
 }
 
@@ -260,6 +267,7 @@ extension FleetSnapshot {
             parts[i].lastAnswer = r.lastAnswer
             guard away.contains(parts[i].id), let trouble = r.fault?.trouble(relay: parts[i].name) else { continue }
             parts[i].unpaired = trouble == .unpaired
+            parts[i].troubleSince = r.fault?.since
             parts[i].trouble = CardText.trouble(trouble, relay: parts[i].name, .mac).fact
             if trouble == .relayIsNewer, newerRelay == nil { newerRelay = parts[i].name }
         }

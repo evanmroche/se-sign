@@ -133,7 +133,8 @@ struct OpenFact: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Hairline()
+            // It ends where the text and the copy symbols end, as the line between two rows.
+            Hairline().padding(.trailing, Theme.rowPadding.trailing)
             HStack(alignment: .firstTextBaseline, spacing: Theme.Size.labelGap) {
                 Text(verbatim: label).textRole(.row, color: Theme.Ink.secondary).frame(width: Theme.Desk.factLabel, alignment: .leading)
                 VStack(alignment: .leading, spacing: 1) {
@@ -147,7 +148,7 @@ struct OpenFact: View {
                 if copies { CopyButton(value, name: label).padding(.vertical, -Theme.Space.s) }
             }
             .padding(.vertical, Theme.rowPadding.top)
-            .padding(.trailing, copies ? Theme.Space.xs : Theme.rowPadding.trailing)
+            .padding(.trailing, Theme.rowPadding.trailing)
         }
     }
 }
@@ -176,7 +177,7 @@ struct OpenButtons<Actions: View, Destructive: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Hairline()
+            Hairline().padding(.trailing, Theme.rowPadding.trailing)
             HStack(spacing: Theme.Space.s) {
                 actions
                 Spacer(minLength: Theme.Space.s)

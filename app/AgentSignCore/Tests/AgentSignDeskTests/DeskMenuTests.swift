@@ -57,7 +57,7 @@ final class DeskMenuTests: XCTestCase {
                                       parts: [.init(id: "desk", name: "", kind: .mac, state: .needsYou, phase: .behind)])
         }
         let idle = desk(update)
-        XCTAssert(lines(rows(idle)).contains("# Update 1.5.0 is ready"))
+        XCTAssert(lines(rows(idle)).contains("# Update 1.5.0 is available"))
         XCTAssertEqual(try item("Update everything", rows(idle)).action, .updateAll)
 
         let r = rows(desk { s in
