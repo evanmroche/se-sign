@@ -15,7 +15,9 @@ public struct TrustedHosts: Equatable, Sendable {
     public private(set) var names: [String: String]
     private(set) var facts: [String: Fact]
 
-    init(names: [String: String] = [:], facts: [String: Fact] = [:]) {
+    public init(names: [String: String] = [:]) { self.init(names: names, facts: [:]) }
+
+    init(names: [String: String] = [:], facts: [String: Fact]) {
         self.names = names
         self.facts = facts.filter { names[$0.key] != nil }
     }

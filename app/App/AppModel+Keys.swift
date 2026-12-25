@@ -44,13 +44,9 @@ extension AppModel {
 
     func deleteKey(_ k: PhoneKey, typed: String) async -> KeyChanger.Outcome { await finish(await keyChanger.delete(k, typed: typed)) }
 
-    /// `only`: the keys that failed the last time. The result shows after the sheet.
+    /// `only`: the keys that failed the last time. The sheet shows the result.
     func replaceKeys(only: [PhoneKey]? = nil, typed: String) async -> KeyChanger.Outcome {
-        let out = await finish(await keyChanger.replaceAll(only: only, typed: typed))
-        if case .replaced(let r) = out {
-            say(r.words, r.failed.isEmpty ? nil : .init(title: "Try again", action: .replaceAgain(r.failed.map(\.key))))
-        }
-        return out
+        await finish(await keyChanger.replaceAll(only: only, typed: typed))
     }
 
     /// After a change, the relays get the new list. The owner does not wait for them.
