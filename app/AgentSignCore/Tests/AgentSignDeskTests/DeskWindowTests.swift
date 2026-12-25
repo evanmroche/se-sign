@@ -174,6 +174,39 @@ final class DeskWindowTests: XCTestCase {
         XCTAssertEqual(c.navigation.open, [rows[0]], "it closes again")
     }
 
+    /// Return updates everything, but on a row it only opens the row.
+    func testReturnOnThePageOfTheUpdates() async throws {
+        _ = NSApplication.shared
+        var updates = 0, actions = DeskActions()
+        actions.updateAll = { updates += 1 }
+        let c = DeskWindowController(model: DeskModel(desk { $0.fleet = .sample(behind: true, automatic: false) }, actions: actions))
+        c.prepare()
+        c.navigation.go(.updates)
+        let w = try XCTUnwrap(c.window)
+        w.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        w.makeKeyAndOrderFront(nil)
+        defer { w.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        func press(_ key: String, _ code: UInt16) async throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                w.sendEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                             characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!)
+            }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        try await press("\r", 36)
+        XCTAssertEqual(updates, 1)
+        for _ in 0..<4 where c.navigation.open.isEmpty {
+            try await press("\t", 48)
+            try await press(" ", 49)
+        }
+        XCTAssertEqual(c.navigation.open, [DeskNavigation.partRow("rk1")])
+        let before = updates
+        try await press("\r", 36)
+        XCTAssertEqual(c.navigation.open, [], "it closes the row")
+        XCTAssertEqual(updates, before)
+    }
+
     // MARK: The times and the days
 
     func testTheTimeLeft() {

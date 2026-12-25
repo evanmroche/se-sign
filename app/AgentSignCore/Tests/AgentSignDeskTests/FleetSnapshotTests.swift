@@ -48,10 +48,8 @@ final class FleetSnapshotTests: XCTestCase {
 
     func testTheReleasePhase() {
         let next = Date(timeIntervalSince1970: 9)
-        func phase(_ p: Updater.Phase, everChecked: Bool = true, trusted: Bool = true, checkFailed: Bool = false, canUpdate: Bool = true,
-                   noSigners: Bool = false, noRelay: Bool = false) -> ReleasePhase {
-            ReleasePhase(p, everChecked: everChecked, trusted: trusted, checkFailed: checkFailed, canUpdate: canUpdate, noSigners: noSigners,
-                         next: next, noRelay: noRelay)
+        func phase(_ p: Updater.Phase, everChecked: Bool = true, _ trouble: FleetPlan.Trouble? = nil, noRelay: Bool = false) -> ReleasePhase {
+            ReleasePhase(p, everChecked: everChecked, trouble: trouble, next: next, noRelay: noRelay)
         }
         XCTAssertEqual(phase(.idle, everChecked: false), .unchecked)
         XCTAssertEqual(phase(.checking, noRelay: true), .checking)
@@ -59,12 +57,13 @@ final class FleetSnapshotTests: XCTestCase {
         XCTAssertEqual(phase(.notRelease(c0)), .notARelease)
         XCTAssertEqual(phase(.available(c0)), .available)
         XCTAssertEqual(phase(.available(c0), noRelay: true), .stopped)
-        XCTAssertEqual(phase(.failed("x"), checkFailed: true), .checkFailed(next: next))
+        XCTAssertEqual(phase(.failed("x"), .checkFailed), .checkFailed(next: next))
         XCTAssertEqual(phase(.failed("x")), .available, "the install failed, not the check")
-        XCTAssertEqual(phase(.refused("x"), trusted: false, checkFailed: true, noRelay: true), .refused)
+        XCTAssertEqual(phase(.refused("x"), .refused, noRelay: true), .refused)
+        XCTAssertEqual(phase(.refused("x"), .rewritten), .rewritten)
         XCTAssertEqual(phase(.refused("x")), .available, "a release that crashed before is not a refused one")
-        XCTAssertEqual(phase(.idle, canUpdate: false), .unavailable)
-        XCTAssertEqual(phase(.idle, canUpdate: false, noSigners: true), .noSigners)
+        XCTAssertEqual(phase(.idle, .unavailable), .unavailable)
+        XCTAssertEqual(phase(.checking, .noSigners), .noSigners)
     }
 
     func testTheFeedFollowsTheEngine() async {
@@ -72,12 +71,11 @@ final class FleetSnapshotTests: XCTestCase {
         let fleet = FleetState(worker: DeskFleet(store: store, updater: updater))
         let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet)
         defer { withExtendedLifetime(feed) {} }
-        XCTAssertEqual(state.model.snapshot.fleet.summary, updater.summary)
         XCTAssertFalse(state.model.snapshot.fleet.canUpdate, "a test is not an installed app")
 
-        updater.phoneNote = "waits"
-        for _ in 0..<1000 where state.model.snapshot.fleet.phoneNote == nil { await Task.yield() }
-        XCTAssertEqual(state.model.snapshot.fleet.phoneNote, "waits")
+        fleet.updateAll()
+        for _ in 0..<1000 where !state.model.snapshot.fleet.started { await Task.yield() }
+        XCTAssertTrue(state.model.snapshot.fleet.started)
 
         for on in [true, false] {
             state.model.actions.setAutomatic(on)

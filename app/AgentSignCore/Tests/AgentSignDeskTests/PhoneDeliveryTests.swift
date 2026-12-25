@@ -4,6 +4,7 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import XCTest
+@testable import AgentSignDeskUI
 @testable import agent_sign_desk
 
 /// Skips the rest of a test while the screen of this Mac is locked. The upload key is made only on an
@@ -375,7 +376,7 @@ final class PhoneDeliveryTests: XCTestCase {
         apply(Plan.blocked(.init(settings: ["AGENT_SIGN_TEAM_ID": "T", "AGENT_SIGN_BUNDLE_ID": "b"]))!, .buildPhone)
         XCTAssertEqual(self.part.reason, .notChosen)
         r.parts.append(.init(id: "desk", name: "Agent Sign Desk", kind: .desk, state: .current))
-        XCTAssertEqual(Plan.overall(r, automatic: true), "Everything is up to date (1.5.0)")
+        XCTAssertEqual(Plan.overall(r, automatic: true).title, "Everything is up to date (1.5.0)")
         // A relay that went back, and one that did not install it.
         for (text, want) in [("the relay at \(new) did not stay up. Rolled back.", Plan.Reason.wentBack), ("no space", .failed)] {
             r = .init()
@@ -511,6 +512,126 @@ final class PhoneDeliveryTests: XCTestCase {
         XCTAssertFalse(k.exists)
         XCTAssertEqual(PhoneDelivery.load(dir), .init(channel: .testflight))
         XCTAssertThrowsError(try k.open("Send it"))
+    }
+
+    /// Software keys, and an owner who answers as the test says.
+    private final class Box {
+        var says: Error?, asked: [String] = [], breaks: PhoneDelivery.Upload?
+        /// The mode of each key that was made.
+        var modes: [PhoneDelivery.Upload] = []
+
+        var enclave: UploadKey.Enclave {
+            .init(make: { [self] mode in
+                if breaks == mode { throw UpdateError("no key") }
+                modes.append(mode)
+                let k = P256.KeyAgreement.PrivateKey()
+                return (Data([mode == .auto ? 1 : 0]) + k.rawRepresentation, k.publicKey)
+            }, open: { [self] box, wrap, c in
+                // A key of the mode `ask` opens only after the owner answered in this context.
+                guard wrap.first == 1 || c === answered else { throw LAError(.notInteractive) }
+                let k = try P256.KeyAgreement.PrivateKey(rawRepresentation: wrap.dropFirst())
+                return try UploadKey.open(box, to: k.publicKey) { try k.sharedSecretFromKeyAgreement(with: $0) }
+            }, ask: { [self] reason in
+                asked.append(reason)
+                if let says { throw says }
+                let c = LAContext()
+                answered = c
+                return c
+            })
+        }
+        private var answered: LAContext?
+    }
+
+    func testSendingWithoutAskingNeedsTheOwner() throws {
+        let box = Box(), k = UploadKey(dir: dir, enclave: box.enclave), pem = P256.Signing.PrivateKey().pemRepresentation, issuer = "57246542-96fe-1a63-e053-0824d011072a"
+        func files() -> [Data?] { ["upload-key.sealed", "upload-key.wrap", "phone-delivery.json"].map { try? Data(contentsOf: dir.appendingPathComponent($0)) } }
+        try PhoneDelivery(channel: .testflight).save(dir)
+        XCTAssertThrowsError(try k.sendAlone(now: now), "there is no key")
+        try k.add(pem, id: "2X9R4HXF34", issuer: issuer)
+        XCTAssertEqual(box.asked, [])
+        let ask = files(), asks = PhoneDelivery.load(dir)
+        XCTAssertEqual(asks.upload, .ask)
+
+        // Nobody confirms it.
+        box.says = LAError(.userCancel)
+        XCTAssertThrowsError(try k.sendAlone(now: now))
+        XCTAssertEqual(files(), ask)
+        XCTAssertEqual(box.modes, [.ask], "nothing was made before the answer")
+        box.says = nil
+        // The new key cannot be made.
+        box.breaks = .auto
+        XCTAssertThrowsError(try k.sendAlone(now: now))
+        XCTAssertEqual(files(), ask)
+        box.breaks = nil
+        // The setting cannot be saved after the key is sealed again: a folder has the place of the file.
+        let url = PhoneDelivery.url(dir)
+        XCTAssertThrowsError(try k.save(pem, mode: .auto) { throw UpdateError("the disk is full") })
+        XCTAssertEqual(files(), ask, "the old key comes back")
+        try Data("{".utf8).write(to: url)
+        XCTAssertThrowsError(try k.sendAlone(now: now))
+        XCTAssertEqual([files()[0], files()[1]], [ask[0], ask[1]])
+        try asks.save(dir)
+
+        // The owner confirms.
+        try k.sendAlone(now: now)
+        XCTAssertEqual(box.asked.last, "send new versions to TestFlight without asking")
+        let alone = PhoneDelivery.load(dir)
+        XCTAssertTrue(alone.auto)
+        XCTAssertEqual(alone, .init(channel: .testflight, upload: .auto, keyID: "2X9R4HXF34", issuer: issuer, consent: 1_800_000_000))
+        XCTAssertEqual(try k.open(nil), pem, "it opens without a person now")
+        // A key that opens by itself is no reason to skip the owner.
+        let before = box.asked.count
+        try k.sendAlone(now: now)
+        XCTAssertEqual(box.asked.count, before + 1)
+
+        // Another text needs a new yes.
+        var older = alone
+        older.consentText = PhoneDelivery.consentText - 1
+        XCTAssertFalse(older.auto)
+        older.consentText = PhoneDelivery.consentText + 1
+        XCTAssertFalse(older.auto)
+        // The mode alone, from a file that somebody edits, is no consent.
+        XCTAssertFalse(PhoneDelivery(channel: .testflight, upload: .auto).auto)
+
+        // Off again, with no question.
+        let questions = box.asked.count
+        try k.askAgain()
+        XCTAssertEqual(box.asked.count, questions)
+        XCTAssertEqual(PhoneDelivery.load(dir), asks)
+        XCTAssertThrowsError(try k.open(nil), "sealed for the owner again")
+        // When the key cannot be sealed again, nothing goes out all the same.
+        try k.sendAlone(now: now)
+        box.breaks = .ask
+        XCTAssertThrowsError(try k.askAgain())
+        XCTAssertFalse(PhoneDelivery.load(dir).auto)
+        box.breaks = nil
+
+        // A new key asks.
+        try k.sendAlone(now: now)
+        try k.add(pem, id: "4K7Q2MX9RT", issuer: issuer)
+        XCTAssertEqual(PhoneDelivery.load(dir), .init(channel: .testflight, upload: .ask, keyID: "4K7Q2MX9RT", issuer: issuer))
+        XCTAssertThrowsError(try k.open(nil))
+    }
+
+    func testTheFormForAKey() {
+        let pem = P256.Signing.PrivateKey().pemRepresentation, issuer = "57246542-96fe-1a63-e053-0824d011072a"
+        XCTAssertNil(UploadKeyForm(pem: pem, keyID: "2X9R4HXF34", issuer: issuer).problem)
+        XCTAssertEqual(UploadKeyForm(pem: "notes", keyID: "2X9R4HXF34", issuer: issuer).problem, .notAKey)
+        for id in ["", "2x9r4hxf34", "2X9R4HXF3", "2X9R4HXF34\n", "../../../xx"] { XCTAssertEqual(UploadKeyForm(pem: pem, keyID: id, issuer: issuer).problem, .keyID, id) }
+        XCTAssertEqual(UploadKeyForm(pem: pem, keyID: "2X9R4HXF34", issuer: "me").problem, .issuer)
+        XCTAssertEqual(["AuthKey_2X9R4HXF34.p8", "notes.p8", "AuthKey_x.txt"].map(UploadKeyForm.keyID(inFile:)), ["2X9R4HXF34", "", ""])
+        for p in [UploadKeyForm.Problem.notAKey, .keyID, .issuer, .noEnclave, .damaged, .notSaved] { XCTAssertFalse(p.text.contains(issuer) || p.text.contains("PRIVATE")) }
+    }
+
+    /// macOS writes: "Agent Sign Desk" is trying to <reason>.
+    func testTheReasonOfTheSystemPrompt() {
+        XCTAssertEqual(PhoneDelivery.sendReason("1.4.0", "1234.0"), "send Agent Sign 1.4.0 (1234.0) to TestFlight")
+    }
+
+    /// The text that the owner agrees to. Change `consentText` together with it.
+    func testTheConsentIsForThisText() {
+        XCTAssertEqual(PhoneDelivery.consentText, 1)
+        XCTAssertEqual(Data(SHA256.hash(data: Data(SendAloneSheet.texts.joined(separator: "\n").utf8))).prefix(4).map { String(format: "%02x", $0) }.joined(), "4a935063")
     }
 
     /// The real Touch ID prompt. A test with no person at the Mac would wait for it without an end.

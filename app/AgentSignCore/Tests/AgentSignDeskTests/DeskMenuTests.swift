@@ -53,7 +53,8 @@ final class DeskMenuTests: XCTestCase {
 
     func testARequestComesFirstAndHidesTheUpdate() throws {
         let update: (inout DeskSnapshot) -> Void = {
-            $0.fleet = FleetSnapshot(release: .available, target: .init(commit: String(repeating: "a", count: 40), release: "1.5.0"))
+            $0.fleet = FleetSnapshot(release: .available, target: .init(commit: String(repeating: "a", count: 40), release: "1.5.0"),
+                                      parts: [.init(id: "desk", name: "", kind: .mac, state: .needsYou, phase: .behind)])
         }
         let idle = desk(update)
         XCTAssert(lines(rows(idle)).contains("# Update 1.5.0 is ready"))

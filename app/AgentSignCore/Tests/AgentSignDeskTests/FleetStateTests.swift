@@ -69,6 +69,7 @@ private final class Worker: FleetWorker {
     var automatic = true
     var target: FleetPlan.Target?
     var problem: String?
+    var trouble: FleetPlan.Trouble? { problem == nil ? nil : .checkFailed }
     var asked: [FleetPlan.Request] = []
     var actions: [FleetPlan.Action] = []
     var saves = 0, statusCalls: [String: Int] = [:]
@@ -273,7 +274,7 @@ final class FleetStateTests: XCTestCase {
         await run(1200)
         XCTAssertEqual(state("rk-vm"), .needsYou)
         XCTAssertEqual(deskAndPhone, [c1, c1], "it does not stop the others")
-        XCTAssertEqual(f.overall, "Update 1.5.0: 3 of 4 done, 1 needs you")
+        XCTAssertEqual(f.overall, "Update 1.5.0: 3 of 4 done")
         w.relays["vm"]!.mode = "on"
         await run(1200) { allDone }
         XCTAssertTrue(allDone, f.overall)
@@ -557,7 +558,7 @@ final class FleetStateTests: XCTestCase {
         await run(3600)
         XCTAssertEqual(state("iphone"), .failed)
         XCTAssertEqual(d.actions.count, 4, "at 0, 5, 15, and 35 minutes")
-        XCTAssertEqual(f.overall, "Update 1.5.0: 3 of 4 done, 1 failed")
+        XCTAssertEqual(f.overall, "Update 1.5.0: 3 of 4 done")
         d.result = { _ in nil }
         f.retry("iphone")
         await run(600) { allDone }
@@ -581,7 +582,7 @@ final class FleetStateTests: XCTestCase {
         begin(automatic: false)
         await run(3600)
         XCTAssertEqual(d.actions, [])
-        XCTAssertEqual(f.overall, "Update 1.5.0 is available: 0 of 4 parts have it")
+        XCTAssertEqual(f.overall, "Update 1.5.0 is ready")
         w.newest = c2
         f.updateAll()
         // The check of the click finds the newer release, and the click covers it.
@@ -929,7 +930,7 @@ final class FleetStateTests: XCTestCase {
         XCTAssertEqual(f.parts.map(\.id), ["rk-vm", "desk", "iphone"])
         d.problem = "x"
         await run(5)
-        XCTAssertTrue(f.overall.hasSuffix(". x"))
+        XCTAssertTrue(f.overall == "Could not check for updates" && f.rollout.problem == "x")
     }
 }
 #endif
