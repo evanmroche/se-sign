@@ -145,9 +145,9 @@ final class DeskSafetyTests: XCTestCase {
         }
     }
 
-    /// The card for a login to a revoked host key: a red row, no name, and no "Trust as". Also for
-    /// a host that the owner trusted before, and for a host certificate around that key.
-    func testTheCardWarnsAboutARevokedHostKey() async throws {
+    /// A login to a revoked host key is refused: no card, and the denial goes out. Also for a host
+    /// that the owner trusted before, and for a host certificate around that key.
+    func testARevokedHostKeyIsRefused() async throws {
         let q = DeskQueueTests()
         try q.setUpWithError()
         defer { q.tearDown() }
@@ -186,21 +186,33 @@ final class DeskSafetyTests: XCTestCase {
         XCTAssertTrue(q.owner.cards.last?.rows.contains { $0.label == "ssh knows" && $0.value == "server" } == true)
         XCTAssertEqual(q.owner.trustOffered, [true])
         try "server \(hostKey.line(comment: ""))\n@revoked * \(hostKey.line(comment: ""))\n".write(toFile: file, atomically: true, encoding: .utf8)
+        var lines: [String] = []
         add("revoked")
-        _ = await d.pollOnce()
+        lines += await d.pollOnce()
         try q.store.savePins([hostKey.fingerprint: "server"])
         add("pinned")
-        _ = await d.pollOnce()
+        lines += await d.pollOnce()
         add("certified", hostKey: String(cert))
-        _ = await d.pollOnce()
-        XCTAssertEqual(q.owner.cardCount, 4)
-        XCTAssertTrue(q.owner.cards.last?.rows.contains { $0.label == "Host certificate" } == true)
-        for card in q.owner.cards.suffix(3) {
-            XCTAssertTrue(card.visibleRows(showDetails: false).contains { $0.label == "Revoked" && $0.style == .danger }, "\(card.rows)")
-            XCTAssertFalse(card.rows.contains { $0.label == "ssh knows" })
-            XCTAssertNil(card.suggestedHostName)
+        lines += await d.pollOnce()
+        XCTAssertEqual(q.owner.cardCount, 1, "only the first login got a card")
+        XCTAssertEqual(q.owner.trustOffered, [true])
+        XCTAssertEqual(lines.filter { $0.contains("refused (\(file) marks the host key as revoked)") }.count, 3, "\(lines)")
+        for id in ["revoked", "pinned", "certified"] {
+            XCTAssertEqual(FakeRelays.locked { a.requests[rid(id)]?.state }, "denied", id)
         }
-        XCTAssertEqual(q.owner.trustOffered, [true, false, false, false])
+
+        // Revoked while the card is up: the card does not come back after a signature that failed.
+        try "".write(toFile: file, atomically: true, encoding: .utf8)
+        q.owner.onAsk = { _ in
+            try? "@revoked * \(hostKey.line(comment: ""))\n".write(toFile: file, atomically: true, encoding: .utf8)
+            return .approved
+        }
+        d.enclaveSign = { _, _, _, _ in throw KeyError("no touch") }
+        add("during")
+        lines = await d.pollOnce()
+        XCTAssertEqual(q.owner.cardCount, 2)
+        XCTAssertEqual(lines.filter { $0.contains("marks the host key as revoked") }.count, 1, "\(lines)")
+        XCTAssertEqual(FakeRelays.locked { a.requests[rid("during")]?.state }, "denied")
     }
 
     // MARK: Keys and relays

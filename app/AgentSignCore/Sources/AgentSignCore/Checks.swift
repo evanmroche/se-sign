@@ -8,6 +8,7 @@ public struct Review: Equatable {
         /// Every check passed. The card offers Approve.
         case approvable
         /// A check failed. The card shows the reason and offers no Approve.
+        /// The text is the technical one. `refusal` has the reason that `CardText` explains.
         case refused(String)
         /// The request is no longer pending (approved, denied, expired, failed).
         case finished(String)
@@ -32,6 +33,12 @@ public struct Review: Equatable {
     /// The key name, which is also the method: "login", "git".
     public var method: String
     public var status: Status
+    /// What is asked: the word in the card's header.
+    public var kind = RequestKind.unknown
+    /// What this device read and checked. Nil when a check failed before that.
+    public var facts: RequestFacts?
+    /// What only the relay says.
+    public var claims = RelayClaims()
     /// "SSH LOGIN" or "GIT SIGNATURE".
     public var kindLabel: String
     /// The SF Symbol for lists.
@@ -67,7 +74,19 @@ public struct Review: Equatable {
         }
     }
 
-    mutating func refuse(_ why: String) { status = .refused(why) }
+    private var refusedFor: Refusal?
+
+    mutating func refuse(_ why: Refusal) {
+        status = .refused(why.technical)
+        refusedFor = why
+    }
+
+    /// Why the request is refused, or nil when it is not.
+    public var refusal: Refusal? {
+        guard case .refused(let text) = status else { return nil }
+        if let refusedFor, refusedFor.technical == text { return refusedFor }
+        return .other(text)
+    }
 
     /// "One time", "15 min", "1 h", "4 h", "8 h".
     public static func durationLabel(_ seconds: Int) -> String {
@@ -93,24 +112,177 @@ public struct Review: Equatable {
     }
 }
 
+/// What a request asks for.
+public enum RequestKind: String, Codable, Sendable { case login, commit, tag, access, unknown }
+
+/// What this device read in a request, and checked. The texts are whole and ready to draw: one
+/// line each, and hidden characters show as U+FFFD.
+public enum RequestFacts: Equatable {
+    case login(LoginFacts)
+    case git(GitFacts)
+    case access(AccessFacts)
+}
+
+public struct LoginFacts: Equatable {
+    public enum Host: Equatable {
+        /// The owner's name for the key.
+        case trusted(String)
+        case unknown
+        /// The ssh command names a host that the owner trusts with other keys. `name` is the
+        /// owner's own spelling, `trusted` the fingerprints of those keys.
+        case differentKey(name: String, trusted: [String])
+    }
+
+    public var host: Host
+    /// Of the plain host key, also when the server sent a certificate.
+    public var fingerprint: String
+    /// The account that a server logs in: the text before the first ":".
+    public var account: String
+    /// The rest, with its ":". Most servers ignore it.
+    public var extra: String?
+    public var service: String
+    public var isCertificate: Bool
+    /// True when the signed login itself names the host key.
+    public var namesHostKey: Bool
+    /// True when an agent on the path was forwarded.
+    public var forwarded: Bool
+    /// What this device knows about the trusted key.
+    public var pin: PinInfo?
+    /// The names that this Mac's known_hosts gives the key.
+    public var knownAs: [String] = []
+}
+
+public struct GitFacts: Equatable {
+    public struct Tag: Equatable {
+        public var name: String
+        /// The full ID of what the tag points to, and its type.
+        public var object: String
+        public var objectType: String
+    }
+    /// A header that git does not always write.
+    public struct Field: Equatable {
+        public var name: String
+        public var count: Int
+    }
+
+    /// Nil for a commit.
+    public var tag: Tag?
+    /// The first line of the message. Empty: no message.
+    public var subject: String
+    /// The first line has only spaces that git does not skip.
+    public var subjectIsBlank: Bool
+    /// Every line after the subject.
+    public var body: [String]
+    /// The author, or the tagger. A tag can have none.
+    public var author: String?
+    /// The committer, when it is not the author.
+    public var otherCommitter: String?
+    public var tree: String?
+    public var parents: Int
+    public var unusualFields: [Field]
+    /// Variation selectors with no emoji before them.
+    public var strayMarks: Int
+    /// A commit that relays and Macs install as an update of Agent Sign.
+    public var isRelease: Bool
+    /// The relay sent a remote that can be shown, or one that cannot.
+    public var showsRemote: Bool
+    public var remoteHidden: Bool
+    /// The same for the same content with other dates, so a second try is known again.
+    public var contentID: String
+}
+
+public struct AccessFacts: Equatable {
+    /// The key that gets the certificate.
+    public var fingerprint: String
+    public var principal: String
+}
+
+/// What a device keeps about a trusted host key, next to its name. Every field can be unknown.
+public struct PinInfo: Equatable, Codable, Sendable {
+    public var trusted: Date?
+    /// The relay whose request it was trusted on.
+    public var relay: String?
+    /// True after a login that named this key and passed the checks.
+    public var namedHostKey: Bool?
+
+    public init(trusted: Date? = nil, relay: String? = nil, namedHostKey: Bool? = nil) {
+        self.trusted = trusted
+        self.relay = relay
+        self.namedHostKey = namedHostKey
+    }
+}
+
+/// Why a request is refused. `CardText.refusal` has the words for each one.
+public enum Refusal: Equatable, Sendable {
+    case anotherRelay, badID, badBase64, unknownKey
+    case notLogin, loginNamesAnotherKey, userName, noUser, noHostBinding, anotherSession,
+         loginNamesAnotherHost, hostKeyType, hostSignature
+    /// known_hosts of this Mac marks the host key as revoked, in this file.
+    case revoked(file: String)
+    case notSignature, namespace(String), hash(String), noPayload, payloadMismatch, notGitObject, hiddenCharacters
+    case notPublicKey, certKeyType(String), renamed(String)
+    /// The relay sent other content for a request that is on the screen.
+    case changed
+    /// The relay answered with another request.
+    case anotherRequest
+    /// A text with no words of its own.
+    case other(String)
+
+    /// The short text for logs and details.
+    public var technical: String {
+        switch self {
+        case .anotherRelay: return "Request names another relay"
+        case .badID: return "Request ID is not valid"
+        case .badBase64: return "Request is not valid base64"
+        case .unknownKey: return "Unknown key"
+        case .notLogin: return "Not a login request"
+        case .loginNamesAnotherKey: return "Login request names another key"
+        case .userName: return "User name is too long or has hidden characters"
+        case .noUser: return "Login names no user"
+        case .noHostBinding: return "No host binding"
+        case .anotherSession: return "Host binding is for another session"
+        case .loginNamesAnotherHost: return "Login names another host key"
+        case .hostKeyType: return "Host key is of a type Agent Sign cannot check"
+        case .hostSignature: return "Host signature does not verify"
+        case .revoked(let file): return "\(file) marks the host key as revoked"
+        case .notSignature: return "Not a signature request"
+        case .namespace(let x): return "Namespace is \(x), not git"
+        case .hash(let x): return "Hash is \(x), not sha512"
+        case .noPayload: return "No payload to check"
+        case .payloadMismatch: return "Payload does not match"
+        case .notGitObject: return "Payload is not a git object"
+        case .hiddenCharacters: return "Commit text has hidden control characters"
+        case .notPublicKey: return "Not a public key"
+        case .certKeyType(let type): return "Cannot certify a \(type) key"
+        case .renamed(let x): return "The relay was renamed to \(x). Pair it again"
+        case .changed: return "The relay changed this request"
+        case .anotherRequest: return "The relay answered with another request"
+        case .other(let text): return text
+        }
+    }
+}
+
 /// The phone's own public keys and pinned hosts, which the checks compare against.
 public struct CheckContext {
     /// Key name to SSH public key blob, for every signing key on the phone.
     public var keyBlobs: [String: Data]
     /// Host key fingerprint ("SHA256:...") to the owner's name for it.
     public var hostPins: [String: String]
+    /// Fingerprint to what else this device knows about the pin.
+    public var pinInfo: [String: PinInfo]
     public var now: Date
 
-    public init(keyBlobs: [String: Data], hostPins: [String: String], now: Date = Date()) {
+    public init(keyBlobs: [String: Data], hostPins: [String: String], pinInfo: [String: PinInfo] = [:], now: Date = Date()) {
         self.keyBlobs = keyBlobs
         self.hostPins = hostPins
+        self.pinInfo = pinInfo
         self.now = now
     }
 
     /// True when a pinned host key already has this name. A second key under the same name can be
     /// the same server (ed25519 and RSA), or another server that takes the name.
     public func hostNameInUse(_ name: String) -> Bool {
-        hostPins.values.contains { $0.lowercased() == name.lowercased() }
+        hostPins.values.contains { HostName.same($0, name) }
     }
 }
 
@@ -122,6 +294,15 @@ extension SignRequest {
         guard id.utf8.count == 22, let b = Data(base64URL: id) else { return false }
         return b.count == 16 && b.base64URL == id
     }
+
+    /// True when `later` is this request with, at most, another state and result. The relay sets
+    /// every other field once, so any other change on a request that is on the screen is refused.
+    public func sameContent(as later: SignRequest) -> Bool {
+        var a = self
+        a.state = later.state
+        a.result = later.result
+        return a == later
+    }
 }
 
 /// One method: what one key may sign, and how the card shows it (design: "Adding a method").
@@ -132,6 +313,7 @@ public protocol RequestCheck {
     var kindLabel: String { get }
     var icon: String { get }
     var verb: String { get }
+    var kind: RequestKind { get }
     /// Fills in `review` from `data`. Sets `.approvable` only when every check passed.
     func check(_ review: inout Review, request: SignRequest, data: Data, context: CheckContext)
     /// Times the owner can pick on the card, in seconds. Empty: no choice.
@@ -184,24 +366,26 @@ public enum Checks {
     /// Runs the common checks, then the method's own checks.
     public static func review(_ r: SignRequest, relay: Relay, context c: CheckContext) -> Review {
         let m = check(for: r.key)
+        // The first status shows only when a check sets none.
         var review = Review(method: r.key, status: .refused("Unknown request"), kindLabel: m?.kindLabel ?? "REQUEST",
                             icon: m?.icon ?? "questionmark.circle", verb: m?.verb ?? "Request",
                             title: m?.verb ?? "Unknown request", rows: [], body: [], unknownHostKey: nil,
                             relayName: relay.name)
+        review.kind = m?.kind ?? .unknown
         // The relay must be the one that signed the response.
-        guard r.rk == relay.rk else { review.refuse("Request names another relay"); return review }
-        guard r.hasValidID else { review.refuse("Request ID is not valid"); return review }
+        guard r.rk == relay.rk else { review.refuse(.anotherRelay); return review }
+        review.claims = RelayClaims(r)
+        guard r.hasValidID else { review.refuse(.badID); return review }
         guard let data = Data(base64Encoded: r.data), let pk = Data(base64Encoded: r.publicKey) else {
-            review.refuse("Request is not valid base64")
+            review.refuse(.badBase64)
             return review
         }
         // A key with no method refuses everything, and the key must be this phone's own.
-        guard let m else { review.refuse("Unknown key"); return review }
-        guard let mine = c.keyBlobs[m.keyName], pk == mine else { review.refuse("Unknown key"); return review }
+        guard let m else { review.refuse(.unknownKey); return review }
+        guard let mine = c.keyBlobs[m.keyName], pk == mine else { review.refuse(.unknownKey); return review }
         m.check(&review, request: r, data: data, context: c)
         review.durations = m.durations
-        // The relay's name is in the card's header, so it gets no row.
-        review.rows += callerRows(r)
+        review.fillOldCard(r)
         if case .refused = review.status { return review }
         if r.state != "pending" {
             // A sign-any request answered on another device ends as failed, with "approved on
@@ -216,20 +400,6 @@ public enum Checks {
             review.status = .finished("Expired")
         }
         return review
-    }
-
-    // MARK: Caller (the relay host's claim)
-
-    /// "git < bash < claude, as dev": at most 3 programs of the chain, and the user. No pid.
-    static func callerRows(_ r: SignRequest) -> [Review.Row] {
-        guard let c = r.caller else { return [] }
-        var parts: [String] = []
-        if let chain = c.chain, !chain.isEmpty {
-            parts.append(chain.prefix(3).map { ShownText.clean($0, max: 64) }.joined(separator: " < ") + (chain.count > 3 ? " < ..." : ""))
-        }
-        if let u = c.user { parts.append("as \(ShownText.clean(u, max: 64))") }
-        guard !parts.isEmpty else { return [] }
-        return [.init("terminal", "Caller", parts.joined(separator: ", "), .vmSays)]
     }
 }
 
@@ -247,6 +417,10 @@ public struct GitObject {
     public private(set) var subject = ""
     public private(set) var bodyLines: [String] = []
     public private(set) var isTag = false
+    /// The subject as git and the updaters read it, with no change.
+    /// Compare bytes: a combining mark must not hide the end of the marker.
+    var isRelease: Bool { !isTag && subject.utf8.starts(with: Self.releasePrefix.utf8) }
+    static let releasePrefix = "Agent Sign release: "
 
     /// The headers with a fixed place. An extra header never has one of these names.
     static let fixedHeaders: Set<String> = ["tree", "parent", "author", "committer", "object", "type", "tag", "tagger"]
@@ -333,6 +507,7 @@ public struct LoginOrSignatureCheck: RequestCheck {
     public var kindLabel: String { "YUBIKEY" }
     public var icon: String { "key.fill" }
     public var verb: String { "YubiKey" }
+    public var kind: RequestKind { .unknown }
 
     public func check(_ review: inout Review, request: SignRequest, data: Data, context: CheckContext) {
         let isSig = data.count > 6 && data.prefix(6) == Data("SSHSIG".utf8)
@@ -340,6 +515,7 @@ public struct LoginOrSignatureCheck: RequestCheck {
         review.kindLabel = inner.kindLabel
         review.icon = inner.icon
         review.verb = inner.verb
+        review.kind = inner.kind
         review.title = inner.verb
         inner.check(&review, request: request, data: data, context: context)
     }

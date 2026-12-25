@@ -120,10 +120,12 @@ final class CheckHardeningTests: XCTestCase {
             assertRefused(git(commit(author: "Ada\(u) <a@x> 1 +0000")), "\(name) in the author")
             XCTAssertNil(GitRemote.display("https://github.com/a\(u)/b"), name)
         }
-        for ok in ["Warn \u{26A0}\u{FE0F} here", "Step 1\u{FE0F}\u{20E3}", "Café 日本 \u{1F680}", "Tab\there"] {
+        for ok in ["Warn \u{26A0}\u{FE0F} here", "Step 1\u{FE0F}\u{20E3}", "Café 日本 \u{1F680}"] {
             XCTAssertEqual(git(commit(ok + "\n")).status, .approvable, ok)
             XCTAssertEqual(git(commit(ok + "\n")).title, ok)
         }
+        // Text must not line up in columns, so a tab or a run of spaces shows as one space.
+        XCTAssertEqual(git(commit("Tab\t \u{3000}here\n")).title, "Tab here")
     }
 
     /// Common in generated messages, so not refused, but never without a sign.
@@ -155,7 +157,7 @@ final class CheckHardeningTests: XCTestCase {
             XCTAssertEqual(v.body, ["real"])
             XCTAssertEqual(row(v, "Subject")?.style, .warning)
         }
-        XCTAssertEqual(git(commit("Real\n\n\u{A0}\n")).body, ["\u{A0}"])
+        XCTAssertEqual(git(commit("Real\n\n\u{A0}\n")).body, [" "])
     }
 
     func testCutTextSaysSo() {
@@ -182,7 +184,7 @@ final class CheckHardeningTests: XCTestCase {
             r.caller?.chain = ["git\nRepo: x", String(repeating: "b", count: 100)]
             r.caller?.user = "ops\u{3164}"
         }
-        XCTAssertEqual(row(v, "Repo")?.value, "/w/\u{FFFD}terces\u{FFFD}Host: ok\u{FFFD}x")
+        XCTAssertEqual(row(v, "Repo")?.value, "/w/\u{FFFD}terces Host: ok x")
         XCTAssertEqual(row(v, "Caller")?.value, "git\u{FFFD}Repo: x < " + String(repeating: "b", count: 64) + "…, as ops\u{FFFD}")
         let deep = git(Data(commit().utf8)) { $0.caller?.cwd = "/" + String(repeating: "d", count: 5000) + "/repo" }
         let cwd = row(deep, "Repo")!.value
