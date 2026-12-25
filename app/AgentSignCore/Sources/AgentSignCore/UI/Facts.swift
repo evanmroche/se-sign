@@ -136,7 +136,8 @@ struct CardLink: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Theme.Space.xs) {
-                Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+                // "Hide details" takes the place of "Show details" at once, and moves with the card.
+                Text(verbatim: text).contentTransition(.identity).fixedSize(horizontal: false, vertical: true)
                 if let chevron {
                     Icon(.unfold, .accessory).rotationEffect(.degrees(chevron ? 180 : 0))
                 }
@@ -398,6 +399,8 @@ public struct ClaimGroup: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, start)
         .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
+        // New rows do not show under the group while it still grows. A focus ring has its room.
+        .clipShape(Rectangle().inset(by: -Theme.Space.xs))
     }
 
     static func spoken(_ row: ClaimRow, isOpen: Bool) -> String {

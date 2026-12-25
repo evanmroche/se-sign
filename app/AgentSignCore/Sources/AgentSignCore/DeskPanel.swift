@@ -8,16 +8,28 @@ struct DeskCardView: View {
     @ObservedObject var controller: DeskCardController
     /// The most height that the screen has for it.
     let space: CGFloat
-    var onSize: (CGSize) -> Void = { _ in }
+    /// In the real panel: gets the size that the card wants. The panel then moves to it.
+    var onSize: ((CGSize) -> Void)?
+    @State private var height: CGFloat = 0
     @FocusState private var fieldHasFocus: Bool
 
     var body: some View {
+        if let onSize {
+            WantedHeight {
+                card
+                Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
+            .environment(\.cardFillsPanel, true)
+            .onChange(of: CGSize(width: controller.isSmall ? Theme.Size.smallPanelWidth : Theme.Size.cardWidth, height: height)) { onSize($1) }
+        } else {
+            card.fixedSize()
+        }
+    }
+
+    private var card: some View {
         ApprovalCardView(controller.model, isSmall: controller.isSmall, space: space, focused: controller.focus, actions: controller.actions) {
             if controller.hasPINField { field.padding(.top, Theme.Space.m) }
         }
-        .fixedSize()
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     /// Secure: the PIN is never shown, and it goes to ssh-add through a pipe.
@@ -140,6 +152,9 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
     private let screen: CGRect
     private var timer: Timer?
     private var isPlaced = false
+    /// Where the panel moves to now.
+    private var target: CGRect?
+    private var mover: Timer?
     /// The keyboard goes back to the app that had it.
     private var isGivingBack = false
     var onClosed: () -> Void = {}
@@ -151,7 +166,9 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
             ?? CGRect(x: 0, y: 0, width: 1280, height: 720)
         var resized: (CGSize) -> Void = { _ in }
         let host = NSHostingView(rootView: DeskCardView(controller: controller, space: DeskPlace.space(self.screen), onSize: { resized($0) }))
-        // The panel sets the size.
+        // Once the size that the card wants. From then on the panel sets the size.
+        host.sizingOptions = .intrinsicContentSize
+        let size = host.intrinsicContentSize
         host.sizingOptions = []
         panel = DeskNSPanel(card: host)
         super.init()
@@ -164,16 +181,24 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
         controller.onKeyboard = { [weak self] on in on ? self?.takeKeyboard() : self?.giveKeyboardBack() }
         controller.onClose = { [weak self] in self?.close() }
         controller.onTrust = { [weak self] in self?.openTrust() }
-        place(host.fittingSize)
+        place(size)
     }
 
-    /// Shows the card, and leaves the keyboard where it is.
-    func open() {
+    private var lessMotion: Bool { Theme.lessMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    /// Shows the card, and leaves the keyboard where it is. `follows`: in the place of the card before it.
+    func open(follows: Bool = false) {
         titleChanged()
-        let less = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panel.alphaValue = less ? 1 : 0
+        panel.alphaValue = 0
+        let frame = panel.frame
+        if follows, !lessMotion { panel.setFrameOrigin(NSPoint(x: frame.minX + Theme.Space.m, y: frame.minY)) }
         panel.orderFrontRegardless()
-        if !less { NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 } }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = !follows ? 0.12 : lessMotion ? 0.2 : 0.25
+            $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+        if panel.frame != frame { move(to: frame, in: 0.25) { 1 - pow(1 - $0, 3) } }
         let t = Timer(timeInterval: DeskCardController.beat, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -199,19 +224,57 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
 
     private func place(_ size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
-        let frame = DeskPlace.frame(size, now: isPlaced ? panel.frame : nil, screen: screen)
+        let frame = DeskPlace.frame(size, now: isPlaced ? target ?? panel.frame : nil, screen: screen)
         isPlaced = true
-        guard frame != panel.frame else { return }
-        panel.setFrame(frame, display: true)
-        panel.invalidateShadow()
+        guard frame != target ?? panel.frame else { return }
+        if panel.isVisible, !lessMotion {
+            move(to: frame, in: 0.2) { $0 * $0 * (3 - 2 * $0) }
+        } else {
+            target = nil
+            panel.setFrame(frame, display: true)
+            panel.invalidateShadow()
+        }
     }
 
-    func close() {
+    /// Step by step, so that the card is drawn new for each size. The animation of AppKit stretches its picture.
+    private func move(to frame: CGRect, in seconds: TimeInterval, _ curve: @escaping (CGFloat) -> CGFloat) {
+        let from = panel.frame, began = ProcessInfo.processInfo.systemUptime
+        target = frame
+        mover?.invalidate()
+        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { return t.invalidate() }
+                let part = min(1, (ProcessInfo.processInfo.systemUptime - began) / seconds)
+                self.panel.setFrame(part == 1 ? frame : DeskPlace.between(from, frame, curve(part)), display: true)
+                if part == 1 {
+                    t.invalidate()
+                    self.target = nil
+                }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        mover = t
+    }
+
+    func windowDidResize(_ n: Notification) { panel.invalidateShadow() }
+
+    /// `fades`: another card comes in its place.
+    func close(fades: Bool = false) {
         guard timer != nil else { return }
+        if fades { giveKeyboardBack() }
         timer?.invalidate()
         timer = nil
+        mover?.invalidate()
         panel.controller = nil
-        panel.orderOut(nil)
+        if fades {
+            panel.ignoresMouseEvents = true
+            NSAnimationContext.runAnimationGroup {
+                $0.duration = lessMotion ? 0.2 : 0.12
+                panel.animator().alphaValue = 0
+            } completionHandler: { [panel] in MainActor.assumeIsolated { panel.orderOut(nil) } }
+        } else {
+            panel.orderOut(nil)
+        }
         form.requestEnded = true
         // The sheet goes on without its card.
         if trustPanel != nil { Self.withSheet.append(self) }
@@ -362,11 +425,22 @@ public final class PanelApprover: DeskApprover, @unchecked Sendable {
     private let lock = NSLock()
     private var time: Int?
     // The rest is for the main thread only.
-    @MainActor private var window: DeskCardWindow?
+    @MainActor private(set) var window: DeskCardWindow?
     @MainActor private var question: Question?
     @MainActor private var others = 0
+    /// The last request with a sound. One sound for each request.
+    @MainActor private var rang: String?
+    @MainActor var play: () -> Void = { NSSound(named: "Glass")?.play() }
 
-    public init(hooks: Hooks = Hooks()) { self.hooks = hooks }
+    private let screen: CGRect?
+    private let defaults: UserDefaults
+
+    public convenience init(hooks: Hooks = Hooks()) { self.init(hooks: hooks, screen: nil) }
+
+    /// `screen` and `defaults`: for a test or a recording.
+    init(hooks: Hooks, screen: CGRect?, defaults: UserDefaults = .standard) {
+        (self.hooks, self.screen, self.defaults) = (hooks, screen, defaults)
+    }
 
     public func pickedDuration() -> Int? { lock.lock(); defer { lock.unlock() }; return time }
 
@@ -423,12 +497,22 @@ public final class PanelApprover: DeskApprover, @unchecked Sendable {
             // The end of the last request stays long enough to be read.
             let wait = w.controller.freeIn
             if wait > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { MainActor.assumeIsolated { if self.question === q { self.ask(card, q) } } }
+                w.controller.waitsForNext = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                    MainActor.assumeIsolated {
+                        w.controller.waitsForNext = false
+                        if self.question === q { self.ask(card, q) }
+                    }
+                }
                 return
             }
-            w.close()
+            return ask(make(card, after: w), card, q)
         }
-        let w = window ?? make(card)
+        ask(window ?? make(card), card, q)
+    }
+
+    @MainActor
+    private func ask(_ w: DeskCardWindow, _ card: DeskCard, _ q: Question) {
         w.controller.onAnswer = { [weak self, weak c = w.controller] a in
             guard let self else { return }
             lock.lock()
@@ -441,15 +525,21 @@ public final class PanelApprover: DeskApprover, @unchecked Sendable {
     }
 
     @MainActor
-    private func make(_ card: DeskCard) -> DeskCardWindow {
-        let c = DeskCardController(card), w = DeskCardWindow(c)
+    private func make(_ card: DeskCard, after last: DeskCardWindow? = nil) -> DeskCardWindow {
+        let c = DeskCardController(card, defaults: defaults), w = DeskCardWindow(c, screen: screen)
         c.othersWait = others
         c.onOpenApp = hooks.openApp
         c.onUnexpected = hooks.unexpected
         w.onClosed = { [weak self, weak w] in if let w, self?.window === w { self?.window = nil } }
         window = w
-        w.open()
-        if hooks.playsSound() { NSSound(named: "Glass")?.play() }
+        // Both at once, so the place is never empty.
+        last?.close(fades: true)
+        w.open(follows: last != nil)
+        // The same request can open a card again.
+        if rang != card.request.id {
+            rang = card.request.id
+            if hooks.playsSound() { play() }
+        }
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: "New request: \(c.model.oneLine)", .priority: NSAccessibilityPriorityLevel.high.rawValue])
         return w

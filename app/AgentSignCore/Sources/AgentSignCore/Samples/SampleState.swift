@@ -650,8 +650,12 @@ public struct SampleState: Equatable {
     motion.error both no
     motion.swap both no
     motion.newrequest both no
-    motion.pin both no
-    motion.smallpanel both no
+    motion.pin mac no
+    motion.smallpanel mac no
+    motion.step both no
+    motion.parts mac no
+    motion.row mac no
+    motion.copy both no
     selftest.controls both no
     selftest.sheet both no
     selftest.panel mac off

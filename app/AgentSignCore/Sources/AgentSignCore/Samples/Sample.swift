@@ -67,6 +67,7 @@ public struct Sample {
 open class SampleSet: NSObject {
     public required override init() { super.init() }
     open var samples: [Sample] { [] }
+    open var motions: [Motion] { [] }
 }
 
 @MainActor
@@ -77,15 +78,19 @@ public enum SampleRegistry {
         return found.sorted { (order[$0.id] ?? .max, $0.id) < (order[$1.id] ?? .max, $1.id) }
     }()
 
-    private static let found: [Sample] = {
+    /// The changes that can be recorded.
+    static let allMotions: [Motion] = sets.flatMap(\.motions)
+    private static let found: [Sample] = sets.flatMap(\.samples)
+
+    private static let sets: [SampleSet] = {
         // The modules of the package and the app are in one image. The classes of the system stay out: some
         // of them crash when a list of all classes only touches them.
         var count: UInt32 = 0
         guard let image = class_getImageName(SampleSet.self), let names = objc_copyClassNamesForImage(image, &count) else { return [] }
         defer { free(UnsafeMutableRawPointer(mutating: names)) }
-        return (0..<Int(count)).flatMap { i -> [Sample] in
-            guard let c = objc_lookUpClass(names[i]), class_getSuperclass(c) == SampleSet.self, let set = c as? SampleSet.Type else { return [] }
-            return set.init().samples
+        return (0..<Int(count)).compactMap { i -> SampleSet? in
+            guard let c = objc_lookUpClass(names[i]), class_getSuperclass(c) == SampleSet.self, let set = c as? SampleSet.Type else { return nil }
+            return set.init()
         }
     }()
 
@@ -97,14 +102,14 @@ public enum SampleRegistry {
 
     /// The listed states that have no sample yet.
     public static func missing(_ wanted: String, mac: Bool) -> [String] {
-        let known = Set(all.map(\.id))
+        let known = Set(all.map(\.id) + allMotions.map(\.id))
         return SampleState.matching(wanted, mac: mac).map(\.id).filter { !known.contains($0) }
     }
 
     /// What is wrong with the samples themselves. A test wants it empty.
     public static var problems: [String] {
         let listed = Set(SampleState.all.map(\.id))
-        let ids = found.map(\.id)
+        let ids = found.map(\.id) + allMotions.map(\.id)
         return Set(ids).sorted().flatMap { id in
             (listed.contains(id) ? [] : ["\(id) is not a listed state"])
                 + (ids.filter { $0 == id }.count > 1 ? ["\(id) has two samples"] : [])

@@ -79,4 +79,11 @@ enum DeskPlace {
         if y < screen.minY + margin / 2 { y = min(screen.minY + margin / 2, max(screen.minY, screen.maxY - margin / 2 - size.height)) }
         return CGRect(x: (middle - size.width / 2).rounded(), y: y.rounded(), width: size.width, height: size.height)
     }
+
+    /// The frame at one moment of a change, on whole points. An edge that both frames share does not move.
+    static func between(_ a: CGRect, _ b: CGRect, _ part: CGFloat) -> CGRect {
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGFloat { (x + (y - x) * part).rounded() }
+        let left = at(a.minX, b.minX), right = at(a.maxX, b.maxX), bottom = at(a.minY, b.minY), top = at(a.maxY, b.maxY)
+        return CGRect(x: left, y: bottom, width: right - left, height: top - bottom)
+    }
 }

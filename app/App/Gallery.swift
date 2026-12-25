@@ -14,6 +14,8 @@ import UserNotifications
 ///                            says that each text in it is cut
 ///   -gallery-post <url>      goes through the samples alone. It sends <name>.png and <name>.json for each
 ///                            one, then `done`, with the listed states that have no sample
+///   -gallery-motion 1        records the changes that `-gallery` names, frame by frame (`Motion`)
+///   -gallery-less 1          with Reduce Motion
 ///   -gallery notify          no sample: it asks for notifications. Then a push with `"sample": "commit"` and the
 ///                            category SIGN_REQUEST opens the real notification card (`SampleController.Kind`)
 ///   -gallery demo            no sample: the real app with its demo open, on a simulator with no keychain
@@ -64,6 +66,7 @@ final class Gallery {
         }
         Sample.fixProcess()
         Self.turnOnAccessibility()
+        if Self.argument("-gallery-motion") == "1" { return await record(in: scene) }
         UIView.setAnimationsEnabled(false)
         showState(in: scene)
         let wanted = Self.argument("-gallery").flatMap { $0 == "all" ? "" : $0 } ?? ""
@@ -178,6 +181,63 @@ final class Gallery {
             c.receive(minimumIncompleteLength: 1, maximumLength: 1000) { _, _, _, _ in done.resume() }
         }
         c.cancel()
+    }
+
+    // MARK: Motion
+
+    /// Takes pictures of the screen on a thread of its own, with the state that the system draws just then.
+    private final class Camera: @unchecked Sendable {
+        private typealias Take = @convention(c) () -> Unmanaged<UIImage>?
+        private static let take: Take? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_UICreateScreenUIImage").map { unsafeBitCast($0, to: Take.self) }
+        private let lock = NSLock()
+        private var shots: [(TimeInterval, UIImage)] = [], isOn = true
+
+        func start() {
+            Thread.detachNewThread { [self] in
+                while lock.withLock({ isOn }) {
+                    let at = ProcessInfo.processInfo.systemUptime
+                    if let i = Self.take?()?.takeRetainedValue() { lock.withLock { shots.append((at, i)) } }
+                    usleep(4000)
+                }
+            }
+        }
+
+        func stop() -> [(TimeInterval, UIImage)] { lock.withLock { isOn = false; return shots } }
+    }
+
+    private func record(in scene: UIWindowScene) async {
+        guard let url = Self.argument("-gallery-post").flatMap(URL.init) else { return }
+        let less = Self.argument("-gallery-less") == "1"
+        Theme.lessMotion = less
+        let looks = (Self.argument("-gallery-look") ?? "light").split(separator: ",").map(String.init)
+        for m in SampleRegistry.motions(Self.argument("-gallery").flatMap { $0 == "all" ? "" : $0 } ?? "", mac: false) {
+            for look in looks {
+                for key in [Theme.showDetailsKey] + Array(m.settings.keys) { UserDefaults.appGroup.removeObject(forKey: key) }
+                window?.isHidden = true
+                window?.rootViewController = nil
+                let run = MotionRun(), w = UIWindow(windowScene: scene)
+                w.overrideUserInterfaceStyle = look == "dark" ? .dark : .light
+                w.rootViewController = UIHostingController(rootView: m.screen(run, defaults: .appGroup))
+                w.makeKeyAndVisible()
+                window = w
+                try? await Task.sleep(for: .seconds(m.wait))
+                let camera = Camera()
+                camera.start()
+                try? await Task.sleep(for: .seconds(0.15))
+                let start = run.start()
+                try? await Task.sleep(for: .seconds(m.seconds))
+                let shots = camera.stop(), name = "\(m.id)\(less ? ".less" : "")__\(look)"
+                run.end()
+                for (at, image) in shots where at > start - 0.1 {
+                    let size = CGSize(width: image.size.width, height: image.size.height), format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+                    await Self.post(small.pngData() ?? Data(), String(format: "%@__%05d.png", name, Int(((at - start) * 1000).rounded()) + 1000), to: url)
+                }
+                await Self.post(Data(run.marks.map { "\(Int($0.at * 1000)) \($0.name)" }.joined(separator: "\n").utf8), name + "__marks.txt", to: url)
+            }
+        }
+        await Self.post(Data(), "done", to: url)
     }
 
     // MARK: For the UI tests

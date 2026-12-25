@@ -33,8 +33,17 @@ final class SampleTests: XCTestCase {
     func testMissingNamesAStateWithNoSample() {
         XCTAssertEqual(SampleRegistry.missing("selftest.", mac: true), [])
         XCTAssertEqual(SampleRegistry.missing("selftest.panel", mac: false), [], "the panel is for the Mac only")
-        let without = SampleState.all.first { s in s.onMac && !SampleRegistry.all.contains { $0.id == s.id } }
+        let without = SampleState.all.first { s in s.onMac && !SampleRegistry.all.contains { $0.id == s.id } && SampleRegistry.motions(s.id, mac: true).isEmpty }
         if let without { XCTAssert(SampleRegistry.missing(without.id, mac: true).contains(without.id)) }
+    }
+
+    /// A change has no still picture. It counts as there, and only the recording gets it.
+    func testEveryChangeOfTheMacCanBeRecorded() {
+        let listed = SampleState.matching("motion.", mac: true).map(\.id)
+        XCTAssertGreaterThan(listed.count, 10)
+        XCTAssertEqual(SampleRegistry.motions("motion.", mac: true).map(\.id), listed)
+        XCTAssertEqual(SampleRegistry.missing("motion.", mac: true), [])
+        XCTAssertTrue(SampleRegistry.matching("motion.", mac: true).isEmpty)
     }
 
     func testTheClock() {

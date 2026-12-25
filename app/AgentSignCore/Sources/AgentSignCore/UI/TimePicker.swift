@@ -29,9 +29,6 @@ public struct TimePicker: View {
                     .accessibilityIdentifier("card.time.\(t.seconds)")
             }
         }
-        #if os(iOS)
-        .sensoryFeedback(.selection, trigger: times.first(where: \.isPicked)?.seconds)
-        #endif
     }
 
     private func label(_ t: CardModel.Time) -> some View {

@@ -96,9 +96,10 @@ want 0 "" "the check job needs every job: $jobs" [ -n "$jobs" -a "$jobs" = "$nee
 
 # Every group of iPhone screens has a place in one part of the job "ui".
 missing=""
-for group in $(sed -nE 's/^ +([a-z]+\.)[a-z0-9.]+ (iphone|both) .*/\1/p' "$here/../../app/AgentSignCore/Sources/AgentSignCore/Samples/SampleState.swift" | sort -u); do
-  sed -n '/^        screens:/,/^    steps:/p' "$here/../workflows/ci.yml" | grep -qF "$group" || missing="$missing $group"
-done
+parts=$(sed -n '/^        screens:/,/^    steps:/p' "$here/../workflows/ci.yml")
+while IFS= read -r group; do
+  [[ "$parts" == *"$group"* ]] || missing="$missing $group"
+done < <(sed -nE 's/^ +([a-z]+\.)[a-z0-9.]+ (iphone|both) .*/\1/p' "$here/../../app/AgentSignCore/Sources/AgentSignCore/Samples/SampleState.swift" | sort -u)
 want 0 "" "the job ui has every group of screens, without:$missing" [ -z "$missing" ]
 
 # CI builds the app for the App Store unsigned, and it never has a key or an upload.

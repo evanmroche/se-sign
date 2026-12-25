@@ -29,7 +29,7 @@ public final class SampleController: RequestRelay, RequestStore, SigningAttempt 
         if controller?.phase != .ready { clock += s }
     }
 
-    private static func request(_ kind: Kind) -> SignRequest {
+    static func request(_ kind: Kind) -> SignRequest {
         switch kind {
         case .commit: return SampleRequest.gitRequest(SampleRequest.commitText(GitCardSamples.message))
         case .longSubject: return SampleRequest.gitRequest(SampleRequest.commitText(GitCardSamples.longSubject))

@@ -20,7 +20,7 @@ public struct CommandRow: View {
 
     public var body: some View {
         // In large text the command needs the whole width.
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: Theme.Space.s))
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
         layout {
             Text(verbatim: Self.drawn(command, longest: width > 0 && ten > 0 ? Int(width / ten * 10 + 0.01) : 28))
                 .accessibilityLabel(Text(verbatim: command))
@@ -63,12 +63,15 @@ public struct CommandRow: View {
     private static func parts(_ word: Substring, _ longest: Int, _ signs: [Character]) -> [Substring] {
         if word.count <= longest { return [word] }
         guard let sign = signs.first else { return [word.prefix(longest)] + parts(word.dropFirst(longest), longest, []) }
-        var out: [Substring] = [], rest = word
-        while let i = rest.firstIndex(of: sign) {
-            out.append(rest[...i])
-            rest = rest[rest.index(after: i)...]
+        var out: [Substring] = [], start = word.startIndex
+        for i in word.indices where word[i] == sign {
+            // The first "/" of a path stays with its folder.
+            if sign == "/", i == word.startIndex || word[word.index(before: i)] == "=" { continue }
+            let end = word.index(after: i)
+            out.append(word[start..<end])
+            start = end
         }
-        if !rest.isEmpty { out.append(rest) }
+        if start < word.endIndex { out.append(word[start...]) }
         return out.flatMap { parts($0, longest, Array(signs.dropFirst())) }
     }
 }
