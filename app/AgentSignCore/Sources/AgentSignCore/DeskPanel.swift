@@ -205,7 +205,7 @@ public struct DeskCardView: View {
                 Text("Refused: \(why)").font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Button { onAnswer(false) } label: { Text("OK").foregroundStyle(.primary) }
-                    .buttonStyle(CardButton(fill: neutral))
+                    .buttonStyle(OldCardButton(fill: neutral))
                     .frame(width: 90)
                     .keyboardShortcut(.cancelAction)
             }
@@ -229,12 +229,12 @@ public struct DeskCardView: View {
                     Button { onAnswer(false) } label: {
                         Text("Deny").foregroundStyle(.primary)
                     }
-                    .buttonStyle(CardButton(fill: neutral))
+                    .buttonStyle(OldCardButton(fill: neutral))
                     .keyboardShortcut(.cancelAction)
                     Button(action: submitPIN) {
                         Label("Unlock and approve", systemImage: "key.fill").foregroundStyle(.white)
                     }
-                    .buttonStyle(CardButton(fill: Theme.accent))
+                    .buttonStyle(OldCardButton(fill: Theme.accent))
                     .disabled(!DeskKeyRules.isPlausiblePIN(pin))
                 }
                 Text("Then touch the YubiKey. Return approves, Esc denies.").font(.caption).foregroundStyle(.secondary)
@@ -247,12 +247,12 @@ public struct DeskCardView: View {
                     Button { onAnswer(false) } label: {
                         Text("Deny").foregroundStyle(.primary)
                     }
-                    .buttonStyle(CardButton(fill: neutral))
+                    .buttonStyle(OldCardButton(fill: neutral))
                     .keyboardShortcut(.cancelAction)
                     Button { onAnswer(true) } label: {
                         Label("Approve", systemImage: hint.contains("Touch ID") ? "touchid" : "key.fill").foregroundStyle(.white)
                     }
-                    .buttonStyle(CardButton(fill: Theme.accent))
+                    .buttonStyle(OldCardButton(fill: Theme.accent))
                     // Return approves and Esc denies. Safe: the key still needs a YubiKey touch or
                     // Touch ID after Approve.
                     .keyboardShortcut(.defaultAction)
@@ -276,7 +276,7 @@ public struct DeskCardView: View {
 }
 
 /// A large rounded button, drawn in SwiftUI, so it looks the same on each macOS.
-struct CardButton: ButtonStyle {
+struct OldCardButton: ButtonStyle {
     let fill: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

@@ -694,6 +694,15 @@ public enum CardText {
         }
     }
 
+    /// The symbol on Approve: what the owner uses next.
+    static func symbol(_ x: RequestPhase.Waiting, _ w: DeviceWords) -> String {
+        switch x {
+        case .biometry: return w.biometry == .faceID ? "faceid" : "touchid"
+        case .password: return "ellipsis.rectangle"
+        case .yubiKey: return "key.horizontal.fill"
+        }
+    }
+
     // MARK: The last line of the desk card
 
     public static let stopTyping = "Stop typing to answer."

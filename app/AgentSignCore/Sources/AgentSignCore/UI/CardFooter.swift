@@ -1,0 +1,251 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// A button of the card. Never red and never green: Deny is the safe answer, and Approve is no result.
+public struct CardButton: View {
+    @Environment(\.increasedContrast) private var more
+    private let button: CardModel.Button
+    private let showsSymbol: Bool
+    private let isFocused: Bool
+    private let action: () -> Void
+
+    public init(_ button: CardModel.Button, showsSymbol: Bool = true, isFocused: Bool = false, action: @escaping () -> Void) {
+        self.button = button
+        self.showsSymbol = showsSymbol
+        self.isFocused = isFocused
+        self.action = action
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: Theme.Space.s) {
+                if showsSymbol, let s = button.symbol { Image(systemName: s).fontWeight(.medium).accessibilityHidden(true) }
+                Text(verbatim: button.text).multilineTextAlignment(.center)
+            }
+            .textRole(.button, color: ink)
+            .padding(.horizontal, Theme.Space.m)
+            .padding(.vertical, Theme.Space.s)
+            .frame(maxWidth: .infinity, minHeight: Theme.Size.button)
+            .background(fill, in: shape)
+            .overlay {
+                if button.look == .outline {
+                    shape.strokeBorder(Theme.controlBorder, lineWidth: 1.5)
+                } else if more, button.look == .neutral {
+                    shape.strokeBorder(Theme.controlBorder)
+                }
+            }
+        }
+        .buttonStyle(PressStyle())
+        .disabled(!button.isReady)
+        .opacity(button.isReady ? 1 : Theme.Opacity.notReady)
+        .modifier(FocusRing(isOn: isFocused, radius: Theme.Radius.control))
+        .accessibilityLabel(Text(verbatim: button.spoken))
+        .accessibilityIdentifier(button.identifier)
+    }
+
+    private var ink: Color {
+        switch button.look {
+        case .primary: return Theme.Fill.onAccent
+        case .strong: return Theme.Fill.onStrong
+        case .neutral, .outline: return Theme.Ink.primary
+        }
+    }
+
+    private var fill: Color {
+        switch button.look {
+        case .primary: return Theme.Fill.accent
+        case .strong: return Theme.Fill.strong
+        case .neutral: return Theme.Fill.neutral
+        case .outline: return .clear
+        }
+    }
+}
+
+/// The part of the card that never scrolls: the time or the result, then the buttons. It keeps its
+/// height when its content changes, so no button moves. `extra` stands over the buttons.
+public struct CardFooter<Extra: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.lessMotion) private var lessMotion
+    private let footer: CardModel.Footer
+    /// A small panel has no line for the keys.
+    private let isSmall: Bool
+    private let focused: CardControl?
+    /// A gray line under the buttons of the iPhone.
+    private let note: String?
+    private let extra: Extra
+    private let press: (CardModel.Button.Action) -> Void
+    private let openLink: () -> Void
+
+    public init(_ footer: CardModel.Footer, isSmall: Bool = false, focused: CardControl? = nil, note: String? = nil,
+                press: @escaping (CardModel.Button.Action) -> Void, openLink: @escaping () -> Void, @ViewBuilder extra: () -> Extra) {
+        self.footer = footer
+        self.isSmall = isSmall
+        self.focused = focused
+        self.note = note
+        self.press = press
+        self.openLink = openLink
+        self.extra = extra()
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            Hairline()
+            ZStack(alignment: .top) {
+                if footer.time == nil { smallest.hidden() }
+                VStack(spacing: 0) {
+                    content
+                    if let keys = footer.keys, hasKeys { lastLine(keys) }
+                }
+                .id(footer.result?.words.fact ?? "")
+                .transition(.opacity)
+            }
+            .frame(minHeight: Theme.Size.footerMin, alignment: .top)
+            if let note { lastLine(note) }
+        }
+        .animation(.easeInOut(duration: 0.2), value: footer.result?.words.fact)
+    }
+
+    /// The full card of the Mac has room for the line also when it is empty.
+    private var hasKeys: Bool {
+        #if os(macOS)
+        !isSmall
+        #else
+        false
+        #endif
+    }
+
+    private func lastLine(_ s: String) -> some View {
+        Text(verbatim: s).textRole(.note).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding(.top, Theme.Space.s)
+    }
+
+    /// The room of the time line, the two buttons, and the line for the keys.
+    private var smallest: some View {
+        VStack(spacing: 0) {
+            timeLine("0 s left").padding(.top, Theme.Space.m)
+            VStack(spacing: Theme.Space.s) {
+                CardButton(.init(.deny, "Deny")) {}
+                // Large text puts one button under the other.
+                if size.isAccessibilitySize { CardButton(.init(.deny, "Deny")) {} }
+            }
+            .dynamicTypeSize(Theme.TextLimit.button)
+            .padding(.top, Theme.Size.buttonGap)
+            if hasKeys { lastLine(" ") }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let time = footer.time { timeLine(time).padding(.top, Theme.Space.m) }
+            if let r = footer.result {
+                // It stops growing with the buttons, or it would push the request off the screen.
+                let line = ResultLine(r, link: footer.link, isFocused: focused == .unexpected, openLink: openLink)
+                    .dynamicTypeSize(Theme.TextLimit.button)
+                if footer.time == nil, !size.isAccessibilitySize {
+                    // Every result has its first baseline at one height under the hairline.
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.frame(width: 0, height: 0)
+                        line.alignmentGuide(.top) { $0[.firstTextBaseline] - Theme.Size.resultBaseline }
+                    }
+                } else {
+                    line.padding(.top, Theme.Space.m)
+                }
+            }
+            extra
+            if !footer.buttons.isEmpty {
+                buttons.padding(.top, footer.result == nil ? Theme.Size.buttonGap : Theme.Space.m)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: Time
+
+    private func timeLine(_ time: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                timeText(time)
+                Spacer(minLength: 0)
+                rightText
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                timeText(time)
+                rightText.fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .dynamicTypeSize(Theme.TextLimit.header)
+    }
+
+    private func timeText(_ time: String) -> some View {
+        HStack(spacing: Theme.Space.xs) {
+            // Never red: a hurry is not a danger.
+            if footer.isShort { Image(.timeLeft).accessibilityHidden(true) }
+            Text(verbatim: time).monospacedDigit()
+        }
+        .textRole(.value, color: footer.isShort ? Theme.Ink.primary : Theme.Ink.secondary)
+        .fontWeight(footer.isShort ? .semibold : .regular)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: footer.spokenTime ?? time))
+        .accessibilityIdentifier("card.timeleft")
+    }
+
+    @ViewBuilder private var rightText: some View {
+        if let right = footer.right {
+            Text(verbatim: Theme.drawnName(right)).textRole(.value, color: Theme.Ink.secondary).accessibilityLabel(Text(verbatim: right))
+        }
+    }
+
+    // MARK: Buttons
+
+    /// Symbol and text, then text alone, then one button under the other. Never cut, never smaller.
+    private var buttons: some View {
+        Group {
+            if size.isAccessibilitySize {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    row(symbols: true)
+                    row(symbols: false)
+                    stacked
+                }
+            }
+        }
+        .dynamicTypeSize(Theme.TextLimit.button)
+        .animation(lessMotion ? nil : .easeOut(duration: 0.15), value: footer.buttons.map(\.isReady))
+    }
+
+    private func row(symbols: Bool) -> some View {
+        HStack(spacing: Theme.Size.buttonGap) {
+            ForEach(footer.buttons, id: \.identifier) { b in
+                one(b, symbol: symbols).modifier(NarrowDeny(isOn: b.action == .deny && footer.buttons.last?.action == .approve))
+            }
+        }
+    }
+
+    private var stacked: some View {
+        VStack(spacing: Theme.Space.s) {
+            ForEach(footer.buttons, id: \.identifier) { one($0, symbol: false) }
+        }
+    }
+
+    private func one(_ b: CardModel.Button, symbol: Bool) -> some View {
+        CardButton(b, showsSymbol: symbol, isFocused: focused == .button(b.action)) { press(b.action) }
+    }
+
+    /// On the iPhone Deny has a fixed width beside Approve, so Approve has room for its text.
+    private struct NarrowDeny: ViewModifier {
+        let isOn: Bool
+        func body(content: Content) -> some View {
+            #if os(iOS)
+            if isOn { content.frame(width: Theme.Size.denyWidth) } else { content }
+            #else
+            content
+            #endif
+        }
+    }
+}
+#endif
