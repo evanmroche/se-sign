@@ -157,7 +157,7 @@ public enum Theme {
         #if os(macOS)
         public static let leadGap: CGFloat = 9
         public static let cardPadding: CGFloat = 20
-        public static let cardWidth: CGFloat = 460, smallPanelWidth: CGFloat = 360
+        public static let cardWidth: CGFloat = 460, smallPanelWidth: CGFloat = 360, trustSheetWidth: CGFloat = 440
         public static let button: CGFloat = 36, timeButton: CGFloat = 32
         public static let hitArea: CGFloat = 28
         public static let footerMin: CGFloat = 82
