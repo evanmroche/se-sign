@@ -324,44 +324,6 @@ private struct TextButton: View {
 
 // MARK: - The end
 
-/// A public key that the owner installs, and where.
-struct PublicKeyRow: Identifiable {
-    let name, place, line: String
-    var id: String { name }
-
-    static func place(_ kind: KeyKind?) -> String {
-        switch kind {
-        case .git?: return "On GitHub, as a signing key"
-        case .sshCA?: return "As cert-authority on each server"
-        case .login?, nil: return "In ~/.ssh/authorized_keys on each server"
-        }
-    }
-
-    /// The keys that exist now.
-    @MainActor static func all(_ keys: PhoneKeys) -> [PublicKeyRow] {
-        keys.signing.compactMap { e in Keys.sshLine(e.key).map { PublicKeyRow(name: e.key.label, place: place(e.key.kind), line: $0) } }
-    }
-}
-
-/// The public keys. A tap opens the share sheet.
-struct PublicKeyRows: View {
-    let keys: [PublicKeyRow]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(keys) { k in
-                if k.id != keys.first?.id { Hairline(inset: Theme.Space.l) }
-                ShareLink(item: k.line, preview: SharePreview(k.name)) {
-                    ListRow(lead: .symbol(.share), title: k.name, second: k.place)
-                        .padding(EdgeInsets(top: Theme.Space.m, leading: Theme.Space.l, bottom: Theme.Space.m, trailing: Theme.Space.l))
-                }
-                .buttonStyle(PressStyle())
-            }
-        }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-    }
-}
-
 struct PairedHeader: View {
     @ScaledMetric(relativeTo: .largeTitle) private var mark: CGFloat = 40
     let relay: String
