@@ -179,12 +179,11 @@ for example at GitHub. `mac-git` and `mac-login` sign their own kind only.
 
 - The desk starts a poll of every paired relay every 2 seconds (the Mac has no push). A slow relay
   does not hold up the others. One card shows at a time, the one that expires first.
-- **Deny**, Esc, and the close button send a denial. A card with no answer sends nothing, and the
-  request expires.
-- The desk denies a request that fails a check, and shows the reason. It shows at most one such
-  notice a minute for each relay. **History** and the log have them all.
-- After a failed signature, the card comes back with a **Not signed** row and needs a new
-  **Approve**.
+- **Deny** and Esc send a denial. A card with no answer sends nothing, and the request expires.
+- The card of a request that fails a check shows the reason and has only **Deny**. A relay gets at most
+  one such card a minute, and the desk denies the others at once. The log has them all, and **History**
+  counts them.
+- After a failed signature, the card says why and needs **Try again**.
 - When another device answers first, the card and the Touch ID prompt close.
 - Mac Secure Enclave keys work only while the Mac is unlocked.
 - A `yk-ca` request shows a time picker: 15 min (selected first), 1 h, 4 h, 8 h. The desk builds the

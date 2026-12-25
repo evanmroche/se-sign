@@ -417,17 +417,27 @@ stands under the name, but not when the row **Repo** says it already. The detail
 every program, the first one first. A program can choose its own name, so all of this is a reported detail.
 
 For a login, the row **Command** has the command that runs on the server. The app reads it from the command line
-of `ssh`. The relay sends that line with spaces between the arguments, so the app reads it only when there is
-one way to do so:
+of `ssh`. The relay sends that line with spaces between the arguments, so the app shows a command only when
+there is one way to read the line:
 
-- The first word is `ssh`, and every option before the command is one that `ssh` has.
-- No option changes what runs: `-N`, `-s`, `-W`, `-O`, `-Q`, `-G`, `-V`, and `-o` with a command in it.
-- An `-o` has the form `name=value`, and its name is not one whose value can hold a space.
+- The first word is `ssh`, and the app knows every option before the command.
+- No option changes what runs or opens something else. A tunnel, a shared connection (`-M`, `-S`), another config file
+  (`-F`), a proxy command, a local or remote command, `-N`, `-s`, `-W`, `-O`, `-Q`, and `-G` do.
+- An `-o` has the form `name=value`. The app knows the name, and the value cannot hold a space.
 - The user in the command line, if there is one, is the user in the signed login.
+- The name of the trusted host does not come later in the line than the host.
 - The relay did not cut the line at its limit.
 
-In all other cases there is no row, and the details have the whole line as **ssh command**. The row takes nothing
-away and raises no level. A line break in it shows as `↵`, because the shell reads it as the end of a command.
+In all other cases the row says **Not clear. Show details**, and the details have the whole line as **ssh command**. A login with
+no command has no row. The row raises no level by itself. A line break in it shows as `↵`, because the shell reads
+it as the end of a command.
+
+A warning names what else the line opens: `-L`, `-R`, `-D`, `-M`, and their `-o` names. A program can write any
+command line, so a missing warning proves nothing.
+
+A name from a commit header, a relay, or a request stands in a sentence of the app only when it is plain: letters,
+digits, `.`, `_`, and `-`, at most 64 characters. For any other name the sentence has neutral words, for example
+`another device`.
 
 The same code (`AgentSignCore`) runs the checks in the service extension (banner text), the content
 extension (card), the app (its request list), and the desk.
@@ -487,6 +497,8 @@ These warn:
 | **Unusual user name** | The name has other characters than `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, or over 32 characters. A `$` at the end is fine. The name then never stands in the title. |
 | **Extra text after the user name** | The user name has a `:`. Most servers ignore the rest. |
 | **Unusual SSH service** | The service is not `ssh-connection` |
+| **This login opens more than a command** | The ssh command line asks for a tunnel, a proxy, or a shared connection. The text says which. |
+| **Agent Sign cannot read** the file | The host key is not pinned, and a `known_hosts` file of the Mac is there and cannot be read |
 
 A login with plain `publickey` does not name the host key in the signed data. This is normal for OpenSSH
 before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the details
@@ -672,6 +684,13 @@ Only the signed answer of the relay says how a request ended. The clock of the d
 - Approve also works for an unknown host, with the switch on.
 - Each pin keeps its name, its date, the relay that asked, and whether a login ever named the host key. A
   pin from an older version has only the name, and still loads.
+
+### The history
+
+- Each device keeps the last 500 lines. A line says what was asked, by whom, and how it ended.
+- A relay can make requests that end with no answer of the owner. Such ends count on one line, when the relay and the
+  end are the same and less than a minute lies between them and the first one.
+- When the history is full, the oldest lines go first. Lines with a signature of the device go last.
 
 ### The demo
 
@@ -1170,7 +1189,7 @@ device that holds the requested key.
 - **Deny** and Esc post a denial. A card with no answer posts nothing, and the relay expires the request.
 - A refused request shows its reason and one button, **Deny**. The desk does not answer for the owner.
   A relay gets at most one such card a minute. The desk denies the other refused requests of that minute
-  at once, with no card. The log and the history have them all.
+  at once, with no card. The log has them all, and the history counts them.
 - When the YubiKey is out, the card says **Plug in the YubiKey** and has only **Deny**. It goes on when the
   YubiKey is there. After 2 failed PIN tries the card also has only **Deny**.
 - **Approve** signs once. When the signature fails, the card comes back, says why, and needs a new
@@ -1253,6 +1272,7 @@ client does.
   plain entries only, not hashed ones. When the login starts on this Mac, ssh checked the host key
   against the same files. A login that starts on another machine used the files of that machine.
 - A host key that is marked `@revoked` in those files is refused, also when it is pinned. ssh refuses it too.
+  Bytes that are no UTF-8 cost no line. When a file is there and cannot be read, the card of an unknown host says so.
 - The sheet **Trust this host key** has a name field. When known_hosts has a name for the key, the field has
   it, but never a name that another pinned key has. The host in the ssh command line is a reported detail
   and never fills the field. Trust saves the pin in `pins.json` and checks the request again.
@@ -1279,9 +1299,11 @@ client does.
   plugged in. The ssh-agent does not have to hold them. After 2 failed PIN tries it does not.
 - A request for a YubiKey key that is not in the agent shows the card with a PIN field. So does a
   YubiKey that refuses to sign in less than 5 seconds: it did not wait for a touch, so it can have
-  forgotten its PIN. After a longer wait the panel says that no touch came. **Unlock and approve** loads the YubiKey (`ssh-add -e`, then
-  `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load))
-  and signs. The YubiKey then wants a touch.
+  forgotten its PIN. After a longer wait the panel says that no touch came. The button loads the YubiKey (`ssh-add -e`, then
+  `ssh-add -s <PKCS#11 library>`, the steps of [yk-load](https://github.com/evanmroche/yk-load)).
+- The card with the PIN field shows every warning in full, and has no switch and no **Approve**. After the PIN, the
+  usual card comes back, with its switches and **Approve**. Only a git signature or a login with no warning is signed
+  at once: then the button is **Unlock and approve**, else **Unlock**. The YubiKey then wants a touch.
 - The PIN goes to `ssh-add`'s askpass helper through a pipe: the desk writes it to `ssh-add`'s
   stdin, and `ssh-add` starts `agent-sign-desk` as `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), which
   inherits that stdin and prints the line. The PIN is never in arguments, the environment, a
