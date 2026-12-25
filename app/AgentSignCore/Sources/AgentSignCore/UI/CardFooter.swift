@@ -120,6 +120,8 @@ public struct CardFooter<Extra: View>: View {
 
     private func lastLine(_ s: String) -> some View {
         Text(verbatim: s).textRole(.note).multilineTextAlignment(.center)
+            // The request needs the room more.
+            .dynamicTypeSize(Theme.TextLimit.header)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
             .padding(.top, Theme.Space.s)
