@@ -281,7 +281,7 @@ private struct SetupPage: View {
             if !yubiKeySlots.isEmpty { yubiKeyButton }
         }
         .disabled(desk.keyBusy)
-        if let message = desk.keyMessage { Text(verbatim: message).textRole(.note).fixedSize(horizontal: false, vertical: true) }
+        if let message = desk.keyMessage { NameText(message.oneText).textRole(.note) }
     }
 
     @ViewBuilder private var yubiKeyButton: some View {
