@@ -124,6 +124,8 @@ public struct SampleReport: Codable {
     public var ends: [String]
     /// Texts that end with an ellipsis on purpose, for example "New key…".
     public var ellipses: [String]
+    /// What VoiceOver finds, in its order: `role "label" value="" hint="" traits WxH`.
+    public var spoken: [String] = []
 
     public init(id: String, name: String, problems: [String], notes: [String], ends: [String], ellipses: [String]) {
         self.id = id

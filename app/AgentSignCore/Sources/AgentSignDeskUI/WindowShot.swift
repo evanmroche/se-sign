@@ -11,6 +11,8 @@ final class WindowShot {
     let window: NSWindow
     private let defaults: UserDefaults
     static let scale: CGFloat = 2
+    /// Another size for the main window (`--size`).
+    static var size: NSSize?
     /// Of this process: two runs at the same time must not change each other's switches.
     private static let suite = "agent-sign-desk-gallery-\(getpid())"
 
@@ -41,7 +43,7 @@ final class WindowShot {
                     DeskWindowController.dress(window)
                 }
                 window.contentViewController = host
-                window.setContentSize(NSSize(width: width, height: height))
+                window.setContentSize(width >= Theme.Desk.smallest.width ? Self.size ?? NSSize(width: width, height: height) : NSSize(width: width, height: height))
             } else {
                 window.contentViewController = host
                 window.setContentSize(host.view.fittingSize)
@@ -140,8 +142,8 @@ final class WindowShot {
 
     /// The buttons that a check looks for, by accessibility identifier, and the texts that end with an
     /// ellipsis on purpose.
-    func elements() -> (buttons: [String: [SampleState.Button]], ellipses: [String]) {
-        var buttons: [String: [SampleState.Button]] = [:], ellipses: [String] = []
+    func elements() -> (buttons: [String: [SampleState.Button]], ellipses: [String], spoken: [String], nameless: [String]) {
+        var buttons: [String: [SampleState.Button]] = [:], ellipses: [String] = [], spoken: [String] = [], nameless: [String] = []
         // The elements of SwiftUI answer these names, but they do not have the protocol NSAccessibility.
         func ask(_ e: NSObject, _ name: String, _ getter: String? = nil) -> Any? {
             e.responds(to: Selector((getter ?? name))) ? e.value(forKey: name) : nil
@@ -154,10 +156,21 @@ final class WindowShot {
             }
             ellipses += ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { ask(e, $0) as? String }
                 .filter { $0.hasSuffix("…") || $0.hasSuffix("...") }
+            if let role = ask(e, "accessibilityRole") as? String, !["AXScrollArea", "AXScrollBar", "AXValueIndicator", "AXSplitter"].contains(role) {
+                let f = (ask(e, "accessibilityFrame") as? NSValue)?.rectValue ?? .zero
+                let texts = [("title", "accessibilityTitle"), ("label", "accessibilityLabel"), ("value", "accessibilityValue"), ("help", "accessibilityHelp")]
+                    .compactMap { n, key in ask(e, key).map { "\($0)" }.flatMap { $0.isEmpty ? nil : " \(n)=\"\($0)\"" } }.joined()
+                let off = ask(e, "accessibilityEnabled", "isAccessibilityEnabled") as? Bool == false ? " dimmed" : ""
+                // A group with no words only holds others.
+                let isControl = ["AXButton", "AXCheckBox", "AXTextField", "AXPopUpButton", "AXLink"].contains(role)
+                // The arrows of a scroll bar have no name. They are off.
+                if isControl, off.isEmpty, !texts.contains("title="), !texts.contains("label=") { nameless.append("a control has no name for VoiceOver: \(role) at \(f)") }
+                if !texts.isEmpty || !["AXGroup", "AXHostingView", "AXUnknown"].contains(role) { spoken.append("[\(role.dropFirst(2))\(off)]\(texts) \(Int(f.width.rounded()))x\(Int(f.height.rounded()))") }
+            }
             for child in ask(e, "accessibilityChildren") as? [NSObject] ?? [] { walk(child, depth + 1) }
         }
         for w in [window, window.attachedSheet] { if let v = w?.contentView { walk(v, 0) } }
-        return (buttons, ellipses)
+        return (buttons, ellipses, spoken, nameless)
     }
 
     /// Changes every window of this process, also the sheets that SwiftUI makes: a window may be larger than

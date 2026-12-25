@@ -116,7 +116,12 @@ func oneColor(_ image: CGImage) -> Double {
     return Double(counts.values.max() ?? n) / Double(max(n, 1))
 }
 
-func squeezed(_ s: String) -> String { s.filter { !$0.isWhitespace } }
+/// Without the marks and the differences that the tool often reads wrong: "I" and "l", "O" and "0", "…".
+func alike(_ s: String) -> String {
+    let letters = bare(s).map { "il1".contains($0) ? "l" : $0 == "0" ? "o" : $0 }
+    // A text with signs only stays as it is.
+    return letters.isEmpty ? s.filter { !$0.isWhitespace } : String(letters)
+}
 
 /// Only the letters and digits, to compare a text with what the tool read.
 func bare(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
@@ -134,8 +139,8 @@ func check(_ dir: String) {
         var problems = r.problems, notes = r.notes
         let same = oneColor(load(path))
         if same > 0.9995 { problems.append("the picture is empty") }
-        let text = lines(path), all = squeezed(text.joined())
-        for end in r.ends where !all.contains(squeezed(end)) { problems.append("'\(end)' is not on the picture. A text is cut, or the tool cannot read it: look") }
+        let text = lines(path), all = alike(text.joined())
+        for end in r.ends where !all.contains(alike(end)) { problems.append("'\(end)' is not on the picture. A text is cut, or the tool cannot read it: look") }
         let meant = Set(r.ellipses.map(bare))
         for l in text where (l.hasSuffix("…") || l.hasSuffix("...")) && !meant.contains(bare(l)) { notes.append("ends with an ellipsis: \(l)") }
         for p in problems { print("PROBLEM \(r.name): \(p)") }

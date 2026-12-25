@@ -5,9 +5,9 @@ import SwiftUI
 
 /// Pictures of the samples, for the people and the scripts that check the screens. It reads no relay, no
 /// key, and no file of the desk. A release build does not have it.
-///   agent-sign-desk shots <dir> [ids] [--look light,dark] [--contrast] [--strict]
+///   agent-sign-desk shots <dir> [ids] [--look light,dark] [--contrast] [--strict] [--size 680x440]
 ///       writes <id>__<look>.png and .json. `ids`: IDs or the start of IDs, with commas between them.
-///       --strict also fails for a listed state that has no sample.
+///       --strict also fails for a listed state that has no sample. --size: of the main window.
 ///   agent-sign-desk gallery <id> [--look dark]   shows one sample on the screen until it is closed
 ///   agent-sign-desk gallery <id> --live          runs the real approval panel on that request, beside a
 ///       window of another kind, and prints each answer. `ids`: DeskLiveCard.ids
@@ -26,6 +26,10 @@ public enum DeskGallery {
             case "--contrast": contrast = true
             case "--strict": strict = true
             case "--live": live = true
+            case "--size":
+                let s = (rest.next() ?? "").split(separator: "x").compactMap { Double($0) }
+                guard s.count == 2 else { fail("--size takes <width>x<height>") }
+                WindowShot.size = NSSize(width: s[0], height: s[1])
             default: plain.append(a)
             }
         }
@@ -64,12 +68,13 @@ public enum DeskGallery {
                     let shot = WindowShot(sample, dark: look == "dark", contrast: contrast)
                     let (picture, note) = await shot.picture()
                     let size = shot.window.frame
-                    let (buttons, ellipses) = shot.elements()
-                    let problems = state.problems(buttons, screen: size, minHeight: Theme.Size.hitArea)
+                    let (buttons, ellipses, spoken, nameless) = shot.elements()
+                    let problems = state.problems(buttons, screen: size, minHeight: Theme.Size.hitArea) + nameless
                     shot.close()
                     let name = "\(state.id)__\(look)\(contrast ? "-contrast" : "")"
                     try picture.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
-                    let report = SampleReport(id: state.id, name: name, problems: problems, notes: note.map { [$0] } ?? [], ends: sample.ends, ellipses: ellipses)
+                    var report = SampleReport(id: state.id, name: name, problems: problems, notes: note.map { [$0] } ?? [], ends: sample.ends, ellipses: ellipses)
+                    report.spoken = spoken
                     try report.json.write(to: dir.appendingPathComponent(name + ".json"))
                     print("\(name)  \(Int(size.width))x\(Int(size.height))")
                     bad += problems.map { "\(name): \($0)" }
