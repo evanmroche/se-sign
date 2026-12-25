@@ -29,6 +29,7 @@ final class BannerSamples: SampleSet {
             banner("banner.empty", [.empty]),
             banner("banner.raw", [.raw]),
             banner("banner.unknown.push", [.unknownPush]),
+            banner("demo.banner", [.init(DemoBanner.title, DemoBanner.body)]),
             banner("banner.hidden", [.init("Agent Sign", CardText.Banner.hidden)]),
         ]
     }

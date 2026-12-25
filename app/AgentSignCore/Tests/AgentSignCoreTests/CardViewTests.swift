@@ -10,15 +10,17 @@ final class CardViewTests: XCTestCase {
     private let checks = CheckHardeningTests()
     private var fingerprint: String { try! SSHPublicKey(blob: checks.core.hostBlob).fingerprint }
 
-    private struct Element {
+    struct Element {
         var id: String
         var label: String
         var frame: CGRect
         var isEnabled: Bool
     }
 
-    private struct Drawn {
+    struct Drawn {
         var size: CGSize
+        /// How it looks, without the system parts.
+        var picture: NSBitmapImageRep?
         var elements: [Element]
         func frame(_ id: String) -> CGRect? { elements.first { $0.id == id }?.frame }
     }
@@ -37,14 +39,19 @@ final class CardViewTests: XCTestCase {
 
     /// Draws the card with its own answers to `warningsSeen`, until it is quiet.
     private func draw(_ v: Review?, space: CGFloat = .infinity, said: ((Bool) -> Void)? = nil, change: (inout CardState) -> Void = { _ in }) -> Drawn {
+        let model = CardModel(v, relay: "build-vm", state: state(change: change), words: .mac)
+        let view = ApprovalCardView(model, space: space, actions: CardActions(warningsSeen: { said?($0) }))
+        return Self.draw(view)
+    }
+
+    /// Draws a view in a window that nobody sees, until it is quiet.
+    static func draw(_ view: some View) -> Drawn {
         let app = NSApplication.shared
         // SwiftUI makes its accessibility elements only for a reader.
         _ = app.perform(Selector(("accessibilitySetValue:forAttribute:")), with: true, with: "AXEnhancedUserInterface")
-        let model = CardModel(v, relay: "build-vm", state: state(change: change), words: .mac)
-        let view = ApprovalCardView(model, space: space, actions: CardActions(warningsSeen: { said?($0) })).environment(\.lessMotion, true)
         let window = NSWindow(contentRect: CGRect(x: -20_000, y: -20_000, width: 460, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: view)
+        let host = NSHostingView(rootView: view.environment(\.lessMotion, true))
         window.contentView = host
         window.setContentSize(host.fittingSize)
         window.orderFrontRegardless()
@@ -56,11 +63,13 @@ final class CardViewTests: XCTestCase {
             window.orderOut(nil)
             window.contentView = nil
         }
-        return Drawn(size: host.fittingSize, elements: elements(host, top: window.frame.maxY))
+        let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+        if let picture { host.cacheDisplay(in: host.bounds, to: picture) }
+        return Drawn(size: host.fittingSize, picture: picture, elements: elements(host, top: window.frame.maxY))
     }
 
     /// Every element in the order of a reader. The frames count from the top of the card.
-    private func elements(_ root: NSObject, top: CGFloat) -> [Element] {
+    private static func elements(_ root: NSObject, top: CGFloat) -> [Element] {
         var out: [Element] = []
         func ask(_ e: NSObject, _ name: String, _ getter: String? = nil) -> Any? {
             e.responds(to: Selector((getter ?? name))) ? e.value(forKey: name) : nil
