@@ -109,8 +109,14 @@ struct NoticePage: View {
             }
             if let button {
                 VStack(spacing: Theme.Space.s) {
-                    SheetButton(button, action: run)
-                    SheetButton("Close", .neutral, action: close)
+                    // A push from a stranger is no reason to pair one.
+                    if words == PhoneText.notPaired {
+                        SheetButton("Close", action: close)
+                        SheetButton(button, .neutral, action: run)
+                    } else {
+                        SheetButton(button, action: run)
+                        SheetButton("Close", .neutral, action: close)
+                    }
                 }
             } else {
                 SheetButton("Done", action: close)

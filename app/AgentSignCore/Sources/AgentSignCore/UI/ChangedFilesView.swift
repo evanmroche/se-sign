@@ -5,8 +5,8 @@ import SwiftUI
 /// the file, and always shows the end of its path.
 struct ChangedFilesView: View {
     static let folded = 5
-    /// The most characters of a path before its middle is left out.
-    private static let maxPath = 90
+    /// Something is left out: a file, or the middle of a path.
+    static func folds(_ files: [FileLine]) -> Bool { files.count > folded || files.contains(where: \.isCut) }
     @Environment(\.dynamicTypeSize) private var size
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
     private let files: [FileLine]
@@ -37,7 +37,7 @@ struct ChangedFilesView: View {
                 } else if !files.isEmpty {
                     VStack(alignment: .leading, spacing: Theme.Space.xs) { rows(min(files.count, Self.folded)) }
                 }
-                if !isOpen, files.count > Self.folded {
+                if !isOpen, Self.folds(files) {
                     CardLink(text: CardText.moreFiles(files.count - Self.folded), identifier: "card.files", isFocused: isFocused, action: showAll)
                 }
             }
@@ -57,7 +57,7 @@ struct ChangedFilesView: View {
         if size.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) { symbol(f); word(f) }
-                LongText(FileLine.drawn(isOpen ? f.path : f.short(Self.maxPath))).textRole(.value)
+                path(f)
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -65,7 +65,7 @@ struct ChangedFilesView: View {
                 // Long words stand under the path, so that they take no room from it.
                 let isLong = f.word.count > 17
                 VStack(alignment: .leading, spacing: 0) {
-                    if isOpen { LongText(FileLine.drawn(f.path)).textRole(.value) } else { folded(f) }
+                    path(f)
                     if isLong { word(f) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -74,17 +74,12 @@ struct ChangedFilesView: View {
         }
     }
 
-    /// One line: the first form that fits.
-    private func folded(_ f: FileLine) -> some View {
-        ViewThatFits(in: .horizontal) {
-            ForEach(f.forms.indices, id: \.self) { i in
-                let form = f.forms[i]
-                (Text(verbatim: FileLine.drawn(form.folder)).foregroundColor(Theme.Ink.secondary) + Text(verbatim: FileLine.drawn(form.name)))
-                    .textRole(.value)
-                    // When not even the shortest form fits, it takes two lines.
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+    /// The folder first, on as many lines as it needs.
+    private func path(_ f: FileLine) -> some View {
+        let p = isOpen ? (folder: f.folder, name: f.name) : f.shown
+        // The first mark sets the direction of the whole line.
+        return (Text(verbatim: "\u{200E}" + FileLine.drawn(p.folder)).foregroundColor(Theme.Ink.secondary) + Text(verbatim: FileLine.drawn(p.name)))
+            .textRole(.value).fixedSize(horizontal: false, vertical: true)
     }
 
     private func symbol(_ f: FileLine) -> some View { Icon(f.symbol, .cardRow, color: Theme.Ink.secondary) }

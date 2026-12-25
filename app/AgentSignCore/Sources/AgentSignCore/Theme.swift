@@ -161,7 +161,11 @@ public enum Theme {
         /// The least height of the part of the card that scrolls. With less room, everything
         /// between the header and the footer scrolls.
         public static let cardMiddle: CGFloat = 88
-        public static let resultSymbol: CGFloat = 26, sheetSymbol: CGFloat = 22, approvedMark: CGFloat = 30
+        /// The end of the rows that go on under the footer.
+        public static let scrollFade: CGFloat = 32
+        public static let resultSymbol: CGFloat = 26, sheetSymbol: CGFloat = 22, approvedMark: CGFloat = 25
+        /// The slot of the symbol of a result.
+        public static let resultColumn: CGFloat = 34
         /// Under a result, before its link.
         public static let linkGap: CGFloat = 7
         /// From the hairline of the footer to the first baseline of a result.

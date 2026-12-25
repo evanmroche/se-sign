@@ -127,7 +127,7 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(m.act?.lines, ["Let build-vm log in", "to your servers for 15 min"])
         XCTAssertEqual(m.approve?.text, "Approve for 15 min")
         XCTAssertEqual(m.approve?.spoken, "Approve for 15 minutes")
-        XCTAssertEqual(m.grants[0].rows[1].value.whole, "Until about 00:15")
+        XCTAssertEqual(m.grants[0].rows[0].value.whole, "Until about 00:15")
         XCTAssertEqual(m.grants[3].notice?.sentence, "New logins until about 08:00, on all servers set up for build-vm.")
         XCTAssertEqual(m.checkedTitle, "Set by this Mac")
         for device in [m, card(checks.cert())] {
@@ -273,7 +273,7 @@ final class CardModelTests: XCTestCase {
         let open = card(known) { $0.choices.showDetails = true }
         XCTAssertEqual(open.checked.map(\.label), ["From", "Host", "Host key", "User", "Service"])
         XCTAssertEqual(open.checked[0].second, "Signed with the key of build-vm")
-        XCTAssertEqual(open.claims.map(\.label), ["Agent", "Steps", "ssh command"])
+        XCTAssertEqual(open.claims.map(\.label), ["Agent", "Steps", "ssh line"])
         XCTAssertNil(open.trustLink)
         // An alias in the command is normal: a second line, and no notice.
         let alias = card(checks.login(pins: [fp: "web-01"]))
@@ -313,8 +313,11 @@ final class CardModelTests: XCTestCase {
         }
         XCTAssertNil(from("ops", "0011223344556677").from, "another relay")
         // It is on every other card too, at every time of an SSH access, and on a refused one.
-        for g in card(checks.cert()).grants { XCTAssertEqual(g.rows.first?.value.whole, "dev on build-vm") }
-        XCTAssertNil(card(checks.cert()).from)
+        for time in checks.cert().durations {
+            let m = card(checks.cert()) { $0.choices.pick(time) }
+            XCTAssertEqual(m.from?.value.whole, "dev on build-vm")
+            XCTAssertEqual(m.sessionsLine, "Open sessions can stay longer. The server decides.")
+        }
         XCTAssertEqual(card(checks.login { $0.binds = [] }).checked.map(\.label), ["From"])
         XCTAssertEqual(card(checks.git(Data("hi".utf8))).from?.value.whole, "dev on build-vm")
     }
@@ -419,11 +422,11 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(m.notices.map(\.fact), ["This login opens more than a command"])
         XCTAssertEqual(m.notices[0].sentence, "A proxy that sends other traffic through the server. A connection that can stay open. More commands can use it, and you are not asked again.")
         XCTAssertEqual(m.claims.map(\.label), ["Command", "Agent"])
-        XCTAssertEqual(m.claims[0].value.text, "Not clear. Show details")
-        XCTAssertFalse(m.claims[0].mono)
+        XCTAssertEqual(m.claims[0].value.text, "ssh -M -D 1080 server uptime", "a line that is not clear shows as it is")
+        XCTAssertTrue(m.claims[0].mono)
         let open = card(checks.login(pins: [fp: "server"]) { $0.caller?.cmdline = "ssh -M -D 1080 server uptime" }) { $0.choices.showDetails = true }
-        XCTAssertEqual(open.claims.first?.value.text, "Not clear")
-        XCTAssertEqual(open.claims.last?.value.text, "ssh -M -D 1080 server uptime")
+        XCTAssertEqual(open.claims.first?.value.text, "ssh -M -D 1080 server uptime")
+        XCTAssertFalse(open.claims.contains { $0.label == "ssh line" }, "it is there already")
     }
 
     func testTheCommandOnTheCard() {
@@ -434,7 +437,7 @@ final class CardModelTests: XCTestCase {
         XCTAssertTrue(m.claims[0].mono)
         XCTAssertEqual(m.level, .routine)
         XCTAssertEqual(ClaimGroup.spoken(m.claims[0], isOpen: false), "Reported: Command, true # fine ↵ rm -rf /srv")
-        XCTAssertEqual(card(v) { $0.choices.showDetails = true }.claims.map(\.label), ["Command", "Agent", "Steps", "ssh command"])
+        XCTAssertEqual(card(v) { $0.choices.showDetails = true }.claims.map(\.label), ["Command", "Agent", "Steps", "ssh line"])
         // A long command is whole in the model, and the order is the same with a host that differs.
         let long = "echo " + String(repeating: "word ", count: 500) + "END"
         let other = card(checks.login { $0.caller?.cmdline = "ssh other \(long)" })
@@ -452,7 +455,7 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(card(v).claims.map(\.label), ["Program"])
         XCTAssertTrue(card(v).hasDetails)
         let open = card(v) { $0.choices.showDetails = true }
-        XCTAssertEqual(open.claims.map(\.label), ["Program", "Steps", "ssh command"])
+        XCTAssertEqual(open.claims.map(\.label), ["Program", "Steps", "ssh line"])
         XCTAssertEqual(open.claims[1].steps?.programs.map(\.text), chain.reversed())
         XCTAssertEqual(card(checks.login(pins: [fp: "server"]) { $0.caller = nil }) { $0.choices.showDetails = true }.claims, [])
         // A relay cannot fill the card with programs.
@@ -478,14 +481,23 @@ final class CardModelTests: XCTestCase {
         // Nothing that changes the text around it is drawn, and a cut has its mark.
         XCTAssertEqual(line("src/\u{202E}gpj.exe", nil, .file).path, "src/\u{FFFD}gpj.exe")
         XCTAssertEqual(line("a\nHost: ok", nil, .file).path, "a\u{FFFD}Host: ok")
-        for path in [String(repeating: "folder/", count: 30) + "the-end.swift", String(repeating: "n", count: 300) + "THEEND", "a/" + String(repeating: "x y", count: 100) + "THEEND"] {
+        // A path up to the limit is whole. A longer one has its first folder and its name.
+        let github = line(".github/workflows/x.yml", nil, .file)
+        XCTAssertFalse(github.isCut)
+        XCTAssertEqual(github.shown.folder + github.shown.name, ".github/workflows/x.yml")
+        let edge = "a/" + String(repeating: "b", count: 198), long = ".github/" + String(repeating: "folder/", count: 30) + "the-end.yml"
+        XCTAssertEqual(line(edge, nil, .file).shown.name.count, 198)
+        XCTAssertTrue(line(long, nil, .file).isCut)
+        XCTAssertEqual(line(long, nil, .file).shown.folder, ".github/…/")
+        XCTAssertEqual(line(long, nil, .file).shown.name, "the-end.yml")
+        for path in [String(repeating: "n", count: 300) + "THEEND", String(repeating: "f", count: 5000) + "/" + String(repeating: "x y", count: 100) + "THEEND"] {
             let l = line(path, nil, .file)
-            for f in l.forms { XCTAssertTrue((f.folder + f.name) == path || ((f.folder + f.name).contains("…") && path.hasSuffix(String(f.name.suffix(5)))), f.name) }
-            XCTAssertLessThanOrEqual(l.forms.map { $0.folder.count + $0.name.count }.min()!, 16)
-            XCTAssertLessThanOrEqual(l.short(90).count, 92)
-            XCTAssertEqual(l.short(90).suffix(5), path.suffix(5))
+            XCTAssertTrue(l.shown.name.contains("…") && l.shown.name.hasSuffix("THEEND"))
+            XCTAssertLessThan(l.shown.folder.count + l.shown.name.count, 190)
         }
-        XCTAssertEqual(line("a.b", nil, .file).forms.count, 2, "a short name has no shorter form than itself")
+        // Each part keeps its place, whatever its letters are.
+        XCTAssertEqual(FileLine.drawn("src/a.b"), "src/\u{200B}a.b")
+        XCTAssertEqual(FileLine.drawn("المؤقت/x.swift"), "\u{2066}المؤقت\u{2069}/\u{200B}\u{2066}x.swift\u{2069}")
     }
 
     func testTheFilesOfACommit() throws {
@@ -531,8 +543,9 @@ final class CardModelTests: XCTestCase {
 
     /// The memory of the pin decides between a row in the details and a notice.
     func testHostCheck() {
-        func review(_ info: PinInfo?) -> Review {
-            let r = core.request(key: "login", data: core.userAuth(session: checks.session), publicKey: core.loginBlob, binds: [core.bind(session: checks.session)])
+        func review(_ info: PinInfo?, names: Bool = false) -> Review {
+            let data = core.userAuth(session: checks.session, hostbound: names ? core.hostBlob : nil)
+            let r = core.request(key: "login", data: data, publicKey: core.loginBlob, binds: [core.bind(session: checks.session)])
             var c = core.context(pins: [fp: "web-01"])
             c.pinInfo = info.map { [fp: $0] } ?? [:]
             return Checks.review(r, relay: core.relay, context: c)
@@ -541,12 +554,17 @@ final class CardModelTests: XCTestCase {
             let m = card(review(info))
             XCTAssertEqual(m.level, .routine)
             XCTAssertFalse(m.checked.contains { $0.label == "Host check" })
+            XCTAssertEqual(m.checked[1].second, "You trust this key, but this login does not name it")
             XCTAssertTrue(card(review(info)) { $0.choices.showDetails = true }.checked.contains { $0.label == "Host check" })
         }
         let changed = card(review(PinInfo(trusted: Date(timeIntervalSince1970: 0), namedHostKey: true)))
         XCTAssertEqual(changed.notices.map(\.fact), ["This login does not name the host key"])
         XCTAssertFalse(changed.checked.contains { $0.label == "Host check" })
-        let r = review(PinInfo(trusted: Date(timeIntervalSince1970: 0)))
+        for on in [false, true] {
+            let m = card(review(PinInfo(namedHostKey: true))) { $0.choices.showDetails = on }
+            XCTAssertFalse(m.checked.contains { $0.second?.hasPrefix("Matches") == true }, "it would say the opposite of the notice")
+        }
+        let r = review(PinInfo(trusted: Date(timeIntervalSince1970: 0)), names: true)
         let same = core.request(key: "login", data: core.userAuth(session: checks.session), publicKey: core.loginBlob, binds: [core.bind(session: checks.session)])
         XCTAssertEqual(same.caller?.cmdline, "ssh server")
         var v = r
@@ -615,6 +633,24 @@ final class CardModelTests: XCTestCase {
 
     // MARK: Phases
 
+    /// A text says what to do with a button that is there.
+    func testEachTroubleNamesItsButton() {
+        let v = checks.login(pins: [fp: "web-01"])
+        let all: [SignTrouble] = [.lockout, .notSetUp, .keyDead, .keyMissing("git"), .macUnavailable, .noTouch, .agentUnreachable, .agentFailed("x"),
+                                  .noLibrary(path: "/x"), .notAccepted, .relayRenamed(to: "b"), .clockAhead, .other("x")]
+        for w in [DeviceWords.iPhone, .mac] {
+            for t in all {
+                let m = card(v, .signFailed(t), w), text = m.footer.result?.words.sentence ?? "", actions = m.footer.buttons.map(\.action)
+                XCTAssertEqual(actions.first, .deny)
+                if text.contains("ry again") { XCTAssertTrue(actions.contains(.tryAgain), "\(t)") }
+                if text.contains("System Settings") { XCTAssertTrue(actions.contains(.openSettings), "\(t)") }
+                if w.isMac { XCTAssertFalse(text.contains("passcode"), text) }
+            }
+        }
+        XCTAssertEqual(card(v, .signFailed(.notSetUp), .mac).footer.buttons.last?.text, "Open System Settings")
+        XCTAssertEqual(card(v, .signFailed(.notSetUp)).footer.buttons.last?.action, .tryAgain, "an iPhone app cannot open that page")
+    }
+
     func testFooters() {
         let v = checks.login(pins: [fp: "web-01"])
         func words(_ p: RequestPhase, _ w: DeviceWords = .iPhone, _ v: Review? = nil, change: (inout CardState) -> Void = { _ in }) -> [String?] {
@@ -625,12 +661,12 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(words(.loadFailed(.noAnswer(after: 5))), ["Cannot reach build-vm", "No answer in 5 seconds. The request can still be open."])
         XCTAssertEqual(words(.waitingForOwner(.biometry)), ["Look at the iPhone", "Face ID signs this login. 48 s left"])
         XCTAssertEqual(words(.waitingForOwner(.biometry), .mac), ["Use Touch ID", "48 s left"])
-        XCTAssertEqual(words(.approved), ["Approved", "build-vm can log in to web-01."])
+        XCTAssertEqual(words(.approved), ["Approved", nil])
         XCTAssertEqual(words(.approved, .iPhone, checks.git(checks.commit())), ["Approved", "The commit is signed."])
         XCTAssertEqual(words(.approved, .iPhone, checks.cert()) { $0.accessUntil = Date(timeIntervalSince1970: 900) },
-                       ["Approved until 00:15", "New logins until then. Open sessions can stay longer."])
+                       ["Approved", "New logins until 00:15."])
         XCTAssertEqual(words(.approved, .mac, checks.cert("yk-ca")) { $0.accessUntil = Date(timeIntervalSince1970: 900) },
-                       ["Approved until 00:15", "New logins until then. Open sessions can stay longer."])
+                       ["Approved", "New logins until 00:15."])
         XCTAssertEqual(words(.tooLate(by: "mac-desk")), ["Too late: approved on mac-desk", "The signature was already sent."])
         XCTAssertEqual(words(.elsewhere(.deny, on: "mac\u{202E}")), ["Denied on another device", nil])
         XCTAssertEqual(words(.elsewhere(.deny, on: "Ada’s Mac mini")), ["Denied on Ada’s Mac mini", nil])
@@ -689,8 +725,49 @@ final class CardModelTests: XCTestCase {
     func testTheEndHasNoSwitchAndNoTimes() {
         for p in CardTextTests.phases where p.isEnd {
             XCTAssertTrue(card(checks.login(), p).notices.allSatisfy { $0.toggle == nil }, "\(p)")
-            XCTAssertTrue(card(checks.cert(), p).times.allSatisfy { !$0.isEnabled }, "\(p)")
+            let m = card(checks.cert(), p)
+            XCTAssertTrue(m.times.isEmpty && m.grants.isEmpty && m.sessionsLine == nil, "\(p)")
         }
+        // The history still says where.
+        let e = HistoryEntry(date: Date(), checks.cert(), request: core.request(key: "ssh-ca", data: Data(), publicKey: Data()), relay: core.relay, result: .approved,
+                             asked: Date(), granted: 900, words: .iPhone, state: state(.approved))
+        guard case .request(let q) = e.content else { return XCTFail("no request") }
+        XCTAssertTrue(q.checked.contains { $0.label == "Where" })
+    }
+
+    /// A name over 200 characters is like a long subject: a notice, and no Approve before it was opened.
+    func testALongNameMustBeOpened() {
+        let edge = String(repeating: "n", count: 194), who = " <a@x> 1 +0000"
+        XCTAssertEqual(card(checks.git(checks.commit(author: edge + who))).level, .routine)
+        let long = "\(edge)n\(who)", tag = "object \(checks.objectID)\ntype commit\ntag v1\ntagger \(long)\n\nx\n"
+        for (v, label) in [(checks.git(checks.commit(author: long)), "Author"), (checks.git(tag), "Tagger"),
+                           (checks.git(checks.commit(author: "Ada" + who, committer: long)), "Committer")] {
+            let m = card(v)
+            XCTAssertTrue(m.notices.map(\.fact).contains("Long \(label.lowercased()) name: 201 characters"), "\(m.notices)")
+            XCTAssertEqual(m.approve?.isReady, false)
+            XCTAssertEqual(m.footer.right, "Read the \(label.lowercased()) name first")
+            XCTAssertEqual(card(v) { $0.choices.opened.insert(.checked(label)) }.approve?.isReady, true)
+            XCTAssertEqual(card(v) { $0.choices.showDetails = true }.approve?.isReady, true)
+        }
+    }
+
+    /// The times of an SSH access, and that a session can stay open, must be seen before Approve.
+    func testTheTimesMustBeSeen() {
+        let m = card(checks.cert()) { $0.choices.warningsSeen = false }
+        XCTAssertEqual(m.approve?.isReady, false)
+        XCTAssertEqual(m.footer.right, "Scroll to see all")
+        XCTAssertEqual(card(checks.cert()) { $0.choices.warningsSeen = false; $0.choices.pick(28800) }.footer.right, "Read the warning first")
+    }
+
+    func testPilesOfAccents() {
+        let four = "a\u{300}\u{301}\u{323}\u{324}", pile = four + String(repeating: "\u{304}", count: 50)
+        XCTAssertEqual(ShownText.oneLine(four), four)
+        XCTAssertEqual(ShownText.oneLine(pile + "b"), four + "\u{FFFD}b")
+        XCTAssertEqual(ShownText.clean(pile), four + "\u{FFFD}")
+        for text in ["Tiếng Việt", "שָׁלוֹם", "ที่นี่", "नमस्ते", "\u{26A0}\u{FE0F}", "👩‍🔬"] { XCTAssertEqual(ShownText.withoutPiles(text).text, text) }
+        let m = card(checks.git(checks.commit("Fix \(pile)\n")))
+        XCTAssertEqual(m.notices.map(\.fact), ["Hidden characters in the message"])
+        XCTAssertEqual(m.act?.subject?.drawn, "“Fix \(four)\u{FFFD}”")
     }
 
     // MARK: The desk

@@ -31,11 +31,42 @@ enum ShownText {
         return next == s.endIndex || s[next] != "\u{20E3}"
     }
 
+    /// The most accents on one letter, and on one side of it. More of them print over the lines above and below.
+    /// Vietnamese needs 2 above a letter, and Hebrew needs 3 on different sides.
+    static let maxAccents = 4, maxOnOneSide = 2
+
+    /// The text with each longer pile of accents cut, and U+FFFD in place of the rest. `cut`: how many are gone.
+    static func withoutPiles(_ text: String) -> (text: String, cut: Int) {
+        if text.utf8.allSatisfy({ $0 < 0x80 }) { return (text, 0) }
+        var out = String.UnicodeScalarView(), pile: [Unicode.CanonicalCombiningClass] = [], isFull = false, cut = 0
+        for u in text.unicodeScalars {
+            switch u.properties.generalCategory {
+            // `hides` looks at the variation selectors.
+            case .nonspacingMark where !isSelector(u), .enclosingMark where !isSelector(u):
+                let side = u.properties.canonicalCombiningClass
+                // Marks of the class 0 do not stack by rule, so only the first limit counts for them.
+                if !isFull, pile.count < maxAccents, side == .notReordered || pile.filter({ $0 == side }).count < maxOnOneSide {
+                    pile.append(side)
+                    out.append(u)
+                    continue
+                }
+                cut += 1
+                if !isFull { out.append("\u{FFFD}") }
+                isFull = true
+            default:
+                pile = []
+                isFull = false
+                out.append(u)
+            }
+        }
+        return cut == 0 ? (text, 0) : (String(out), cut)
+    }
+
     /// One line of at most `max` characters: hidden characters, newlines, and tabs become U+FFFD.
     /// Text that is too long loses its end, or its start with `keepEnd` (a path ends with the
     /// folder that names the repo).
     static func clean(_ text: String, max: Int = 200, keepEnd: Bool = false) -> String {
-        let s = text.unicodeScalars
+        let s = withoutPiles(text).text.unicodeScalars
         let from = keepEnd ? s.index(s.endIndex, offsetBy: -max, limitedBy: s.startIndex) ?? s.startIndex : s.startIndex
         let to = keepEnd ? s.endIndex : s.index(s.startIndex, offsetBy: max, limitedBy: s.endIndex) ?? s.endIndex
         var out = String.UnicodeScalarView()
@@ -67,7 +98,7 @@ enum ShownText {
 
     private static func drawn(_ text: String, keepIndent: Bool) -> String {
         if isDrawnAsIs(text) { return text }
-        let s = text.unicodeScalars
+        let s = withoutPiles(text).text.unicodeScalars
         var out = String.UnicodeScalarView()
         var spaces = 0, start = true
         func flush() {
@@ -102,7 +133,7 @@ enum ShownText {
 
     /// The first `max` characters, and how many are left out. Hidden characters become U+FFFD.
     static func clip(_ text: String, max: Int) -> String {
-        let s = text.unicodeScalars
+        let s = withoutPiles(text).text.unicodeScalars
         let to = s.index(s.startIndex, offsetBy: max, limitedBy: s.endIndex) ?? s.endIndex
         var shown = String.UnicodeScalarView()
         for i in s[..<to].indices { shown.append(hides(s, i) ? "\u{FFFD}" : s[i]) }

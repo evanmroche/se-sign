@@ -44,7 +44,7 @@ final class UntrustedInputTests: XCTestCase {
     }
 
     func testOtherTextOfARequest() {
-        XCTAssertEqual(CardText.refusal(.namespace(odd), relay: "vm", .mac).sentence, "It asks for a signature for something else.")
+        XCTAssertEqual(CardText.refusal(.namespace(odd), relay: "vm", .mac).sentence, "Agent Sign signs only for git.")
         for why in [Refusal.namespace(odd), .hash(odd), .renamed(odd)] { XCTAssertFalse(why.technical.contains("Checked"), why.technical) }
         let login = checks.login(user: "root:\(odd)")
         XCTAssertFalse(texts(card(login)).contains("Checked"), texts(card(login)))

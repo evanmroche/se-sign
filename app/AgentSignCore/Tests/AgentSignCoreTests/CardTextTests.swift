@@ -50,9 +50,10 @@ final class CardTextTests: XCTestCase {
                        Words(.danger, "Refused: the message does not match", "The text sent for you to read is not what would be signed."))
         XCTAssertEqual(CardText.refusal(.revoked(file: "~/.ssh/known_hosts"), relay: relay, .mac),
                        Words(.danger, "Refused: this Mac marks the host key as revoked",
-                             "A line in ~/.ssh/known_hosts says that this key must not be used. ssh refuses it too."))
+                             "A line in ~/.ssh/known_hosts says that this key must not be used."))
         XCTAssertEqual(CardText.refusal(.unknownKey, relay: relay, .mac).fact, "Refused: this key is not on this Mac")
-        XCTAssertEqual(CardText.refusal(.other("Something new"), relay: relay, .iPhone), Words(.danger, "Refused: Something new"))
+        XCTAssertEqual(CardText.refusal(.other("Something new"), relay: relay, .iPhone), 
+                       Words(.danger, "Refused: this app does not know the reason", "Update Agent Sign on this iPhone."))
     }
 
     /// The start value of a review must not look like a reason that was found.
@@ -194,7 +195,7 @@ final class CardTextTests: XCTestCase {
         XCTAssertEqual(CardText.banner(v, ended: .elsewhere(.approve, on: "mac-desk")), .init("SSH login: approved on mac-desk", "Nothing to do.", quiet: true))
         XCTAssertEqual(CardText.banner(v, ended: .elsewhere(.deny, on: "mac-desk")), .init("SSH login: denied on mac-desk", "Nothing to do.", quiet: true))
         XCTAssertEqual(CardText.banner(v, ended: .expired), .init("SSH login: expired", "Nobody answered. Nothing was signed.", quiet: true))
-        for b in [CardText.Banner.unpaired, .empty, .unknownPush, .over] { XCTAssertTrue(b.quiet, b.body) }
+        for b in [CardText.Banner.unpaired, .empty, .over] { XCTAssertTrue(b.quiet, b.body) }
         for b in [CardText.Banner.raw, .noFetch(relay: "r"), .timeout(relay: "r")] { XCTAssertFalse(b.quiet, b.body) }
     }
 

@@ -26,22 +26,27 @@ public struct FileLine: Equatable, Sendable {
         return "\(s.prefix(max - 1 - end))…\(s.suffix(end))"
     }
 
-    /// The path in at most about `max` characters. The folder loses its middle first.
-    func short(_ max: Int) -> String {
-        guard path.count > max else { return path }
-        let room = max - name.count
-        return room >= 12 ? Self.short(folder, max: room) + name : (folder.isEmpty ? "" : "…/") + Self.short(name, max: max)
+    /// The most characters of a path that the card shows at once. A shorter one is never cut: the folder can be
+    /// the important part, such as `.github/workflows/`.
+    static let maxPath = 200
+    public var isCut: Bool { path.count > Self.maxPath }
+
+    /// The folder and the name as the card first draws them. A cut one always has the first folder and the name.
+    var shown: (folder: String, name: String) {
+        guard isCut else { return (folder, name) }
+        let first = folder.prefix { $0 != "/" }
+        return (folder.isEmpty ? "" : Self.short(String(first), max: 60) + (folder.count > first.count + 1 ? "/…/" : "/"), Self.short(name, max: 120))
     }
 
-    /// The path on one line, from the whole one to ever shorter ones.
-    var forms: [(folder: String, name: String)] {
-        let start = folder.isEmpty ? "" : "…/"
-        return [(folder, name)] + [44, 34, 26, 18, 12].filter { $0 < folder.count }.map { (Self.short(folder, max: $0), name) }
-            + [(start, name)] + [44, 36, 30, 24, 18, 12].filter { $0 < name.count }.map { (start, Self.short(name, max: $0)) }
+    /// For drawing only. Each part of the path keeps its place from left to right, whatever its letters are, and a
+    /// line breaks after a slash first.
+    static func drawn(_ s: String) -> String {
+        let isPlain = s.utf8.allSatisfy { $0 < 0x80 }
+        return s.split(separator: "/", omittingEmptySubsequences: false).map { part in
+            let p = LongText.breakable(String(part), over: 20)
+            return isPlain || part.isEmpty ? p : "\u{2066}\(p)\u{2069}"
+        }.joined(separator: "/\u{200B}")
     }
-
-    /// For drawing only: a letter that is written from right to left must not move the other parts.
-    static func drawn(_ s: String) -> String { s.utf8.allSatisfy { $0 < 0x80 } ? s : "\u{200E}\u{2068}\(s)\u{2069}" }
 
     /// Every fact that git signs about the file, in words. A file that can now run says so.
     private static func look(_ f: ChangedFile) -> (String, Symbols) {

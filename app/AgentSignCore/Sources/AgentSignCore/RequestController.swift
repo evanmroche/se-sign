@@ -202,7 +202,7 @@ public final class RequestController: ObservableObject {
             state.phase = .loading
             lastAsked = .distantPast
             tick()
-        case .unlock, .openApp, .copyPath: onAction?(action)
+        case .unlock, .openApp, .openSettings, .copyPath: onAction?(action)
         }
     }
 

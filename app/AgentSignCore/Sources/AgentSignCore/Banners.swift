@@ -16,7 +16,7 @@ public enum PushStep: Equatable {
         case .request(let relay, let rid, _): self = .fetch(relay, rid: rid)
         case .ended: self = .show(.over, card: false)
         // Only a paired relay can put its own text on the screen.
-        case .unknown: self = sealed ? .show(.unknownPush, card: false) : .show(.unpaired, card: true)
+        case .unknown: self = sealed ? .show(.unpaired, card: false) : .show(.unpaired, card: true)
         case .empty: self = .show(.empty, card: false)
         case .unreadable: self = .keep
         }

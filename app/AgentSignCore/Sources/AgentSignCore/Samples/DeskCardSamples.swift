@@ -88,7 +88,7 @@ final class DeskCardSamples: SampleSet {
             },
             Sample("desk.card.scene.light") { Scene(isTerminal: false) { DeskSample(LoginCardSamples.unknown(), left: 54).view } },
             Sample("desk.card.scene.dark") { Scene(isTerminal: true) { DeskSample(commit()).view } },
-            sample("refused.revoked", ends: ["ssh refuses it too"]) { DeskSample(Self.revoked(), .refused, left: 50, keyboard: true) },
+            sample("refused.revoked", ends: ["must not be used"]) { DeskSample(Self.revoked(), .refused, left: 50, keyboard: true) },
             sample("card.login.unread", ends: ["on the server first"]) {
                 var v = LoginCardSamples.unknown()
                 if case .login(var f)? = v.facts {
@@ -121,7 +121,7 @@ final class DeskPINSamples: SampleSet {
             sample(id, ends: ends) { DeskSample(DeskCardSamples.commit(), .pin(step), left: left, keyboard: true) }
         }
         return [
-            pin("pin.first", .first, ends: ["then you touch it", "esc"]),
+            pin("pin.first", .first, ends: ["esc"]),
             pin("pin.reload", .reload, left: 31, ends: ["can have forgotten its PIN"]),
             pin("pin.wrong", .wrong, ends: ["locks after 3 wrong PINs"]),
             sample("pin.danger", ends: ["on your iPhone too"]) {
@@ -144,8 +144,8 @@ final class DeskPhaseSamples: SampleSet {
             sample("phase.waiting.touchid", ends: ["34 s left"]) { DeskSample(login(), .waitingForOwner(.biometry), left: 34) },
             sample("phase.waiting.password", ends: ["34 s left"]) { DeskSample(commit(), .waitingForOwner(.password), left: 34) },
             sample("phase.failed.notouch", ends: ["18 s left"]) { DeskSample(login(), .signFailed(.noTouch), left: 18) },
-            failed("phase.failed.macunavailable", .macUnavailable, with: .biometry, ends: ["open its lid"]),
-            failed("phase.failed.agent", .agentUnreachable, ends: ["run yk-load"]),
+            failed("phase.failed.macunavailable", .macUnavailable, with: .biometry, ends: ["Then try again"]),
+            failed("phase.failed.agent", .agentUnreachable, ends: ["Then try again"]),
             failed("phase.failed.library", .noLibrary(path: "/usr/local/lib/libykcs11.dylib"), ends: ["libykcs11"]),
         ]
     }

@@ -165,7 +165,9 @@ final class CardViewTests: XCTestCase {
         XCTAssertEqual(said(amber, .infinity), true)
         XCTAssertEqual(said(amber, 260), false)
         XCTAssertEqual(said(checks.login(user: "a b"), 260), false, "the last notice has no switch")
-        XCTAssertEqual(said(checks.login(), 260), true)
+        XCTAssertEqual(said(checks.login(), 260), false, "also with a switch")
+        XCTAssertEqual(said(checks.cert(), 260), false, "the times")
+        XCTAssertEqual(said(checks.cert(), .infinity), true)
         XCTAssertEqual(said(checks.login(pins: [fingerprint: "web-01"]), 200), true, "no notice")
     }
 

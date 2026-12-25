@@ -16,6 +16,15 @@ public struct NoticeBlock: View {
     private let focused: CardControl?
     private let set: (Danger, Bool) -> Void
 
+    /// It takes the height that there is.
+    var fillsHeight = false
+
+    func filling() -> Self {
+        var n = self
+        n.fillsHeight = true
+        return n
+    }
+
     public init(_ items: [CardModel.NoticeItem], firstSwitch: Int = 1, focused: CardControl? = nil, set: @escaping (Danger, Bool) -> Void) {
         self.items = items
         self.firstSwitch = firstSwitch
@@ -39,7 +48,7 @@ public struct NoticeBlock: View {
         .padding(.horizontal, Theme.Space.m)
         .padding(.top, Theme.Space.s)
         .padding(.bottom, items.last?.toggle == nil ? Theme.Space.s : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
         .background(items.contains { $0.level >= .high } ? Theme.Tint.danger : Theme.Tint.warning,
                     in: RoundedRectangle(cornerRadius: Theme.Radius.block, style: .continuous))
     }
@@ -58,6 +67,7 @@ public struct NoticeBlock: View {
                         NameText(s).textRole(.value)
                     }
                 }
+                if let advice = n.advice { NameText(advice).textRole(.value) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
