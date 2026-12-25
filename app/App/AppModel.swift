@@ -36,9 +36,6 @@ struct AppNotice {
     var button: HomeStatus.Button?
 }
 
-/// The pages that a status or a notice can open.
-enum AppPage: Hashable { case key(String), relay(String), relays, versions, demo }
-
 /// The state of the app. The relays are in `engine`, the keys in `keys`, and what opens over the home
 /// screen in `screens`. A view reads `home(at:)` and calls the actions.
 @MainActor
@@ -53,7 +50,9 @@ final class AppModel: ObservableObject {
     /// Nil: iOS did not say yet.
     @Published var notices: NoticeSettings?
     @Published var screens = ScreenQueue<AppSheet, AppNotice>()
-    @Published var path: [AppPage] = []
+    @Published var path: [Route] = []
+    /// Opens the demo. Nil: this build has none, so no button offers it.
+    var openDemo: (() -> Void)?
 
     /// The cards that the owner closed with no answer. They do not open again by themselves.
     var closedCards: Set<String> = []
@@ -134,7 +133,7 @@ final class AppModel: ObservableObject {
         case .makeKeys: Task { await makeMissingKeys() }
         case .showKey(let name): path = [.key(name)]
         case .pair: path = [.relays]
-        case .tryDemo: path = [.demo]
+        case .tryDemo: openDemo?()
         case .updateHelp, .showVersions: path = [.versions]
         case .openTestFlight: open("itms-beta://")
         case .openAppStore: open("itms-apps://apps.apple.com")

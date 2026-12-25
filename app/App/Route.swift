@@ -1,0 +1,51 @@
+import AgentSignCore
+import SwiftUI
+
+/// The pages that open over the home screen. `AppModel.path` holds the open ones.
+enum Route: Hashable {
+    /// A relay, by its rk.
+    case relay(String)
+    /// A key, by its raw name.
+    case key(String)
+    case hosts
+    /// A trusted host, by its name (`HostsModel.Row.id`).
+    case host(String)
+    case history
+    /// An entry of the history.
+    case entry(UUID)
+    /// The history of one relay, by its rk.
+    case requests(String)
+    case unexpected(Unexpected)
+    case settings, versions, serverSetup
+    /// Every relay and its banners.
+    case relays
+
+    /// The request that the owner did not expect.
+    enum Unexpected: Hashable {
+        case entry(UUID)
+        /// From a card or an SSH access, which know only the request.
+        case request(rk: String, rid: String)
+    }
+}
+
+/// The one list of what each route shows.
+struct RoutePage: View {
+    let route: Route
+
+    var body: some View {
+        switch route {
+        case .relay(let rk): Text(rk)
+        case .key(let name): Text(name)
+        case .hosts: Text("Trusted hosts")
+        case .host(let name): Text(name)
+        case .history: Text("History")
+        case .entry: Text("Request")
+        case .requests: Text("Requests")
+        case .unexpected: Text("You did not expect this request")
+        case .settings: Text("Settings")
+        case .versions: Text("Versions")
+        case .serverSetup: Text("Set up a server")
+        case .relays: Text("Relays")
+        }
+    }
+}
