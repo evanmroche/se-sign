@@ -7,11 +7,11 @@ import SwiftUI
 
 /// A sentence of ours that can hold the name of a relay or a host. The name does not break at its
 /// hyphen. VoiceOver gets the real text.
-struct NameText: View {
+public struct NameText: View {
     let text: String
-    init(_ text: String) { self.text = text }
+    public init(_ text: String) { self.text = text }
 
-    var body: some View {
+    public var body: some View {
         Text(verbatim: Theme.drawnName(text))
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text(verbatim: text))
@@ -251,11 +251,11 @@ private struct RowBody: View {
 
 /// A fingerprint or a hash, in lines of a fixed length. Left alone, the text system breaks it with a
 /// hyphen that is not in it.
-struct MachineText: View {
+public struct MachineText: View {
     let value: String
-    init(_ value: String) { self.value = value }
+    public init(_ value: String) { self.value = value }
 
-    var body: some View {
+    public var body: some View {
         // In large text a line has no room, so it may break after each character.
         ViewThatFits(in: .horizontal) {
             Text(verbatim: Self.lines(value))

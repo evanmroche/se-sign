@@ -91,15 +91,104 @@ final class FleetSnapshotTests: XCTestCase {
         try store.savePins(["SHA256:b": "web", "SHA256:a": "web", "SHA256:c": "db"])
         let state = DeskState(store: store)
         XCTAssertEqual(state.model.snapshot.hosts.map(\.id), ["SHA256:c", "SHA256:a", "SHA256:b"])
-        state.record([], reachable: [:])
+        state.record(reachable: [:])
         var changes = 0
         let watch = state.model.objectWillChange.sink { changes += 1 }
         defer { watch.cancel() }
-        state.record([], reachable: [:])
+        state.record(reachable: [:])
         XCTAssertEqual(changes, 0, "a poll with no news must not draw the window again")
-        state.record((1...60).map { DeskEvent("vm login \"\($0)\": denied", .denied) } + [DeskEvent("vm presence")], reachable: [:])
-        XCTAssertEqual(state.model.snapshot.recent.count, DeskSnapshot.maxRecent)
-        XCTAssertEqual(state.model.snapshot.recent.last?.summary, "\"60\": denied")
+    }
+
+    // MARK: What the desk remembers
+
+    private func settle(_ what: String, _ ok: () -> Bool) async throws {
+        for _ in 0..<500 where !ok() { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(ok(), what)
+    }
+
+    func testTheSnapshotShowsWhatIsStored() async throws {
+        let store = DeskStore(dir: dir), fp = "SHA256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE", now = Date()
+        var relay = Relay(name: "vm", url: URL(string: "https://vm.test")!, key: Data(repeating: 7, count: 32).base64URL)
+        relay.device = "mac-desk"
+        try store.saveRelays([relay])
+        try store.saveKeys([.init(name: "mac-git", line: "x", source: .enclave, protection: .touchID, biometry: "old")])
+        try store.updateData {
+            $0.relays[relay.rk] = RelayRecord(lastAnswer: now, fault: RelayFault(RelayError("unauthorized", status: 401), at: now), sentKeys: ["mac-git": "x"])
+            $0.access = [OpenAccess(id: "a", relay: "vm", rk: relay.rk, key: "yk-ca", until: now + 60),
+                         OpenAccess(id: "over", relay: "vm", rk: relay.rk, key: "yk-ca", until: now - 1)]
+        }
+        Biometry.read = { "new" }
+        defer { Biometry.read = { Biometry.state(of: .init()) } }
+        let state = DeskState(store: store), model = state.model
+        var s: DeskSnapshot { model.snapshot }
+        XCTAssertEqual(s.relays[0].lastAnswer, now)
+        XCTAssertFalse(s.relays[0].unpaired, "not asked yet")
+        state.record(reachable: [relay.rk: false])
+        XCTAssertTrue(s.relays[0].unpaired)
+        XCTAssertEqual(s.relays[0].problem, "unauthorized")
+        XCTAssertEqual(s.relays[0].unsentKeys, [])
+        XCTAssertEqual(s.relays[0].device, "mac-desk")
+        state.record(reachable: [relay.rk: true])
+        XCTAssertNil(s.relays[0].problem)
+        XCTAssertNil(s.relays[0].lastAnswer, "it changes with each poll, so only for a relay that is away")
+        XCTAssertEqual(s.access.map(\.id), ["a"])
+        XCTAssertNil(s.unreadableFile)
+        try await settle("a dead key") { s.keys.first?.dead == true }
+
+        XCTAssertNil(model.actions.trustHost(fp, "db-01", "vm"))
+        XCTAssertNotNil(model.actions.trustHost("SHA256:x", "db-01", nil))
+        XCTAssertNotNil(s.hosts.first?.trusted)
+        XCTAssertNotNil(model.actions.renameHost([fp], "a b"))
+        XCTAssertNil(model.actions.renameHost([fp], "db-02"))
+        XCTAssertEqual(s.hosts.map(\.name), ["db-02"])
+        XCTAssertNil(model.actions.removeHost([fp]))
+        XCTAssertEqual(s.hosts, [])
+        XCTAssertNotNil(model.actions.setDeviceName(""))
+        XCTAssertNil(model.actions.setDeviceName("Mac mini"))
+        XCTAssertEqual(s.device, "Mac mini")
+        try await settle("the history") {
+            state.refresh()
+            return s.history.map(\.content) == [.event(.removedHost, "db-02"), .event(.trusted, "db-01")]
+        }
+        XCTAssertTrue(model.actions.exportHistory().contains("Trusted db-01"))
+        // The command line writes too.
+        store.log(.madeKey, "mac-login")
+        try await settle("a new entry of another process") {
+            state.refresh()
+            return s.history.count == 3
+        }
+
+        let no = await model.actions.sendKeys("none")
+        XCTAssertNotNil(no)
+        let gone = await model.actions.removeRelay("none")
+        XCTAssertEqual(gone, .failure(DeskKeyRules.Refusal("no paired relay named none")))
+        XCTAssertFalse(s.keyBusy)
+
+        try Data("{".utf8).write(to: dir.appendingPathComponent("keys.json"))
+        state.refresh()
+        XCTAssertEqual(s.unreadableFile, dir.appendingPathComponent("keys.json").path)
+    }
+
+    func testTheOtherDevices() {
+        func relay(_ n: UInt8, _ device: String?) -> Relay {
+            var r = Relay(name: "r\(n)", url: URL(string: "https://r.test")!, key: Data(repeating: n, count: 32).base64URL)
+            r.device = device
+            return r
+        }
+        let a = relay(1, "mini"), b = relay(2, nil)
+        let devices: [String: [RelayStatus.Device]] = [
+            a.rk: [.init(device: "mini"), .init(device: "mac-desk", version: "1.3.0+\(c0)", seen: 5), .init(device: "iPhone"), .init(device: "work", channel: "testflight"),
+                   .init(device: "bad\u{202e}x", version: "run this")],
+            b.rk: [.init(device: "mac-desk", version: "1.4.0+\(c1)", seen: 9), .init(device: "mini", version: "1.4.0+\(c1)"), .init(device: "Ann's iPad")],
+            "gone": [.init(device: "nobody")],
+        ]
+        let all = OtherDevice.all(devices, relays: [a, b], device: "mac-desk", phone: "iPhone")
+        XCTAssertEqual(all, [
+            OtherDevice(name: "Ann's iPad", isMac: false), OtherDevice(name: "bad\u{FFFD}x", isMac: true),
+            // This Mac has the name "mac-desk" on b only, and "mini" on a only.
+            OtherDevice(name: "mac-desk", isMac: true, version: "1.3.0+\(c0)"), OtherDevice(name: "mini", isMac: true, version: "1.4.0+\(c1)"),
+            OtherDevice(name: "work", isMac: false),
+        ])
     }
 }
 #endif

@@ -53,6 +53,7 @@ final class DeskKeyTests: XCTestCase {
         try writePEM(from: "k9a.pub", to: "export-9a.pem")
         try writePEM(from: "k9c.pub", to: "export-9c.pem")
         try writeFakeYkman()
+        for slot in ["9a", "9c"] { FileManager.default.createFile(atPath: dir.appendingPathComponent("slot-\(slot)").path, contents: nil) }
         // One Yubico USB device, whatever is plugged into the Mac that runs the tests.
         YubiKeyManager.usbDeviceCount = { 1 }
     }
@@ -263,6 +264,89 @@ final class DeskKeyTests: XCTestCase {
         }
         XCTAssertFalse(log.contains("generate"), log)
         XCTAssertTrue(store.keys.isEmpty)
+        XCTAssertEqual(loads, [], "a full slot costs no PIN try")
+    }
+
+    /// No slot holds a key and the agent shows none, so no PIN can load this YubiKey.
+    func testAnEmptyYubiKeyCostsNoPIN() async throws {
+        let store = DeskStore(dir: dir.appendingPathComponent("desk")), m = manager(store)
+        for slot in ["9a", "9c"] { try FileManager.default.removeItem(at: dir.appendingPathComponent("slot-\(slot)")) }
+        try sh("SSH_AUTH_SOCK=\(sock) ssh-add -D")
+        do { _ = try m.load(pin: pin); XCTFail("loaded") } catch {
+            let end = KeyEnd("The YubiKey was not loaded", failed: error)
+            XCTAssertTrue(end.words.command?.contains("--touch-policy ALWAYS 9a yk.pem && ykman piv certificates generate --subject \"CN=Agent Sign yk-login\" 9a") == true, "\(end)")
+            XCTAssertEqual(end.next, .tryAgain)
+        }
+        do { _ = try await m.createOnYubiKey("yk-ca", pin: pin); XCTFail("made a key without a PIN check") } catch {
+            XCTAssertTrue("\(error)".contains("first key by hand"), "\(error)")
+        }
+        XCTAssertEqual(loads, [])
+        XCTAssertFalse(log.contains("generate"), log)
+    }
+
+    /// The PIN sheet: one try each time, and none after two bad ones.
+    func testLoadTheYubiKey() throws {
+        let m = manager(DeskStore(dir: dir.appendingPathComponent("desk")))
+        func end(_ pin: String) -> KeyEnd {
+            do { return try m.load(pin: pin).end } catch { return KeyEnd("The YubiKey was not loaded", failed: error) }
+        }
+        XCTAssertEqual(end("12").words.sentence, "A YubiKey PIN has 6 to 8 characters. This one was not tried.")
+        XCTAssertEqual(end("654321").words.sentence, "That PIN did not work. 1 try left here. The YubiKey locks after 3 wrong PINs.")
+        XCTAssertTrue(end(pin).isGood)
+        XCTAssertEqual(end("654321").next, .tryAgain)
+        for _ in 0..<2 {
+            let blocked = end("654321")
+            XCTAssertEqual(blocked.next, .nothing)
+            XCTAssertEqual(blocked.words.command, "yk-load")
+        }
+        XCTAssertEqual(loads, ["654321", pin, "654321", "654321"])
+        YubiKeyManager.usbDeviceCount = { 2 }
+        XCTAssertEqual(end(pin).words.sentence, CardText.Keys.twoYubiKeys)
+        XCTAssertEqual(loads.count, 4)
+    }
+
+    /// A key that Touch ID no longer opens gets a new one in its place, or stays when that fails.
+    func testReplaceADeadMacKey() async throws {
+        let store = DeskStore(dir: dir.appendingPathComponent("desk")), m = manager(store), make = m.makeEnclaveKey
+        defer { Biometry.read = { Biometry.state(of: .init()) } }
+        Biometry.read = { "old" }
+        m.makeEnclaveKey = { name in
+            var k = try make(name)
+            (k.protection, k.biometry) = (.touchID, Biometry.state)
+            return k
+        }
+        _ = try await m.createMacKey(kind: .git, label: "")
+        let old = store.keys, file = try Data(contentsOf: store.enclaveURL("mac-git"))
+        do { _ = try await m.replaceMacKey("mac-git"); XCTFail("replaced a key that works") } catch {}
+        Biometry.read = { "new" }
+        let good = m.makeEnclaveKey
+        m.makeEnclaveKey = { _ in throw KeyError("no") }
+        do { _ = try await m.replaceMacKey("mac-git"); XCTFail("made no key") } catch {}
+        XCTAssertEqual(store.keys, old)
+        XCTAssertEqual(try Data(contentsOf: store.enclaveURL("mac-git")), file)
+        m.makeEnclaveKey = good
+        let out = try await m.replaceMacKey("mac-git")
+        XCTAssertEqual(store.keys.count, 1)
+        XCTAssertNotEqual(store.keys[0].line, old[0].line)
+        XCTAssertEqual(out.end.publicKey, store.keys[0].line)
+        XCTAssertEqual(store.deadKeys(), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.enclaveURL("mac-git").path + ".old"))
+    }
+
+    /// What the window says about the relays after a change.
+    func testTheWordsAfterAChange() {
+        var r = DeskKeyManager.SyncReport()
+        func end() -> Words { DeskKeyManager.Outcome(ok: true, message: "", words: Words(.ok, "Made mac-git"), sync: r).end.words }
+        XCTAssertNil(end().sentence)
+        r.synced = ["vm", "build"]
+        XCTAssertEqual(end().sentence, "Sent to build and vm.")
+        r.failed = ["lab": "raw", "home": "key name mac-git is held by another device; the other keys were sent"]
+        r.held = ["home": "mac-git"]
+        XCTAssertEqual(end().sentence, "Sent to build and vm. Not sent to lab. Agent Sign tries again every 30 seconds. Another device on home has a key named mac-git. Delete or rename one of them.")
+        XCTAssertEqual(r.problem("lab"), "raw.")
+        r.troubles = ["lab": .clock]
+        XCTAssertEqual(r.problem("lab"), "The clock of this device or of lab is wrong.")
+        XCTAssertNil(r.problem("vm"))
     }
 
     func testOnlyAllowedYkmanCommandsRun() {
@@ -446,7 +530,7 @@ final class DeskKeyTests: XCTestCase {
         }
         XCTAssertEqual(loads, [pin])
         XCTAssertFalse(log.contains("generate"), log)
-        XCTAssertFalse(log.contains("certificates"), log)
+        XCTAssertFalse(log.contains("certificates generate"), log)
         XCTAssertTrue(store.keys.isEmpty)
     }
 

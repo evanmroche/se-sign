@@ -7,10 +7,13 @@ public struct CardButton: View {
     private let button: CardModel.Button
     private let showsSymbol: Bool
     private let isFocused: Bool
+    private let identifier: String
     private let action: () -> Void
 
-    public init(_ button: CardModel.Button, showsSymbol: Bool = true, isFocused: Bool = false, action: @escaping () -> Void) {
+    /// `identifier`: for a button that is not on the card.
+    public init(_ button: CardModel.Button, showsSymbol: Bool = true, isFocused: Bool = false, identifier: String? = nil, action: @escaping () -> Void) {
         self.button = button
+        self.identifier = identifier ?? button.identifier
         self.showsSymbol = showsSymbol
         self.isFocused = isFocused
         self.action = action
@@ -41,7 +44,7 @@ public struct CardButton: View {
         .opacity(button.isReady ? 1 : Theme.Opacity.notReady)
         .modifier(FocusRing(isOn: isFocused, radius: Theme.Radius.control))
         .accessibilityLabel(Text(verbatim: button.spoken))
-        .accessibilityIdentifier(button.identifier)
+        .accessibilityIdentifier(identifier)
     }
 
     private var ink: Color {
@@ -117,6 +120,8 @@ public struct CardFooter<Extra: View>: View {
 
     private func lastLine(_ s: String) -> some View {
         Text(verbatim: s).textRole(.note).multilineTextAlignment(.center)
+            // The request needs the room more.
+            .dynamicTypeSize(Theme.TextLimit.header)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
             .padding(.top, Theme.Space.s)

@@ -60,22 +60,6 @@ public struct Review: Equatable {
     /// Times the owner can pick, in seconds (from the method). Empty: no choice.
     public var durations: [Int] = []
 
-    public var bannerTitle: String {
-        switch status {
-        case .refused: return "Refused request from \(relayName)"
-        case .finished(let s): return "\(verb): \(s)"
-        case .approvable: return "\(verb): \(title)"
-        }
-    }
-
-    public var bannerBody: String {
-        switch status {
-        case .refused(let why): return "\(why). Press and hold for details."
-        case .finished: return "Nothing to approve."
-        case .approvable: return "Press and hold to review and approve."
-        }
-    }
-
     private var refusedFor: Refusal?
 
     mutating func refuse(_ why: Refusal) {
@@ -320,18 +304,10 @@ public protocol RequestCheck {
     func check(_ review: inout Review, request: SignRequest, data: Data, context: CheckContext)
     /// Times the owner can pick on the card, in seconds. Empty: no choice.
     var durations: [Int] { get }
-    /// What Approve sends as `signature`. Runs after Face ID would be shown, off the main thread.
-    func answer(request: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data
 }
 
 public extension RequestCheck {
     var durations: [Int] { [] }
-
-    /// The default answer: an SSH signature over `data` with the method's key.
-    func answer(request: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data {
-        guard let key = PhoneKey(name: keyName) else { throw KeyError("No key for \(keyName)") }
-        return try Keys.sshSign(key, data)
-    }
 }
 
 public enum Checks {

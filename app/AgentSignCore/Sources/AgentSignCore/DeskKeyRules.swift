@@ -1,7 +1,7 @@
 import Foundation
 
 /// What guards each signature with a Mac Secure Enclave key. It is fixed when the key is made.
-public enum MacKeyProtection: String, Codable {
+public enum MacKeyProtection: String, Codable, Sendable {
     /// Touch ID, and only the fingers enrolled when the key was made.
     case touchID = "touch-id"
     /// The Mac's login password (or Touch ID, or an Apple Watch).
@@ -15,8 +15,18 @@ public enum MacKeyProtection: String, Codable {
 /// is in Desk.swift (`DeskKeyManager`) and YubiKeyManager.swift.
 public enum DeskKeyRules {
     public struct Refusal: Error, Equatable, CustomStringConvertible {
+        /// For the command line.
         public let description: String
-        public init(_ d: String) { description = d }
+        /// For the window. nil: the same.
+        public let words: Words?
+        /// False: the same try again cannot work.
+        public let canTryAgain: Bool
+
+        public init(_ d: String, _ words: Words? = nil, canTryAgain: Bool = true) {
+            description = d
+            self.words = words
+            self.canTryAgain = canTryAgain
+        }
     }
 
     /// The kinds the owner can make as a Mac Secure Enclave key.
@@ -39,16 +49,20 @@ public enum DeskKeyRules {
     public static func macKeyProtection(touchIDUsable: Bool, errorCode: Int?, allowPassword: Bool) throws -> MacKeyProtection {
         if touchIDUsable { return .touchID }
         if allowPassword { return .password }
-        let why: String
+        throw Refusal(touchIDProblem(errorCode) + " No key was made. For a key that the login password guards instead, add --allow-password to agent-sign-desk pair or agent-sign-desk key new.",
+                      Words(.notice, touchIDProblem(errorCode)))
+    }
+
+    /// Why Touch ID cannot be used, and what to do. `errorCode`: as above.
+    public static func touchIDProblem(_ errorCode: Int?) -> String {
         switch errorCode {
         case -8: // LAError.biometryLockout
-            why = "Touch ID is locked after failed tries. Lock the screen, unlock it with your password, then try again."
+            return "Touch ID is locked after failed tries. Lock the screen, unlock it with your password, then try again."
         case -7: // LAError.biometryNotEnrolled
-            why = "Touch ID has no finger enrolled. Add one in System Settings, then try again."
+            return "Touch ID has no finger set up. Add one in System Settings, then try again."
         default:
-            why = "Touch ID cannot be used now. Open the lid, or connect the keyboard with Touch ID, then try again."
+            return "Touch ID cannot be used now. Open the lid, or connect the keyboard with Touch ID, then try again."
         }
-        throw Refusal(why + " No key was made. For a key that the login password guards instead, add --allow-password to agent-sign-desk pair or agent-sign-desk key new.")
     }
 
     /// Why the owner cannot take `name` away from the desk, or nil when the owner can.
@@ -57,7 +71,8 @@ public enum DeskKeyRules {
         if KeyNames.reserved.contains(name) { return Refusal("\(name) is the transport key. It cannot be deleted.") }
         guard existing.contains(name) else { return Refusal("Agent Sign has no key named \(name).") }
         if relaysPaired && existing.count == 1 {
-            return Refusal("\(name) is the last key, and a paired relay needs at least one. Unpair instead: agent-sign-desk forget <relay>, then sudo agent-sign unpair on the relay host.")
+            return Refusal("\(name) is the last key, and a paired relay needs at least one. Unpair instead: agent-sign-desk forget <relay>, then sudo agent-sign unpair on the relay host.",
+                           Words(.notice, "This is your last key, and your relays need at least one. Remove the relays first, or make another key."), canTryAgain: false)
         }
         return nil
     }
@@ -154,19 +169,20 @@ public enum DeskKeyRules {
     public static func singleSerial(list: (code: Int32, output: String), usbDevices: Int) throws -> String {
         guard list.code == 0 else {
             let last = lastLine(list.output)
-            throw Refusal("Cannot list the YubiKeys: \(last.isEmpty ? "ykman exit \(list.code)" : last)")
+            throw Refusal("Cannot list the YubiKeys: \(last.isEmpty ? "ykman exit \(list.code)" : last)", CardText.Keys.noSerial)
         }
         // Warnings can come on stderr, which shares the output: only lines of digits are serials.
         let serials = list.output.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter(isSerial)
         guard usbDevices <= 1 else {
-            throw Refusal("More than one YubiKey is plugged in (\(usbDevices) Yubico USB devices). Unplug all but the one with the key, then try again.")
+            throw Refusal("More than one YubiKey is plugged in (\(usbDevices) Yubico USB devices). Unplug all but the one with the key, then try again.", Words(.notice, CardText.Keys.twoYubiKeys))
         }
         guard serials.count <= 1 else {
-            throw Refusal("More than one YubiKey is plugged in (serials \(serials.joined(separator: ", "))). Unplug all but the one with the key, then try again.")
+            throw Refusal("More than one YubiKey is plugged in (serials \(serials.joined(separator: ", "))). Unplug all but the one with the key, then try again.",
+                          Words(.notice, CardText.Keys.twoYubiKeys))
         }
         guard let s = serials.first else {
-            throw Refusal("No YubiKey with a readable serial number is plugged in. Agent Sign acts only on a YubiKey it can name by serial.")
+            throw Refusal("No YubiKey with a readable serial number is plugged in. Agent Sign acts only on a YubiKey it can name by serial.", CardText.Keys.noSerial)
         }
         return s
     }
@@ -204,13 +220,15 @@ public enum DeskKeyRules {
         }
         guard export.code == 0 else {
             let last = lastLine(export.output)
-            return Refusal("Cannot read the public key in slot \(slot) of YubiKey \(serial): \(last.isEmpty ? "ykman exit \(export.code)" : last). Nothing changed.")
+            return Refusal("Cannot read the public key in slot \(slot) of YubiKey \(serial): \(last.isEmpty ? "ykman exit \(export.code)" : last). Nothing changed.",
+                           CardText.Keys.cannotReadSlot(slot))
         }
         guard let pem = pemPublicKey(in: export.output), let got = p256Point(fromPEM: pem) else {
-            return Refusal("Slot \(slot) of YubiKey \(serial) does not hold a P-256 key. Nothing changed.")
+            return Refusal("Slot \(slot) of YubiKey \(serial) does not hold a P-256 key. Nothing changed.", Words(.danger, CardText.Keys.wrongYubiKey(slot: slot)))
         }
         guard got == want else {
-            return Refusal("Slot \(slot) of YubiKey \(serial) holds another key than the one Agent Sign holds. Is this the right YubiKey? Nothing changed.")
+            return Refusal("Slot \(slot) of YubiKey \(serial) holds another key than the one Agent Sign holds. Is this the right YubiKey? Nothing changed.",
+                           Words(.danger, CardText.Keys.wrongYubiKey(slot: slot)))
         }
         return nil
     }
@@ -308,5 +326,43 @@ public enum DeskKeyRules {
             parts.append("Not sent to \(failed.keys.sorted().map { "\($0) (\(failed[$0] ?? ""))" }.joined(separator: ", ")). The desk tries again.")
         }
         return parts.joined(separator: " ")
+    }
+}
+
+/// How a change of the keys ended, in the words of the window.
+public struct KeyEnd: Equatable, Sendable {
+    public enum Next: Equatable, Sendable {
+        case nothing, tryAgain
+        /// Touch ID cannot be used now. The owner can fix that, or take the login password.
+        case password
+    }
+
+    /// `ok`: it worked. The words name the key.
+    public var words: Words
+    /// The new public key, for a copy.
+    public var publicKey: String?
+    public var next: Next
+
+    public init(_ words: Words, publicKey: String? = nil, next: Next = .nothing) {
+        self.words = words
+        self.publicKey = publicKey
+        self.next = next
+    }
+
+    /// `fact`: what did not happen, for example "The key was not made".
+    public init(_ fact: String, failed error: Error, next: Next? = nil) {
+        let r = error as? DeskKeyRules.Refusal
+        let why = r?.words ?? Words(.danger, CutText(ShownText.oneLine("\(error)")).shown)
+        self.init(Words(.danger, fact, why.oneText, command: why.command), next: next ?? (r?.canTryAgain == false ? .nothing : .tryAgain))
+    }
+
+    public var isGood: Bool { words.tone == .ok }
+}
+
+public extension Words {
+    /// The fact and the sentence as one text.
+    var oneText: String {
+        guard let sentence else { return fact }
+        return fact.last.map { ".:!?".contains($0) } == true ? "\(fact) \(sentence)" : "\(fact). \(sentence)"
     }
 }

@@ -1036,8 +1036,8 @@ device that holds the requested key.
     needs a touch.
   - **The Mac's own Secure Enclave**: `mac-git` and `mac-login`, P-256 keys made by the desk
     with `.privateKeyUsage` and `.biometryCurrentSet` (Touch ID, current enrolment), and
-    `WhenUnlockedThisDeviceOnly`. When Touch ID cannot be used, the desk makes no key. With
-    `--allow-password` it makes a key with `.userPresence`, which the login password can use for the
+    `WhenUnlockedThisDeviceOnly`. When Touch ID cannot be used, the desk makes no key. Only with
+    `--allow-password`, or the owner's own click in the window, it makes a key with `.userPresence`, which the login password can use for the
     whole life of the key. Each key is kept as its encrypted `dataRepresentation`, which only this
     Mac's Secure Enclave can load. It cannot be made or used while the screen is locked.
 - **`yk-git` and `yk-login` can each sign both kinds.** The check depends on the data, not on the

@@ -34,7 +34,7 @@ public struct Words: Equatable, Sendable {
     /// A command that the owner types. It gets its own line with a copy button.
     public var command: String?
 
-    init(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil) {
+    public init(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil) {
         self.tone = tone
         self.fact = fact
         self.sentence = sentence
@@ -76,7 +76,18 @@ public enum RelayTrouble: Equatable, Sendable {
     /// Reads the error of a call. The relay's own texts are matched whole, or by a fixed start.
     public init(_ e: RelayError, relay: String) {
         let text = e.description
-        if e.unreachable { self = .notReached; return }
+        if e.unreachable {
+            switch e.network {
+            case .timedOut?: self = .noAnswer(after: e.waited)
+            #if os(iOS)
+            case .notConnectedToInternet?: self = .maybeLocalNetwork
+            #else
+            case .notConnectedToInternet?: self = .offline
+            #endif
+            default: self = .notReached
+            }
+            return
+        }
         if text.hasPrefix("\(relay) answered with more than ") { self = .tooLarge; return }
         if e.unsigned { self = (500...599).contains(e.status ?? 0) ? .behindProxy : .wrongSigner; return }
         switch text {

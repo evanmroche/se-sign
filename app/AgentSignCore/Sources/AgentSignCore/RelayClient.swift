@@ -16,6 +16,9 @@ public struct RelayError: Error, CustomStringConvertible {
     var usedNonce = false
     /// True when no route answered at all: a network error, not an answer from the relay.
     public var unreachable = false
+    /// The network error of an unreachable relay, and how many seconds the call took.
+    var network: URLError.Code?
+    var waited: Int?
     /// True when an answer came back without a valid signature of the pinned relay key.
     public var unsigned = false
     public init(_ d: String, status: Int? = nil, current: SignRequest? = nil) {
@@ -62,7 +65,7 @@ public struct RelayClient {
     /// How long the main URL may take before the local URL is tried.
     static let mainTimeoutWithFallback: TimeInterval = 8
     /// How long a URL may take to start its answer when there is no other URL to try.
-    static let answerTimeout: TimeInterval = 15
+    public static let answerTimeout: TimeInterval = 15
     /// How long a call may take on one URL, with the whole body and every retry on that URL.
     /// A test makes it shorter.
     static var totalTimeout: TimeInterval = 25
@@ -229,13 +232,15 @@ public struct RelayClient {
         return c
     }
 
-    public func pending() async throws -> [SignRequest] {
+    /// `within`: how long the relay may take to start its answer.
+    public func pending(within: TimeInterval = RelayClient.answerTimeout) async throws -> [SignRequest] {
         struct List: Codable { var requests: [SignRequest] }
-        return try JSONDecoder().decode(List.self, from: try await call("GET", "/v1/requests", maxBytes: Self.maxList).body).requests
+        return try JSONDecoder().decode(List.self, from: try await call("GET", "/v1/requests", maxBytes: Self.maxList, within: within).body).requests
     }
 
-    public func fetch(_ id: String) async throws -> SignedResponse {
-        try await call("GET", "/v1/requests/\(Self.pathSafe(id))")
+    /// `within`: how long the relay may take to start its answer.
+    public func fetch(_ id: String, within: TimeInterval = RelayClient.answerTimeout) async throws -> SignedResponse {
+        try await call("GET", "/v1/requests/\(Self.pathSafe(id))", within: within)
     }
 
     public func answer(_ id: String, approve: Bool, signature: Data? = nil) async throws -> SignRequest {
@@ -297,23 +302,38 @@ public struct RelayClient {
     /// The route of the last call that got a signed answer from this relay, or nil.
     public static func lastRoute(_ rk: String) -> Route? { RouteMemory.shared.last(rk) }
 
+    /// This device's clock minus the relay's, from the `Date` header of the last answer that the
+    /// relay signed. The header itself is not signed, so use it only for a time on the screen.
+    public static func clockAhead(_ rk: String) -> TimeInterval? { RouteMemory.shared.clockAhead(rk) }
+
+    private static let httpDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return f
+    }()
+
     /// For tests: forgets every route failure.
     static func resetRoutes() { RouteMemory.shared.reset() }
 
     private func call(_ method: String, _ path: String, body: Data = Data(), auth: Bool = true,
-                      maxBytes: Int = RelayClient.maxAnswer) async throws -> SignedResponse {
-        let order = routes()
+                      maxBytes: Int = RelayClient.maxAnswer,
+                      within: TimeInterval = RelayClient.answerTimeout) async throws -> SignedResponse {
+        let order = routes(), start = ProcessInfo.processInfo.systemUptime
         var lastError: RelayError?
         for (i, (base, route)) in order.enumerated() {
             try Task.checkCancellation()
             do {
                 let r = try await exchange(method, path, base: base, body: body, auth: auth, maxBytes: maxBytes,
-                                           firstAnswer: route == .main && order.count > 1 ? Self.mainTimeoutWithFallback : Self.answerTimeout)
+                                           firstAnswer: route == .main && order.count > 1 ? min(Self.mainTimeoutWithFallback, within) : within)
                 RouteMemory.shared.answered(relay.rk, route: route)
                 return r
             } catch let e as Unreachable {
                 if route == .main && order.count > 1 { RouteMemory.shared.mainFailed(relay.rk) }
                 lastError = RelayError("Cannot reach \(relay.name)\(order.count > 1 ? " (\(route == .main ? relay.url.host ?? "main" : "local"))" : ""): \(e.error.localizedDescription)")
+                lastError?.network = (e.error as? URLError)?.code
+                lastError?.waited = Int((ProcessInfo.processInfo.systemUptime - start).rounded())
                 #if os(iOS)
                 lastError?.description += Self.localNetworkHint(e.error)
                 #endif
@@ -413,6 +433,9 @@ public struct RelayClient {
             e.unsigned = true
             throw e
         }
+        if let date = http.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate.date(from:)) {
+            RouteMemory.shared.clock(relay.rk, ahead: Date().timeIntervalSince(date))
+        }
         // The status is not signed, so a signed error stays an error with any status.
         struct E: Decodable {
             var error: String?
@@ -450,6 +473,10 @@ final class RouteMemory: @unchecked Sendable {
     private var skipUntil: [String: Date] = [:]
     private var skipFor: [String: TimeInterval] = [:]
     private var lastRoute: [String: RelayClient.Route] = [:]
+    private var ahead: [String: TimeInterval] = [:]
+
+    func clock(_ rk: String, ahead s: TimeInterval) { lock.withLock { ahead[rk] = s } }
+    func clockAhead(_ rk: String) -> TimeInterval? { lock.withLock { ahead[rk] } }
 
     func skipMain(_ rk: String, now: Date) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -482,5 +509,6 @@ final class RouteMemory: @unchecked Sendable {
         skipUntil = [:]
         skipFor = [:]
         lastRoute = [:]
+        ahead = [:]
     }
 }

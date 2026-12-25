@@ -9,8 +9,12 @@ import XCTest
 final class GalleryUITests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
 
-    /// These screens are from before the audit. It reports their issues, and does not fail.
-    private let auditLater: Set = ["home.nokeys", "sheet.newkey"]
+    /// Only reported: the screens that test this tool, a contrast that Apple calls "nearly passed", and
+    /// text that stops growing at some size, as the bars of iOS and the buttons of the card do on purpose.
+    /// ContrastTests measures the contrast of every color of the app.
+    private func onlyReported(_ issue: XCUIAccessibilityAuditIssue, _ state: SampleState) -> Bool {
+        state.id.hasPrefix("selftest.") || issue.element?.identifier == "gallery.state" || ["nearly passed", "partially unsupported"].contains(where: issue.compactDescription.contains)
+    }
 
     override func setUp() { continueAfterFailure = true }
 
@@ -26,7 +30,7 @@ final class GalleryUITests: XCTestCase {
             problems += Self.buttonProblems(app, state).map { "\(name): \($0)" }
             try app.performAccessibilityAudit { issue in
                 let line = "\(name): \(issue.compactDescription) [\(issue.element?.identifier ?? "") \(issue.element?.label ?? "no element")]"
-                if self.auditLater.contains(state.id) || issue.element?.identifier == "gallery.state" { print("audit, for later: \(line)") } else { problems.append(line) }
+                if self.onlyReported(issue, state) { print("audit, only reported: \(line)") } else { problems.append(line) }
                 return true // Handled: the list has it, and the walk goes on.
             }
         }
@@ -54,8 +58,8 @@ final class GalleryUITests: XCTestCase {
 
     private func walk(_ wanted: String, looks: String, _ visit: (XCUIApplication, SampleState, String) throws -> Void) throws -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-gallery", wanted, "-gallery-look", looks, "-gallery-size", env["GALLERY_SIZE"] ?? "large",
-                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments = ["-gallery", wanted, "-gallery-look", looks, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        if let size = env["GALLERY_SIZE"], !size.isEmpty { app.launchArguments += ["-gallery-size", size] }
         app.launch()
         let marker = app.descendants(matching: .any)["gallery.state"]
         XCTAssertTrue(marker.waitForExistence(timeout: 60), "the gallery did not start")

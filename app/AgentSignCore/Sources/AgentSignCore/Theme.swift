@@ -149,7 +149,7 @@ public enum Theme {
         /// The least height of the part of the card that scrolls. With less room, everything
         /// between the header and the footer scrolls.
         public static let cardMiddle: CGFloat = 88
-        public static let resultSymbol: CGFloat = 26, approvedMark: CGFloat = 30
+        public static let resultSymbol: CGFloat = 26, sheetSymbol: CGFloat = 22, approvedMark: CGFloat = 30
         /// Under a result, before its link.
         public static let linkGap: CGFloat = 7
         /// From the hairline of the footer to the first baseline of a result.
@@ -157,7 +157,7 @@ public enum Theme {
         #if os(macOS)
         public static let leadGap: CGFloat = 9
         public static let cardPadding: CGFloat = 20
-        public static let cardWidth: CGFloat = 460, smallPanelWidth: CGFloat = 360
+        public static let cardWidth: CGFloat = 460, smallPanelWidth: CGFloat = 360, trustSheetWidth: CGFloat = 440
         public static let button: CGFloat = 36, timeButton: CGFloat = 32
         public static let hitArea: CGFloat = 28
         public static let footerMin: CGFloat = 82

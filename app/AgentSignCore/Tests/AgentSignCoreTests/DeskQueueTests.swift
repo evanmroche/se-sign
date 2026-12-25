@@ -168,6 +168,8 @@ final class ScriptedOwner: DeskApprover, @unchecked Sendable {
         onDismiss()
     }
     func offerTrust(_ handler: ((String) -> Review?)?) { locked { trust = handler } }
+    /// What "Trust as" on the card does.
+    func trustNow(_ name: String) { _ = locked({ trust })?(name) }
     var cardCount: Int { locked { cards.count } }
     var titles: [String] { locked { cards.map(\.title) } }
 }

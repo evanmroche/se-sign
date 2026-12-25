@@ -779,7 +779,7 @@ final class FleetPlanTests: XCTestCase {
         r = .init()
         step(relay())
         step(relay(.behind, update("failed", error: "git fetch failed", checked: 2)))
-        let row = "The update on vm failed: git fetch failed", time = DeskState.Recent.timeFormat.string(from: now + 300)
+        let row = "The update on vm failed: git fetch failed", time = DeskState.timeFormat.string(from: now + 300)
         XCTAssertTrue(Plan.report(r, automatic: true, now: now).hasSuffix("\(row). The next try is at \(time)"))
         XCTAssertTrue(Plan.report(r, automatic: true, now: now + 300).hasSuffix(row))
         XCTAssertTrue(Plan.report(r, automatic: false, now: now).hasSuffix(row), "no try starts by itself")

@@ -181,15 +181,17 @@ public struct PushSent: Codable, Equatable {
 
 extension RelayClient {
     /// Brings the push address, the notification key, and the build of the app on this relay up to
-    /// date. `topic` is the bundle ID of the app. Do not run two at the same time.
-    public func syncPush(app: AppBuild?, topic: String, now: Date = Date()) async throws {
-        let push = try await status().push
+    /// date. `push`: what the relay said just now. `topic`: the bundle ID of the app. `force`: the
+    /// owner asked for it, so a dropped address goes again at once. Do not run two at the same time.
+    ///
+    /// Only a relay whose banners the owner turned on gets the address.
+    public func syncPush(_ push: RelayStatus.Push?, app: AppBuild?, topic: String, force: Bool = false, now: Date = Date()) async throws {
         let rk = relay.rk, mark = Store.pushMark(rk), last = Store.pushSent(rk)
         // The owner may have forgotten the relay in the meantime.
         guard Store.relay(rk: rk) != nil else { return }
         var want = PushSent(token: "", env: Store.apnsEnv, at: now)
         var key: Data?
-        if push == nil || push!.direct(to: topic) {
+        if Store.banners(rk) == true, push == nil || push!.direct(to: topic) {
             // iOS gives the address later. Until then the one on the relay may still be good, and an
             // empty one would say that the owner wants no banners.
             guard let t = Store.apnsToken else { return }
@@ -205,7 +207,7 @@ extension RelayClient {
             var same = want
             same.at = last.at
             let age = now.timeIntervalSince(last.at)
-            let dropped = push?.state == "no_address" && !want.token.isEmpty && !(0..<600).contains(age)
+            let dropped = push?.state == "no_address" && !want.token.isEmpty && (force || !(0..<600).contains(age))
             if same == last && !dropped {
                 if want.key != nil && age >= 24 * 3600 { try NotifyKeys.dropOld(rk) }
                 return
@@ -216,11 +218,12 @@ extension RelayClient {
     }
 
     /// After a pairing: the relay knows no push address and no notification key of this phone. A
-    /// key that it had before gets a successor.
+    /// key that it had before gets a successor, and the owner is asked about banners again.
     /// Also after the owner forgot the relay: then its keys go.
     public static func forgetPush(_ rk: String) {
         if Store.pushSent(rk)?.key != nil { try? NotifyKeys.renew(rk) }
         Store.setPushSent(nil, rk)
+        Store.setBanners(nil, rk)
         try? NotifyKeys.keepOnly(Store.relays.map(\.rk))
     }
 }

@@ -136,6 +136,9 @@ echo 'let d = UserDefaults.standard; let t = ProcessInfo.processInfo.systemUptim
 want 0 "" "the two APIs with a reason" --source
 printf '#if os(macOS)\n#if DEBUG\nvar s = stat()\n#endif\nfstat(0, &s)\n#endif\n' > "$core/B.swift"
 want 0 "" "code for the Mac only" --source
+# With a manifest that names only those two, each other API is a fault.
+two='[{"NSPrivacyAccessedAPIType":"NSPrivacyAccessedAPICategoryUserDefaults","NSPrivacyAccessedAPITypeReasons":["CA92.1"]},{"NSPrivacyAccessedAPIType":"NSPrivacyAccessedAPICategorySystemBootTime","NSPrivacyAccessedAPITypeReasons":["35F9.1"]}]'
+for d in App Service Content; do set_key "$tree/$d/PrivacyInfo.xcprivacy" NSPrivacyAccessedAPITypes "$two"; done
 for line in 'var s = stat()' 'fstat(0, &s)' 'let d = a[.creationDate]' 'let d = a[.modificationDate]' 'r.volumeAvailableCapacity' 'UITextInputMode.activeInputModes' \
   'try u.resourceValues(forKeys: [.contentModificationDateKey])' 'a[.systemFreeSize]'; do
   printf '#if os(macOS)\n#else\n%s\n#endif\n' "$line" > "$core/B.swift"

@@ -148,7 +148,7 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController
           NSExtensionAttributes:
             UNNotificationExtensionCategory: SIGN_REQUEST
-            UNNotificationExtensionInitialContentSizeRatio: 1.0
+            UNNotificationExtensionInitialContentSizeRatio: 1.2
             UNNotificationExtensionUserInteractionEnabled: true
             UNNotificationExtensionDefaultContentHidden: true
     entitlements:

@@ -988,7 +988,7 @@ enum FleetPlan {
     static func report(_ r: Rollout, automatic: Bool, now: Date = Date()) -> String {
         func again(_ p: Part) -> String {
             guard p.state == .failed, automatic || r.owner, let n = p.nextTry, n > now else { return "" }
-            return ". The next try is at \(DeskState.Recent.timeFormat.string(from: n))"
+            return ". The next try is at \(DeskState.timeFormat.string(from: n))"
         }
         let handles = r.parts.map(\.handle), versions = r.parts.map { label($0.version) }
         func pad(_ s: String, _ all: [String]) -> String { s.padding(toLength: all.map(\.count).max() ?? 0, withPad: " ", startingAt: 0) }

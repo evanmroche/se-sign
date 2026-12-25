@@ -1,107 +1,232 @@
 #if os(macOS)
-import AppKit
-import Foundation
 import AgentSignCore
+import AppKit
+import Combine
 import SwiftUI
+
+/// A place in the main window that another screen can open.
+public enum DeskPlace: Equatable {
+    case overview, history, relays, keys, hosts, updates
+    /// The steps of the first start, also after the owner skipped them.
+    case setup
+    /// The sheet that pairs a relay, on the page of the relays.
+    case pair
+    /// A relay, by its rk.
+    case relay(String)
+    /// An entry of the history.
+    case entry(UUID)
+}
+
+/// The pages, in the order of the sidebar and of Command-1 to Command-6.
+enum DeskTab: String, CaseIterable, Identifiable {
+    case overview, history, relays, keys, hosts, updates
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .overview: return "Overview"
+        case .history: return "History"
+        case .relays: return "Relays"
+        case .keys: return "Keys"
+        case .hosts: return "Trusted hosts"
+        case .updates: return "Updates"
+        }
+    }
+
+    var symbol: Symbols {
+        switch self {
+        case .overview: return .overview
+        case .history: return .history
+        case .relays: return .relay
+        case .keys: return .key
+        case .hosts: return .trustedHost
+        case .updates: return .update
+        }
+    }
+
+    /// The number beside the name.
+    func count(_ desk: DeskSnapshot) -> Int? {
+        switch self {
+        case .overview, .history: return nil
+        case .relays: return desk.relays.count
+        case .keys: return desk.keys.count
+        case .hosts: return Set(desk.hosts.map(\.name)).count
+        case .updates:
+            let behind = desk.fleet.parts.filter { $0.state != .current }.count
+            return behind == 0 ? nil : behind
+        }
+    }
+}
+
+/// Which page shows, and which of its rows are open.
+@MainActor
+final class DeskNavigation: ObservableObject {
+    @Published var tab: DeskTab
+    /// The IDs of the open rows, of every page.
+    @Published var open: Set<String>
+    /// The page of the relays shows the sheet, and sets this back.
+    @Published var wantsPairing = false
+
+    init(_ tab: DeskTab = .overview, open: Set<String> = []) {
+        self.tab = tab
+        self.open = open
+    }
+
+    static func relayRow(_ rk: String) -> String { "relay.\(rk)" }
+    static func historyRow(_ id: UUID) -> String { "history.\(id)" }
+
+    func toggle(_ row: String) {
+        if open.remove(row) == nil { open.insert(row) }
+    }
+
+    func go(_ place: DeskPlace) {
+        switch place {
+        case .overview: tab = .overview
+        case .setup:
+            UserDefaults.standard.set(false, forKey: DeskSettings.setupSkippedKey)
+            tab = .overview
+        case .history: tab = .history
+        case .relays: tab = .relays
+        case .keys: tab = .keys
+        case .hosts: tab = .hosts
+        case .updates: tab = .updates
+        case .pair:
+            tab = .relays
+            wantsPairing = true
+        case .relay(let rk):
+            tab = .relays
+            open.insert(Self.relayRow(rk))
+        case .entry(let id):
+            tab = .history
+            open.insert(Self.historyRow(id))
+        }
+    }
+}
 
 /// The main window, "Agent Sign Desk". Closing it does not quit: the desk keeps watching.
 @MainActor
 public final class DeskWindowController {
     private let model: DeskModel
-    private var window: NSWindow?
+    let navigation = DeskNavigation()
+    private(set) var window: NSWindow?
     private var closeObserver: NSObjectProtocol?
 
     public init(model: DeskModel) {
         self.model = model
     }
 
-    public func show() {
+    /// Without a place, a window that is on the screen stays on its page, and another one opens on
+    /// the overview.
+    public func show(_ place: DeskPlace? = nil) {
         model.actions.refresh()
-        if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                             backing: .buffered, defer: false)
-            w.title = "Agent Sign Desk"
-            w.isReleasedWhenClosed = false
-            let host = NSHostingController(rootView: DeskWindowView(model: model))
-            // Keep the window's size; the view only sets a minimum.
-            host.sizingOptions = [.minSize]
-            w.contentViewController = host
-            w.setContentSize(NSSize(width: 520, height: 560))
-            w.center()
-            w.setFrameAutosaveName("Agent Sign Desk")
-            // A closed window must not leave YubiKey deletes allowed, also with a dialog open.
-            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w,
-                                                                   queue: .main) { _ in
-                DeskSettings.turnOffYubiKeyDelete()
-            }
-            window = w
-        }
+        prepare()
+        if let place { navigation.go(place) } else if window?.isVisible != true { navigation.go(.overview) }
         // launchd started this copy, so macOS 14 may not let it take focus: bring the window
         // to the front in any case.
         NSApp.activate()
         window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
     }
-}
 
-/// The window's content, in Tailscale's style: a header with the status, then grouped lists
-/// under small gray labels. "Show details" adds URLs, fingerprints, and the full log lines.
-struct DeskWindowView: View {
-    @ObservedObject var model: DeskModel
-    @AppStorage(DeskSettings.showDetailsKey) private var showDetails = false
-    @AppStorage(DeskSettings.showMenuBarIconKey) private var showMenuBarIcon = true
-    @AppStorage(DeskSettings.allowYubiKeyDeleteKey) private var allowYubiKeyDelete = false
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                OverviewPage(desk: model.snapshot)
-                RelaysPage(desk: model.snapshot)
-                KeysPage(desk: model.snapshot, actions: model.actions)
-                HistoryPage(desk: model.snapshot)
-                DeskSection("Settings") { settings }
-            }
-            .padding(20)
+    /// Makes the window, not on the screen yet.
+    func prepare() {
+        guard window == nil else { return }
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: Theme.Desk.window), styleMask: Self.style, backing: .buffered, defer: false)
+        Self.dress(w)
+        w.isReleasedWhenClosed = false
+        let host = NSHostingController(rootView: DeskWindowView(model: model, navigation: navigation))
+        // The window keeps its size. The view only sets the smallest one.
+        host.sizingOptions = [.minSize]
+        w.contentViewController = host
+        w.setContentSize(Theme.Desk.window)
+        w.center()
+        // It keeps the last size and place. The name is not the one of older versions, whose window
+        // was narrow.
+        w.setFrameAutosaveName("Agent Sign Desk pages")
+        // A closed window must not leave YubiKey deletes allowed, also with a dialog open.
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w,
+                                                               queue: .main) { _ in
+            DeskSettings.turnOffYubiKeyDelete()
         }
-        .frame(minWidth: 420, minHeight: 380)
-        .background(Theme.background)
+        window = w
     }
 
-    @ViewBuilder private var settings: some View {
-        DeskRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Show in menu bar", isOn: $showMenuBarIcon).toggleStyle(.switch)
-                Text("When it is off, open Agent Sign Desk again to see this window.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+    static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+
+    /// The sidebar goes up to the top edge, and the page has its own title.
+    static func dress(_ w: NSWindow) {
+        w.title = "Agent Sign Desk"
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+    }
+}
+
+private struct SidebarRow: View {
+    @Environment(\.controlActiveState) private var window
+    let tab: DeskTab
+    let count: Int?
+    /// It is the selected row, and the keyboard is in the list.
+    let hasKeyboard: Bool
+
+    var body: some View {
+        // The system draws the selection blue then, else gray.
+        let onBlue = hasKeyboard && window == .key
+        HStack(spacing: Theme.Space.s) {
+            Image(tab.symbol).foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary).frame(width: Theme.Size.leadColumn).accessibilityHidden(true)
+            Text(verbatim: tab.title).foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.primary)
+            Spacer(minLength: 0)
+            if let count { Text(verbatim: "\(count)").monospacedDigit().foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary) }
         }
-        Hairline()
-        DeskRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Show details", isOn: $showDetails).toggleStyle(.switch)
-                Text("Shows URLs, fingerprints, and every row of a request.")
-                    .font(.caption).foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The window's content: the sidebar and the page.
+struct DeskWindowView: View {
+    @ObservedObject var model: DeskModel
+    @ObservedObject var navigation: DeskNavigation
+    @FocusState private var inSidebar: Bool
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(selection: Binding { navigation.tab } set: { navigation.tab = $0 ?? navigation.tab }) {
+                ForEach(DeskTab.allCases) { tab in
+                    SidebarRow(tab: tab, count: tab.count(model.snapshot), hasKeyboard: inSidebar && tab == navigation.tab).tag(tab)
+                }
             }
+            .focused($inSidebar)
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(Theme.Desk.sidebar)
+        } detail: {
+            page.background(Theme.background)
         }
-        Hairline()
-        DeskRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Allow deleting keys from the YubiKey", isOn: $allowYubiKeyDelete).toggleStyle(.switch)
-                Text("Shows Delete from YubiKey on YubiKey keys. A delete cannot be undone. This turns itself off after each delete, when the window closes, and when the desk starts.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+        // Else the first row of the page has the keyboard.
+        .onAppear { inSidebar = true }
+        .frame(minWidth: Theme.Desk.smallest.width, minHeight: Theme.Desk.smallest.height - Theme.Desk.titleBar)
+        .environmentObject(navigation)
+        .background(keys)
+    }
+
+    @ViewBuilder private var page: some View {
+        let desk = model.snapshot, actions = model.actions
+        switch navigation.tab {
+        case .overview: OverviewPage(desk: desk, actions: actions)
+        case .history: HistoryPage(history: desk.history, export: actions.exportHistory)
+        case .relays: RelaysPage(desk: desk, actions: actions)
+        case .keys: KeysPage(desk: desk, actions: actions)
+        case .hosts: HostsPage(desk: desk, actions: actions)
+        case .updates: DeskPage("Updates") { DeskSection { UpdatesPage(fleet: desk.fleet, actions: actions) } }
         }
-        Hairline()
-        UpdatesPage(fleet: model.snapshot.fleet, actions: model.actions)
-        Hairline()
-        DeskRow {
-            HStack {
-                Text("Stops the desk until you open it again.").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Quit Agent Sign Desk") { NSApp.terminate(nil) }
-            }
+    }
+
+    /// Command-1 to Command-6, only while this window has the keyboard.
+    private var keys: some View {
+        ForEach(Array(DeskTab.allCases.enumerated()), id: \.element) { i, tab in
+            Button("") { navigation.tab = tab }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
         }
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 }
 #endif

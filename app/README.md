@@ -180,7 +180,7 @@ for example at GitHub. `mac-git` and `mac-login` sign their own kind only.
 - **Deny**, Esc, and the close button send a denial. A card with no answer sends nothing, and the
   request expires.
 - The desk denies a request that fails a check, and shows the reason. It shows at most one such
-  notice a minute for each relay. **Recent requests** and the log have them all.
+  notice a minute for each relay. **History** and the log have them all.
 - After a failed signature, the card comes back with a **Not signed** row and needs a new
   **Approve**.
 - When another device answers first, the card and the Touch ID prompt close.
@@ -215,13 +215,18 @@ relay at once (`POST /v1/keys`), so you do not pair again.
 
 - **New Mac key…**: choose SSH login or Git signing, and type an optional label. The name is
   `mac-login`, `mac-git`, or with a label, for example `mac-git-oss`. A name that exists is
-  refused.
+  refused. When Touch ID cannot be used, the sheet says why, and you can choose a key that the login
+  password guards.
+- **Replace…** (a Mac key that stopped working after Touch ID was set up again): makes a new key with
+  the same name. Install its public key where you used the old one.
+- **Copy public key** is in the open row of each key.
 - **Delete…** (a Mac key): the Secure Enclave key is destroyed. This cannot be undone.
 - **Remove from Agent Sign…** (a YubiKey key): Agent Sign stops using the key. The key stays on the
   YubiKey, and **Add** brings it back.
 - **Add** (a YubiKey slot): registers a key that the ssh-agent shows for 9a, 9c, or 9d, when
   Agent Sign does not have it.
-- **Create on YubiKey…** (a YubiKey slot): makes a P-256 key (PIN once, touch always) and a
+- **Load…** (a YubiKey that the ssh-agent does not hold): asks for the PIN, and loads the YubiKey.
+- **Make key…** (a YubiKey slot): makes a P-256 key (PIN once, touch always) and a
   self-signed certificate in the slot. It works only on an empty slot. When the slot has a key
   or a certificate, or the check fails, the desk refuses. Touch the YubiKey when it blinks.
 - **Delete from YubiKey…**: shows only when the setting **Allow deleting keys from the
@@ -235,7 +240,7 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   - The slot must hold the key that Agent Sign holds under that name (the same public key as in
     `keys.json`). For another key, for example on a backup YubiKey, the desk refuses. It never
     deletes a slot that Agent Sign does not hold.
-  - The dialog (and the command line) shows the serial and the key fingerprint
+  - The sheet (and the command line) shows the serial and the key fingerprint
     (`SHA256:...`). Every ykman call goes to that YubiKey only (`ykman --device SERIAL`).
 - A delete from or create on the YubiKey uses one PIN try at most. The desk checks the PIN
   once, before any ykman write: it loads the YubiKey into the ssh-agent with the PIN. After a
@@ -244,8 +249,9 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   shows no YubiKey keys. To load them again, run `yk-load`, or
   `ssh-add -s /usr/local/lib/libykcs11.dylib`.
 - A YubiKey with no keys at all cannot load into the agent, so the desk cannot check the PIN
-  and refuses to create. Make its first key by hand with ykman, then make the others in the
-  window. For example, for `yk-git` in slot 9c (9a is `yk-login`, and 9d is `yk-ca`):
+  and refuses to create. It finds this out before it uses the PIN, and shows the command for the first
+  key. Make that key by hand with ykman, then make the others in the window. For example, for `yk-git`
+  in slot 9c (9a is `yk-login`, and 9d is `yk-ca`):
 
   ```bash
   ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9c yk.pem
@@ -255,9 +261,8 @@ relay at once (`POST /v1/keys`), so you do not pair again.
 
   Then use **Add** for the slot.
 
-Each delete or remove has two steps. First a dialog says what happens. Then you type the key
-name. The button stays off until the name matches exactly. Create on and delete from the
-YubiKey then ask for the YubiKey PIN.
+The sheet of each delete or remove says what happens, and you type the key name in it. The button stays
+off until the name matches exactly. A delete from the YubiKey then asks for the PIN.
 
 - The desk refuses to delete the last key while a relay is paired. Unpair instead.
 - A new Mac key never writes over a key file (`enclave-<name>.key`) that is already there.
@@ -302,15 +307,26 @@ agent-sign-desk key sync                                # send the key set to ev
 `./install.sh --mac` installs the desk as `~/Applications/Agent Sign Desk.app`, and the LaunchAgent
 runs it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
-- **Menu**: the status ("Agent Sign: Watching 2 relays", with a green dot), this device, the
-  **Relays**, the **Keys**, the YubiKey, and the **Recent requests**. Click a key to copy its
-  fingerprint. **Manage keys…** opens the window. Below are **Open Agent Sign Desk…**, **Settings…**,
-  the toggles, **Check for updates…**, and **Quit Agent Sign Desk**.
-- **Window**: the device and its status, then the relays, the keys, the recent requests, and
-  the settings. Closing it does not quit the desk.
-- **Show details**: off, the window and the approval card show names and status only. On,
-  they also show URLs, fingerprints, key sources, the full log lines, every row of a request,
-  and the commit message. The approval card has the same toggle. A row that warns always shows.
+- **Icon**: a dot shows that a request waits. A "!" shows that a relay or a key needs help. The icon is
+  faint before the first pairing. Its tooltip says the same in words.
+- **Menu**: the status and the name of this Mac, then the requests that wait, open SSH access, the
+  relays, and the YubiKey. **Show request** gives the card the keyboard. **Keys** copies a public key.
+  **Latest requests** shows the last 10.
+- **First start**: with no key and no relay, the window opens once with the setup. It makes a key only
+  when you click **Make Mac keys**, and it adds the keys of a YubiKey only when you click. You can skip the
+  steps. **Set up…** in the menu opens them again until a relay is paired.
+- **Window**: a sidebar with **Overview**, **History**, **Relays**, **Keys**, **Trusted hosts**, and
+  **Updates** (Command-1 to Command-6). **Overview** shows the status, the requests that wait, open SSH
+  access, and the latest requests. **History** keeps the last 500 entries, and **Export…** saves them as
+  text. **Relays** pairs and removes a relay with the same rules as `pair` and `forget`, but it makes no
+  key by itself. **Trusted hosts** renames and removes a host. A row opens and shows its facts. Closing
+  the window does not quit the desk.
+- **Settings** (Command-comma) is a window of its own, with the pages **General** and **YubiKey**.
+- **Always show details**: off, the approval card shows names and status only. On, it also shows
+  fingerprints, every row of a request, and the commit message. The approval card has the same switch. A
+  row that warns always shows.
+- **Shortcut for "Show request"**: Control-Option-Command-S works in every app. It is off by default, and
+  it answers nothing.
 - **Show in menu bar**: off removes the icon. The desk keeps running. To see the window, open
   Agent Sign Desk again (Finder, Spotlight, or `open -a "Agent Sign Desk"`).
 - **Quit** stops the desk until the next login. Opening the app starts it again. After a crash,
@@ -328,7 +344,7 @@ source. There are no release downloads.
 
 - The desk checks 60 seconds after it starts, then every 6 hours. After a failed check it tries again
   after 5 minutes, then twice as long each time, up to 6 hours.
-- **Install updates automatically** is off by default. Turn it on in Settings or in the menu. When it is
+- **Install updates automatically** is off by default. Turn it on under **Updates** in the window. When it is
   off, the desk checks and shows what is behind, but installs nothing by itself.
 - **Check for updates** works with the setting on or off. It offers **Install and restart** when a
   release changes the desk. That button updates every part, the relays first.
@@ -393,7 +409,7 @@ shows a warning. `--repin` pins the `allowed_signers` of a HEAD that you trust. 
 
 ### The YubiKey as a certificate authority
 
-Use **Create on YubiKey…** for `yk-ca` in the window, or `agent-sign-desk key create yk-ca`. Or make
+Use **Create on YubiKey…** for `yk-ca` under **Keys** in the window, or `agent-sign-desk key create yk-ca`. Or make
 the key by hand. This replaces any key that is already in 9d, so check `ykman piv info` first:
 
 ```bash
@@ -413,7 +429,7 @@ line of `/etc/agent-sign/ca.fp`. On the relay's machine, `AGENT_SIGN_CA_KEY=yk-c
 ```bash
 ./install.sh --mac                          # from the repo root: builds and installs the app, starts the LaunchAgent agent-sign.desk
 # on the relay's machine: sudo agent-sign pair   (copy the link)
-~/.local/bin/agent-sign-desk pair '<link>'     # registers the keys as device mac-desk
+~/.local/bin/agent-sign-desk pair '<link>'     # registers the keys as device mac-desk, and makes the Mac keys that are missing
 ~/.local/bin/agent-sign-desk list
 ~/.local/bin/agent-sign-desk try               # opens the approval window with a sample, signs nothing
 ~/.local/bin/agent-sign-desk show              # shows the window of the running desk

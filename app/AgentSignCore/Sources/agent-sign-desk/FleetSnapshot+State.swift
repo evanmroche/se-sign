@@ -11,10 +11,14 @@ final class FleetFeed: NSObject {
     private let model: DeskModel
     private let updater: Updater
     private let fleet: FleetState
+    private let store: DeskStore?
     private var changes: AnyCancellable?
+    private var done: UpdateDone?
 
-    init(model: DeskModel, updater: Updater, fleet: FleetState) {
-        (self.model, self.updater, self.fleet) = (model, updater, fleet)
+    /// `store`: where the desk keeps the last update, and its name on each relay.
+    init(model: DeskModel, updater: Updater, fleet: FleetState, store: DeskStore? = nil) {
+        (self.model, self.updater, self.fleet, self.store) = (model, updater, fleet, store)
+        done = store?.data.update
         super.init()
         let refresh = model.actions.refresh
         model.actions.refresh = { [unowned self] in
@@ -45,7 +49,42 @@ final class FleetFeed: NSObject {
         Task { @MainActor [weak self] in self?.update() }
     }
 
-    private func update() { model.set(\.fleet, FleetSnapshot(updater, fleet)) }
+    private func update() {
+        var s = FleetSnapshot(updater, fleet)
+        if let t = s.target, !s.parts.isEmpty, s.parts.allSatisfy({ $0.state == .current }) {
+            let new = UpdateDone.next(after: done, commit: t.commit, versions: Dictionary(s.parts.map { ($0.id, $0.version) }) { $1 }, now: Date())
+            if new != done {
+                done = new
+                try? store?.updateData { $0.update = new }
+            }
+        }
+        s.doneAt = done?.at
+        s.doneParts = done?.changed ?? 0
+        if let store {
+            s.otherDevices = OtherDevice.all(fleet.devices, relays: store.relays, device: store.device,
+                                             phone: fleet.rollout.parts.first { $0.id == FleetPlan.phoneID }?.device)
+        }
+        model.set(\.fleet, s)
+    }
+}
+
+extension OtherDevice {
+    /// Every device on the relays but this Mac and the iPhone that has a row of its own. `device`: the
+    /// name of this Mac on a relay from before the desk stored it. Names and versions are claims.
+    static func all(_ devices: [String: [RelayStatus.Device]], relays: [Relay], device: String, phone: String?) -> [OtherDevice] {
+        var newest: [String: RelayStatus.Device] = [:]
+        for r in relays {
+            for d in devices[r.rk] ?? [] where d.device != r.device ?? device && d.device != phone {
+                guard let name = Claim(d.device, max: DeviceName.maxLength)?.text else { continue }
+                if let old = newest[name], old.seen ?? 0 >= d.seen ?? 0 { continue }
+                newest[name] = d
+            }
+        }
+        return newest.sorted { $0.key < $1.key }.map { name, d in
+            let phone = d.channel != nil || ["iphone", "ipad"].contains { name.lowercased().contains($0) }
+            return OtherDevice(name: name, isMac: !phone, version: d.version.flatMap { ReleaseVersion($0) }?.text ?? "")
+        }
+    }
 }
 
 extension FleetSnapshot {

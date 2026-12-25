@@ -3,6 +3,7 @@ import AgentSignCore
 import Network
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// Pictures of the samples, in the simulator only. Launch arguments:
 ///   -gallery <ids>           IDs or the start of IDs, with commas between them. `all`: every sample
@@ -11,6 +12,8 @@ import UIKit
 ///   -gallery-contrast 1      the look of Increase Contrast
 ///   -gallery-post <url>      goes through the samples alone. It sends <name>.png and <name>.json for each
 ///                            one, then `done`, with the listed states that have no sample
+///   -gallery notify          no sample: it asks for notifications. Then a push with `"sample": "commit"` and the
+///                            category SIGN_REQUEST opens the real notification card (`SampleController.Kind`)
 /// Without -gallery-post, it shows the first sample. The Darwin notification `Gallery.next` shows the next one.
 struct GalleryHook: ViewModifier {
     func body(content: Content) -> some View {
@@ -48,6 +51,10 @@ final class Gallery {
     func run() async {
         guard !started, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
         started = true
+        if Self.argument("-gallery") == "notify" {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            return
+        }
         Sample.fixProcess()
         Self.turnOnAccessibility()
         UIView.setAnimationsEnabled(false)
@@ -79,7 +86,8 @@ final class Gallery {
         let size = Self.argument("-gallery-size") ?? "large"
         let w = UIWindow(windowScene: scene)
         w.overrideUserInterfaceStyle = look == "dark" ? .dark : .light
-        w.traitOverrides.preferredContentSizeCategory = Self.sizes[size] ?? .large
+        // Only on request: with a fixed size, the audit says that no text can grow.
+        if Self.argument("-gallery-size") != nil { w.traitOverrides.preferredContentSizeCategory = Self.sizes[size] ?? .large }
         if contrast { w.traitOverrides.accessibilityContrast = .high }
         w.rootViewController = UIHostingController(rootView: sample.screen(defaults: .appGroup))
         w.makeKeyAndVisible()
