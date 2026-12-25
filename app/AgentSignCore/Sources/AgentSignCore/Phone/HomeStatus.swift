@@ -64,9 +64,16 @@ extension HomeSnapshot {
     private func button(_ title: String, _ action: HomeStatus.Action) -> HomeStatus.Button { .init(title: title, action: action) }
 
     private var keyStatus: HomeStatus? {
+        switch keyReading {
+        case .done: break
+        case .notYet: return HomeStatus("home.checking", .busy, "Checking")
+        case .failed:
+            let why = CardText.Keys.cannotRead(words)
+            return HomeStatus("home.keysunread", why.tone, why.fact, why.sentence, button("Try again", .tryAgain))
+        }
         if keys.signing.contains(where: { $0.state == .dead }) {
             return HomeStatus("home.deadkeys", .danger, "Your keys no longer work",
-                              "Face ID was set up again on this iPhone, so iOS turned off the old keys. Make new keys, then install their public keys on your servers and GitHub.",
+                              "\(words.biometry.rawValue) was set up again on this iPhone, so iOS turned off the old keys. Make new keys, then install their public keys on your servers and GitHub.",
                               button("Replace keys…", .replaceKeys))
         }
         if let e = (keys.signing + [keys.transport].compactMap { $0 }).first(where: { $0.state == .unsafe }) {
@@ -74,7 +81,7 @@ extension HomeSnapshot {
             if e.key == .transport {
                 return HomeStatus("home.unsafekey", .danger, "A key is not protected", "The connection key can be copied out of this iPhone.")
             }
-            let fault = e.protection?.leaves == false ? "does not need Face ID" : "can be copied out of this iPhone"
+            let fault = e.protection?.leaves == false ? "does not need \(words.biometry.rawValue)" : "can be copied out of this iPhone"
             return HomeStatus("home.unsafekey", .danger, "A key is not protected", "The \(e.key.label) \(fault). Delete it and make a new one.",
                               button("Show the key", .showKey(e.key.raw)))
         }

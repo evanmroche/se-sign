@@ -3,9 +3,16 @@ import LocalAuthentication
 
 extension AppModel {
     /// Reads the keys again. A keychain that cannot be read now changes nothing on the screen.
-    func reloadKeys() {
-        guard let now = try? Keys.health() else { return }
+    /// `inFront`: the iPhone is unlocked, so a keychain that does not answer is a fault.
+    func reloadKeys(inFront: Bool = false) {
+        guard let now = try? Keys.health() else {
+            if inFront, keyReading == .notYet { keyReading = .failed }
+            return
+        }
+        if keyReading != .done { keyReading = .done }
         if now != keys { keys = now }
+        // Only after the first answer: a keychain that cannot be read is no reason to set up a used iPhone.
+        Store.startSetup(hasKeys: now.transport != nil || !now.signing.isEmpty)
         Store.startKeyStates(now.signing.map(\.key.raw))
     }
 
@@ -13,7 +20,7 @@ extension AppModel {
     func keyObstacle() -> Words? {
         var e: NSError?
         guard !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &e), let e else { return nil }
-        return Biometry.obstacle(LAError.Code(rawValue: e.code))
+        return Biometry.obstacle(LAError.Code(rawValue: e.code), words)
     }
 
     /// Returns why it did not work, or nil.
@@ -44,13 +51,9 @@ extension AppModel {
 
     func deleteKey(_ k: PhoneKey, typed: String) async -> KeyChanger.Outcome { await finish(await keyChanger.delete(k, typed: typed)) }
 
-    /// `only`: the keys that failed the last time. The result shows after the sheet.
+    /// `only`: the keys that failed the last time. The sheet shows the result.
     func replaceKeys(only: [PhoneKey]? = nil, typed: String) async -> KeyChanger.Outcome {
-        let out = await finish(await keyChanger.replaceAll(only: only, typed: typed))
-        if case .replaced(let r) = out {
-            say(r.words, r.failed.isEmpty ? nil : .init(title: "Try again", action: .replaceAgain(r.failed.map(\.key))))
-        }
-        return out
+        await finish(await keyChanger.replaceAll(only: only, typed: typed))
     }
 
     /// After a change, the relays get the new list. The owner does not wait for them.

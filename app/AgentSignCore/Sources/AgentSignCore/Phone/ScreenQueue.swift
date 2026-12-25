@@ -11,7 +11,7 @@ public struct ScreenQueue<Sheet: Identifiable, Notice> {
     public private(set) var notice: Notice?
     private var sheets: [Sheet] = []
     private var notices: [Notice] = []
-    /// A sheet still moves away.
+    /// A sheet or a notice still moves away.
     private var isClosing = false
 
     public init() {}
@@ -40,14 +40,16 @@ public struct ScreenQueue<Sheet: Identifiable, Notice> {
         sheets.removeAll { $0.id == id }
     }
 
-    /// The last sheet is gone from the screen (`onDismiss`).
-    public mutating func closed() {
-        isClosing = false
-        next()
+    /// The owner closed the notice.
+    public mutating func closeNotice() {
+        guard notice != nil else { return }
+        notice = nil
+        isClosing = true
     }
 
-    public mutating func noticeClosed() {
-        notice = nil
+    /// The last sheet or notice is gone from the screen (`onDismiss`).
+    public mutating func closed() {
+        isClosing = false
         next()
     }
 

@@ -64,7 +64,7 @@ public struct HistoryFile: Sendable {
 }
 
 public extension CardText {
-    /// The history as text, for `Export` and `Share`. What the relay said stays under its own title.
+    /// The history as text, for `Export` and `Share`. Reported details stay under their own title.
     static func export(_ entries: [HistoryEntry], withKey: Bool = false, timeZone: TimeZone = .current) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

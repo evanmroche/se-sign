@@ -14,6 +14,7 @@ public struct StatusHeader: View {
         }
     }
 
+    @Environment(\.dynamicTypeSize) private var size
     @ScaledMetric(relativeTo: .title3) private var markGap: CGFloat = 7
     private let level: StatusMark.Level?
     private let title: String
@@ -52,7 +53,10 @@ public struct StatusHeader: View {
                 .accessibilityAddTraits(.isHeader)
                 if let text { NameText(text).textRole(.value).padding(.top, Theme.Space.s) }
                 if !steps.isEmpty {
-                    HStack(spacing: Theme.Space.xl) {
+                    // In large text two links have no room beside each other.
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.l))
+                        : AnyLayout(HStackLayout(spacing: Theme.Space.xl))
+                    layout {
                         ForEach(steps.indices, id: \.self) { i in
                             CardLink(text: steps[i].title, identifier: "status.step.\(i + 1)", action: steps[i].run)
                         }

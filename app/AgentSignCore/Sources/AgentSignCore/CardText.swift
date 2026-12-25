@@ -261,6 +261,11 @@ public enum CardText {
         format(d, locale, timeZone) { $0.dateStyle = .none; $0.timeStyle = .short }
     }
 
+    /// The same with the seconds.
+    static func exactClock(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
+        format(d, locale, timeZone) { $0.dateStyle = .none; $0.timeStyle = .medium }
+    }
+
     /// "12 Jan 2027".
     public static func date(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
         format(d, locale, timeZone) { $0.dateStyle = .medium; $0.timeStyle = .none }

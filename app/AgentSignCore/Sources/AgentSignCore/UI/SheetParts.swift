@@ -47,7 +47,7 @@ public struct FormField: View {
 
 private extension FormField {
     @ViewBuilder var field: some View {
-        let prompt = Text(verbatim: prompt).foregroundStyle(Theme.Ink.secondary)
+        let prompt = Text(verbatim: prompt).foregroundColor(Theme.Ink.secondary)
         if isSecret { SecureField("", text: $text, prompt: prompt) } else { TextField("", text: $text, prompt: prompt) }
     }
 }
