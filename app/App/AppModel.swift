@@ -21,6 +21,10 @@ enum AppSheet: @preconcurrency Identifiable {
     case deleteKey(PhoneKey)
     /// Nil: every key. Else the keys that failed the last time.
     case replaceKeys([PhoneKey]?)
+    /// The trusted keys with this name.
+    case renameHost(String), removeHost(String)
+    /// From the history: the request is over.
+    case trust(HostKeyToTrust)
 
     var id: String {
         switch self {
@@ -33,6 +37,9 @@ enum AppSheet: @preconcurrency Identifiable {
         case .newKey: return "newKey"
         case .deleteKey(let k): return "deleteKey \(k.raw)"
         case .replaceKeys: return "replaceKeys"
+        case .renameHost(let n): return "renameHost \(n)"
+        case .removeHost(let n): return "removeHost \(n)"
+        case .trust(let k): return "trust \(k.id)"
         }
     }
 
@@ -43,6 +50,8 @@ enum AppSheet: @preconcurrency Identifiable {
 struct AppNotice {
     var words: Words
     var button: HomeStatus.Button?
+    /// For the bar: what the owner did.
+    var title: String?
 }
 
 /// The state of the app. The relays are in `engine`, the keys in `keys`, and what opens over the home
@@ -163,7 +172,7 @@ final class AppModel: ObservableObject {
         if let u = URL(string: link) { UIApplication.shared.open(u) }
     }
 
-    func say(_ words: Words, _ button: HomeStatus.Button? = nil) { screens.say(AppNotice(words: words, button: button)) }
+    func say(_ words: Words, _ button: HomeStatus.Button? = nil, title: String? = nil) { screens.say(AppNotice(words: words, button: button, title: title)) }
 }
 
 /// Runs the engine while the app is in front. Outside of the home screen, so a picture of that screen

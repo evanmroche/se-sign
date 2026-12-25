@@ -67,8 +67,8 @@ extension AppModel {
         KeyRules.deleteRefusal(k, signing: keys.signing.map(\.key.raw), relays: engine.relays.map(\.name))
     }
 
-    func keyPage(_ name: String, isNew: Bool = false) -> KeyPageModel? {
+    func keyPage(_ name: String) -> KeyPageModel? {
         guard let e = keys.rows.first(where: { $0.key.raw == name }) else { return nil }
-        return KeyPageModel(e, publicKey: Keys.sshLine(e.key), fingerprint: Keys.fingerprint(e.key), home: home(), isNew: isNew)
+        return KeyPageModel(e, publicKey: Keys.sshLine(e.key), fingerprint: Keys.fingerprint(e.key), home: home())
     }
 }

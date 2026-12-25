@@ -65,35 +65,3 @@ struct UnexpectedPage: View {
         .modifier(RemoveQuestion(words: RelayPageModel.removeQuestion(help.relay), isAsking: $asks, remove: remove))
     }
 }
-
-/// `Set up a server`: three short pages, and each one links to the next.
-struct ServerSetupView: View {
-    @EnvironmentObject private var model: AppModel
-    var body: some View { ServerSetupPages(setup: ServerSetup(relay: model.engine.relays.first?.name, accessKey: Keys.sshLine(.sshCA))) }
-}
-
-struct ServerSetupPages: View {
-    let setup: ServerSetup
-    @State var shown = 0
-
-    var body: some View {
-        let page = setup.pages[shown]
-        ScrollViewReader { scroll in
-            PageList(title: "Set up a server", isInline: true) {
-                BareSection {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        NameText(page.title).textRole(.act).accessibilityAddTraits(.isHeader)
-                        NameText(page.text).textRole(.value, color: Theme.Ink.secondary)
-                    }
-                    .id("top")
-                }
-                Section { ForEach(Array(page.steps.enumerated()), id: \.offset) { StepRow(number: $0.offset + 1, step: $0.element) } }
-                Section {
-                    if shown + 1 < setup.pages.count { ActionRow("Next: \(setup.pages[shown + 1].title)") { shown += 1 } }
-                    if shown > 0 { ActionRow("Back to: \(setup.pages[shown - 1].title)") { shown -= 1 } }
-                }
-            }
-            .onChange(of: shown) { scroll.scrollTo("top", anchor: .top) }
-        }
-    }
-}

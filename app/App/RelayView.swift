@@ -46,8 +46,6 @@ struct RelayPage: View {
                 ForEach(page.facts) { FactLineRow($0) }
             } header: {
                 ListHeader("Details")
-            } footer: {
-                ListFooter(RelayPageModel.factsFooter)
             }
             Section {
                 NavigationLink(value: Route.requests(page.rk)) {
@@ -74,32 +72,66 @@ struct RelayPage: View {
 
     private func asking(_ q: Question) -> Binding<Bool> { Binding(get: { asks == q }, set: { if !$0, asks == q { asks = nil } }) }
 
-    private var status: some View {
+    @ViewBuilder private var status: some View {
         Section {
             // It takes up to 8 seconds, and the button is at the end of the page.
             StateRow(line: isRemoving ? StateLine(.busy, "Removing") : page.connection)
             StateRow(line: page.keyList)
-            if page.bannerAction == .askToTurnOff {
-                Button { asks = .bannersOff } label: { StateRow(line: page.banners, opens: true) }
+            if let v = page.version { StateRow(line: v) }
+            if page.hasTrouble { ActionRow("Try again") { act(.tryAgain) } }
+        } footer: {
+            if let f = page.footer { ListFooter(f) }
+        }
+        .disabled(isRemoving)
+        Section {
+            if page.hasBannerPage {
+                NavigationLink(value: Route.failingBanners(page.rk)) { StateRow(line: page.banners) }
             } else {
                 StateRow(line: page.banners)
             }
             switch page.bannerAction {
             case .turnOn?: ActionRow("Turn on…") { act(.turnBannersOn) }
+            case .askToTurnOff?: ActionRow("Turn off…") { asks = .bannersOff }
             case .sendAddress?: ActionRow("Send now") { act(.sendAddress) }
             case .openSettings?: ActionRow(CardText.turnOnInSettings) { act(.openSettings) }
-            case .askToTurnOff?, nil: EmptyView()
+            case nil: EmptyView()
             }
-            if let v = page.version { StateRow(line: v) }
-            if page.hasTrouble { ActionRow("Try again") { act(.tryAgain) } }
         } footer: {
-            // With two of them, the trouble comes first.
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                if let f = page.footer { ListFooter(f) }
-                if let f = page.bannerFooter { ListFooter(f) }
-            }
+            if let f = page.bannerFooter { ListFooter(f) }
         }
         .disabled(isRemoving)
+    }
+}
+
+struct FailingBannersView: View {
+    @EnvironmentObject private var model: AppModel
+    let rk: String
+
+    var body: some View {
+        FailingBannersPage(relay: model.engine.relays.first { $0.rk == rk }?.name ?? "the relay") { Task { await model.engine.sendAddress(rk: rk) } }
+    }
+}
+
+/// What to do when the last banner did not go out.
+struct FailingBannersPage: View {
+    let relay: String
+    let sendAddress: () -> Void
+
+    var body: some View {
+        let steps = RelayPageModel.failingHelp(relay)
+        PageList(title: "Banners", isInline: true) {
+            BareSection {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    NameText("The last banner did not go out").textRole(.act).accessibilityAddTraits(.isHeader)
+                    NameText("\(relay) could not send it. Requests still show in this app.").textRole(.value, color: Theme.Ink.secondary)
+                }
+            }
+            Section {
+                ForEach(Array(steps.enumerated()), id: \.offset) { n, s in
+                    StepRow(number: n + 1, step: s, button: n == steps.count - 1 ? "Send now" : nil, action: sendAddress)
+                }
+            }
+        }
     }
 }
 

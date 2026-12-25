@@ -24,7 +24,13 @@ public struct RowLabel<Lead: View, Trailing: View>: View {
 
     public var body: some View {
         let large = size.isAccessibilitySize
-        HStack(alignment: large ? .firstTextBaseline : .center, spacing: Theme.Size.leadGap) {
+        #if os(macOS)
+        let alignment = VerticalAlignment.center
+        #else
+        // As the marks in every other list of the app.
+        let alignment = VerticalAlignment.firstTextBaseline
+        #endif
+        HStack(alignment: alignment, spacing: Theme.Size.leadGap) {
             lead.frame(width: column)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: Theme.drawnName(title)).textRole(.row)

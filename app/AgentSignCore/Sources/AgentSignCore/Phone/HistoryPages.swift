@@ -64,14 +64,14 @@ public struct EntryPageModel {
     /// `trusted`: the host keys that the owner trusts now.
     public init?(_ e: HistoryEntry, trusted: Set<String> = [], time: ListTime, words: DeviceWords = .iPhone) {
         guard let r = e.request else { return nil }
-        act = r.act
+        act = r.done
         tone = CardText.tone(r.result)
         symbol = CardText.symbol(r.result)
         result = CardText.result(r.result)
         second = "\(time.exact(e.date))." + (Self.signedNothing(r.result) ? " Nothing was signed." : "")
         reason = r.reason.map(ShownText.oneLine)
         // In a commit or a tag, the rows are what the owner signs, so who asked has a group of its own.
-        let title = r.checkedTitle, whoAsked = CardText.checkedTitle(.unknown, words), from = r.from.map { [$0] } ?? []
+        let title = r.checkedTitle, whoAsked = CardText.checkedTitle(.unknown, words), from = r.from.map { [CheckedRow($0.label, $0.value.whole)] } ?? []
         let all = r.kind == .commit || r.kind == .tag ? [Group(title: whoAsked, rows: from), Group(title: title, rows: r.checked)]
             : [Group(title: title, rows: from + r.checked)]
         groups = all.filter { !$0.rows.isEmpty }

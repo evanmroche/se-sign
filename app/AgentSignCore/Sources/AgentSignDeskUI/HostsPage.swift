@@ -131,7 +131,7 @@ struct RenameHostSheet: View {
                 } else if let note = CardText.Trust.note(choice, typed: name) {
                     if note.tone == .notice { NoticeNote(text: note.fact) } else { FieldNote(note.fact, isError: true) }
                 } else {
-                    FieldNote(CardText.Trust.effect)
+                    FieldNote(CardText.Trust.effect(keys: mine.count))
                 }
             }
             SheetButtons("Rename", isReady: choice.mayTrust && name != host.name, run: {

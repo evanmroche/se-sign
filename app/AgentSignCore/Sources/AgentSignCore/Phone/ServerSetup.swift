@@ -3,50 +3,62 @@ import Foundation
 /// `Set up a server`: three short pages with the commands of the guides (README.md, relay/README.md,
 /// contrib/README.md). A test finds each command there, so the two cannot drift apart.
 public struct ServerSetup {
+    public enum Topic: String, CaseIterable, Hashable, Identifiable, Sendable {
+        case relay, keys, access
+        public var id: String { rawValue }
+        public var next: Topic? { Self.allCases.firstIndex(of: self).flatMap { $0 + 1 < Self.allCases.count ? Self.allCases[$0 + 1] : nil } }
+    }
+
     public struct Page: Identifiable {
+        public var topic: Topic
         public var title: String
-        public var text: String
+        /// What it is for, in the list of the pages.
+        public var use: String
         public var steps: [HelpStep]
-        public var id: String { title }
+        public var id: Topic { topic }
     }
 
     public let pages: [Page]
+    public func page(_ t: Topic) -> Page { pages.first { $0.topic == t }! }
 
-    /// `relay`: the name of a paired relay, for the certificate. `accessKey`: the public key line of the
-    /// SSH access key. Nil: the guides' own examples.
-    public init(relay: String? = nil, accessKey: String? = nil) {
-        let name = relay ?? "build-vm", key = accessKey ?? "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-ca"
+    /// `relay`: the name of a paired relay, for the certificate. `keys`: the public key lines, by kind.
+    /// `source`: where the source of Agent Sign is. Without them, the pages show the examples of the guides.
+    public init(relay: String? = nil, keys: [KeyKind: String] = [:], source: URL? = nil) {
+        let name = relay ?? "build-vm"
+        func key(_ k: KeyKind, _ comment: String) -> String { keys[k] ?? "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-\(comment)" }
+        let build = source.map { [HelpStep.Command("git clone \($0.absoluteString)", "Get the source:"), .init("relay/deploy/build.sh", "Then, in its folder:")] }
+            ?? [.init("relay/deploy/build.sh")]
+        var first = HelpStep("Build it", "On a computer with Go, in the folder of the Agent Sign source.")
+        first.commands = build
         pages = [
-            Page(title: "Install the relay", text: "The relay is the program on your server that sends requests. Put your own names and addresses into the commands.", steps: [
-                HelpStep("Build it", "On a computer with the source of Agent Sign. For an ARM server, set GOARCH=arm64.", .init("relay/deploy/build.sh")),
+            Page(topic: .relay, title: "Install the relay", use: "The program on your server that sends requests", steps: [
+                first,
                 HelpStep("Copy it to the server", nil, .init("scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:")),
-                HelpStep("On the server, install it", "In the copied folder. It wants a name, the https address, the IP address of the proxy, and the user of the agent.",
-                         .init("sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent")),
-                HelpStep("Check it", "It prints ok.", .init("sudo agent-sign health")),
+                HelpStep("On the server, install it", "In the copied folder. Put your own values into the command.",
+                         .init("sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent"),
+                         values: ["build-vm": "a name for the relay", "https://signer.example.com": "its address, which this iPhone can reach",
+                                  "10.0.0.2": "the IP address of your reverse proxy", "agent": "the user that the agent runs as"]),
+                HelpStep("Check it, then pair", nil, .init("sudo agent-sign health", "This prints ok:"), .init("sudo agent-sign pair", "Then scan the code that this shows:")),
             ]),
-            Page(title: "Pair it, then sign", text: "Log in again as the user of the agent first, so that the new group counts.", steps: [
-                HelpStep("On the server, make a link", "Scan the code with this iPhone.", .init("sudo agent-sign pair")),
-                HelpStep("Connect the agent", "As the user of the agent. The second command lists your keys.",
-                         .init("export SSH_AUTH_SOCK=/run/agent-sign/agent.sock"), .init("ssh-add -l")),
-                HelpStep("Sign a test commit", "In a repo that you do not need.", .init("agent-sign-git-setup"), .init("git commit --allow-empty -S -m \"Test\"")),
+            Page(topic: .keys, title: "Login key and git key", use: "Log in to servers, sign commits", steps: [
+                HelpStep("On each server, add the login key", "Add this line to ~/.ssh/authorized_keys of the user that you log in as.", .init(key(.login, "login"))),
+                HelpStep("On GitHub, add the git key", "In Settings, SSH and GPG keys, as a signing key.", .init(key(.git, "git"))),
+                HelpStep("On the relay, connect the agent", "Log in again as the user of the agent first.",
+                         .init("export SSH_AUTH_SOCK=/run/agent-sign/agent.sock"), .init("agent-sign-git-setup")),
+                HelpStep("Try it", "In a repo that you do not need. The request comes to this iPhone.", .init("git commit --allow-empty -S -m \"Test\"")),
             ]),
-            Page(title: "SSH access for a time", text: "An agent can then log in to a server for the time that you pick. Run these commands as root, in the folder contrib of the source.", steps: [
-                HelpStep("On the server, trust the key", "Add this line to ~/.ssh/authorized_keys of the user that the agent logs in as. Put the IP address of the relay after from.",
-                         .init("cert-authority,principals=\"agent-sign-\(name)\",from=\"10.0.0.30\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding \(key)")),
-                HelpStep("On the server, end old sessions", "A certificate stops only new logins. This program also ends the open sessions. Put the SSH access key into ssh-ca.pub first, and set SRC and RELAY_NAME in session-cap.conf.",
-                         .init("install -d -m 0755 /etc/agent-sign"), .init("ssh-keygen -lf ssh-ca.pub | awk '{print $2}' > /etc/agent-sign/ca.fp"),
-                         .init("install -m 0755 host/agent-sign-session-cap /usr/local/sbin/"),
-                         .init("install -m 0644 host/session-cap.conf.example /etc/agent-sign/session-cap.conf"),
-                         .init("install -m 0644 host/agent-sign-session-cap.service host/agent-sign-session-cap.timer /etc/systemd/system/"),
-                         .init("systemctl daemon-reload && systemctl enable --now agent-sign-session-cap.timer"),
-                         .init("agent-sign-session-cap --dry-run", "Check it:")),
-                HelpStep("On the relay, install the helper", "Set HostName in 50-agent-sign.conf to the server.",
+            Page(topic: .access, title: "SSH access", use: "Let an agent log in for a time that you pick", steps: [
+                HelpStep("On the server, trust the access key", "Add this line to ~/.ssh/authorized_keys of the user that the agent logs in as.",
+                         .init("cert-authority,principals=\"agent-sign-\(name)\",from=\"10.0.0.30\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding \(key(.sshCA, "ca"))"),
+                         values: ["10.0.0.30": "the IP address of the relay"]),
+                HelpStep("On the relay, install the helper", "As root, in the folder contrib of the source. Then set HostName in 50-agent-sign.conf to the server.",
                          .init("install -m 0755 vm/agent-sign-unlock vm/agent-sign-lock /usr/local/bin/"),
                          .init("install -m 0644 vm/50-agent-sign.conf /etc/ssh/ssh_config.d/"),
                          .init("ssh-keyscan -t ed25519 10.0.0.1 > /etc/ssh/agent-sign_known_hosts"),
-                         .init("ssh-keygen -lf /etc/ssh/agent-sign_known_hosts", "Compare this with the key on the server itself:"),
-                         .init("loginctl enable-linger agent")),
-                HelpStep("Ask for access", "As the user of the agent. Approve on this iPhone, then log in.", .init("agent-sign-unlock"), .init("ssh server")),
+                         .init("loginctl enable-linger agent"),
+                         values: ["10.0.0.1": "the IP address of the server", "agent": "the user that the agent runs as"]),
+                HelpStep("On the server, limit open sessions", "The time that you pick stops only new logins. The program in contrib/host ends open sessions too. Its steps are in contrib/README.md, under On the server."),
+                HelpStep("Try it", "As the user of the agent. Approve on this iPhone, then log in.", .init("agent-sign-unlock"), .init("ssh server")),
             ]),
         ]
     }

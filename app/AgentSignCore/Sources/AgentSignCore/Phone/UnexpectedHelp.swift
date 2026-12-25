@@ -14,15 +14,24 @@ public struct HelpStep: Equatable, Identifiable {
         }
     }
 
+    /// One part of the command that the owner replaces, and what it is.
+    public struct Value: Equatable, Identifiable {
+        public var example: String
+        public var meaning: String
+        public var id: String { example }
+    }
+
     public var title: String
     public var text: String?
     public var commands: [Command]
+    public var values: [Value]
     public var id: String { title }
 
-    public init(_ title: String, _ text: String? = nil, _ commands: Command...) {
+    public init(_ title: String, _ text: String? = nil, _ commands: Command..., values: KeyValuePairs<String, String> = [:]) {
         self.title = title
         self.text = text
         self.commands = commands
+        self.values = values.map { Value(example: $0.key, meaning: $0.value) }
     }
 }
 
@@ -45,12 +54,12 @@ public struct UnexpectedHelp: Equatable {
         relay = name
         self.rk = rk
         claims = r?.claims ?? []
-        removeFooter = "It can no longer ask this \(words.name). Other devices are not changed."
+        removeFooter = "Your other devices still get its requests."
         let outcome: Outcome
         switch r?.result {
-        case .denied?: (outcome, first) = (.nothing, "You denied it, so nothing was signed. These steps find out who asked.")
+        case .denied?: (outcome, first) = (.nothing, "You denied it, so nothing was signed.")
         case .deniedOn(let d)?:
-            (outcome, first) = (.nothing, "It was denied on \(CardText.device(d)), so nothing was signed. These steps find out who asked.")
+            (outcome, first) = (.nothing, "It was denied on \(CardText.device(d)), so nothing was signed.")
         case .refused?: (outcome, first) = (.nothing, "Agent Sign refused it, so nothing was signed.")
         case .expired?: (outcome, first) = (.nothing, "Nobody answered, so nothing was signed.")
         case .notConfirmed?: (outcome, first) = (.signed, "The signature may have been used. Act as if it was.")
@@ -60,11 +69,11 @@ public struct UnexpectedHelp: Equatable {
         case .notKnown?, .leftTo?: (outcome, first) = (.signed, "This \(words.name) does not know how it ended. Act as if it was approved.")
         case .ended?, .failed?, .noTouch?, .noAnswer?, .noYubiKey?, .noMorePINs?, .notFetched?:
             (outcome, first) = (.nothing, "This \(words.name) sent no signature.")
-        case nil: (outcome, first) = (.nothing, "Deny it if it still waits. These steps find out who asked.")
+        case nil: (outcome, first) = (.nothing, "Deny it if it still waits.")
         }
 
         let find = HelpStep("On \(name), find the program", "Compare the running programs with the reported details.", .init(Self.whoAsked))
-        let stop = HelpStep("On \(name), stop the agent", "It can ask again as long as it runs.")
+        let stop = HelpStep("On \(name), stop the agent")
         guard outcome == .signed else {
             steps = [find, stop]
             return
@@ -75,14 +84,14 @@ public struct UnexpectedHelp: Equatable {
                 HelpStep("On each server, remove the key", "Delete the cert-authority line of the SSH access key. New logins stop at once, for every relay that uses this key.",
                          .init(Self.findKeyLine, "Show the files that have the line:")),
                 HelpStep("On each server, end the open sessions", "Removing the key does not close them.",
-                         .init(Self.sessions, "Show the open sessions:"), .init(Self.endSession, "End each one, with its number after pid=:")),
+                         .init(Self.sessions, "Show the open sessions:"), .init(Self.endSession, "End each session. Its number stands after pid= in the list:")),
                 stop,
             ]
         case .login:
             // Only a name that the owner gave to the host key.
             let host = r?.checked.first { $0.label == "Host" }?.value.whole
             steps = [HelpStep("On \(host ?? "the server"), end the session", nil,
-                              .init(Self.sessions, "Show the open sessions:"), .init(Self.endSession, "End each one, with its number after pid=:")), find, stop]
+                              .init(Self.sessions, "Show the open sessions:"), .init(Self.endSession, "End each session. Its number stands after pid= in the list:")), find, stop]
         case .commit, .tag: steps = [HelpStep("Do not merge or push it"), find, stop]
         case .unknown: steps = [find, stop]
         }

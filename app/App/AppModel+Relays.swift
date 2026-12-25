@@ -130,7 +130,7 @@ extension AppModel {
     func remove(_ relay: Relay) async -> PhoneEngine.Removal {
         let r = await engine.remove(relay)
         path.removeAll { $0 == .relay(relay.rk) }
-        if let left = RelayPageModel.result(r, relay: relay.name) { say(left) }
+        if let left = RelayPageModel.result(r, relay: relay.name) { say(left, title: "Remove \(relay.name)") }
         return r
     }
 
@@ -149,6 +149,11 @@ extension AppModel {
             return false
         }
         return RelayPageModel(r, in: home, requestsToday: today.count)
+    }
+
+    func trust(_ key: HostKeyToTrust, as name: String) throws {
+        objectWillChange.send()
+        try Store.trust(key.fingerprint, as: name, relay: key.relay)
     }
 
     func removeHosts(_ fingerprints: [String]) {

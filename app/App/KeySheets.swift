@@ -43,11 +43,8 @@ struct DeleteKeyForm: View {
         FitSheet("Delete key") {
             if let refusal {
                 VStack(alignment: .leading, spacing: Theme.Space.l) {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        NameText(title).textRole(.act).accessibilityAddTraits(.isHeader)
-                        NameText(refusal).textRole(.value, color: Theme.Ink.secondary)
-                    }
-                    SheetButton("Close", .neutral, action: close)
+                    ResultLine(.init(Words(.notice, "\(key.raw) was not deleted", refusal)))
+                    SheetButton("Close", action: close)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {

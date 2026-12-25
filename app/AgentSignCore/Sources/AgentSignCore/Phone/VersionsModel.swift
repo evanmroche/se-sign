@@ -83,17 +83,13 @@ public struct VersionsModel: Equatable {
             switch life.channel {
             case .xcode:
                 if let ends = life.ends { facts = [FactLine("Opens until", home.time.date(ends))] }
-                footer = statuses.isEmpty ? "Your Mac updates this app."
-                    : isOlder ? "Your Mac updates this app when a release changes it. Keep the iPhone unlocked, on the cable or on the same Wi-Fi as the Mac. The app closes for a moment."
-                    : "Your Mac updates this app. There is nothing to do here."
+                if isOlder { footer = "Your Mac updates this app. Keep the iPhone unlocked, on the cable or on the same Wi-Fi as the Mac." }
             case .testflight, .appstore:
                 facts = [FactLine("Comes from", life.channel == .appstore ? "App Store" : "TestFlight")]
                 if life.channel == .testflight, let ends = life.ends { facts.append(FactLine("Opens until about", home.time.date(ends))) }
                 if isOlder {
                     button = open
-                    footer = "Open \(store) and tap Update. No update there yet? Look again later. Until then, this version works."
-                } else {
-                    footer = life.channel == .appstore ? "The App Store updates this app." : "TestFlight updates this app. Each test version opens for 90 days."
+                    footer = "Open \(store) and tap Update. No update there yet? Look again later."
                 }
             }
         }

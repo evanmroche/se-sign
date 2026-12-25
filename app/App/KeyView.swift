@@ -8,10 +8,11 @@ struct KeyView: View {
 
     var body: some View {
         // The key can go while its page is open.
-        if let page = model.keyPage(name, isNew: isNew) {
+        if let page = model.keyPage(name) {
             KeyPage(page: page) { a in
                 switch a {
                 case .replace: model.screens.show(.replaceKeys(PhoneKey(name: name).map { [$0] }))
+                case .make: model.perform(.makeKeys)
                 case .delete: if let k = PhoneKey(name: name) { model.screens.show(.deleteKey(k)) }
                 }
             }
@@ -19,17 +20,11 @@ struct KeyView: View {
             EmptyPage(symbol: .key, words: Words(.plain, "This key is gone"))
         }
     }
-
-    /// Made a moment ago, also in place of an old one: no server knows it yet.
-    private var isNew: Bool {
-        guard let made = model.keys.signing.first(where: { $0.key.raw == name })?.protection?.made else { return false }
-        return Date().timeIntervalSince(made) < 600
-    }
 }
 
 /// One key: does it work, its public half, and how it is protected.
 struct KeyPage: View {
-    enum Action { case replace, delete }
+    enum Action { case replace, make, delete }
 
     let page: KeyPageModel
     let act: (Action) -> Void
@@ -41,8 +36,7 @@ struct KeyPage: View {
             Section {
                 StateRow(line: page.state)
                 if page.canReplace { ActionRow("Replace…") { act(.replace) } }
-            } footer: {
-                if page.isNew { NameText(KeyPageModel.installFirst).textRole(.value) }
+                if page.canMake { ActionRow("Make the missing keys") { act(.make) } }
             }
             if let key = page.publicKey {
                 Section {

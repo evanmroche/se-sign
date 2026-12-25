@@ -1,40 +1,26 @@
 import AgentSignCore
 import SwiftUI
 
-/// "Trust this host key", over the card of the request. It never approves the request.
+/// "Trust this host key", from the card of a request or from the history. It never approves the request.
 struct TrustSheet: View {
-    @Environment(\.dismiss) private var dismiss
     let key: HostKeyToTrust
     let requestEnded: Bool
     /// Only for a sample.
     var typed: String?
     var pasted: String?
     let trust: (String) throws -> Void
+    let close: () -> Void
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                TrustForm(key, requestEnded: requestEnded, typed: typed, pasted: pasted, trust: save)
-                    .padding(.horizontal, Theme.Size.cardPadding)
-                    .padding(.vertical, Theme.Space.m)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollDismissesKeyboard(.interactively)
-            .background(Theme.cardPage)
-            .navigationTitle(CardText.Trust.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
+        FitSheet(CardText.Trust.title) {
+            TrustForm(key, requestEnded: requestEnded, typed: typed, pasted: pasted, trust: save)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) } }
         }
-        .tint(Theme.Ink.link)
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Theme.cardPage)
     }
 
     private func save(_ name: String) -> String? {
         do { try trust(name) } catch { return "\(error)" }
-        dismiss()
+        close()
         return nil
     }
 }

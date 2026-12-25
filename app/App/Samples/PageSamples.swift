@@ -57,6 +57,7 @@ enum PageData {
                              relay: Relay(name: relay, url: URL(string: "https://\(relay).example.com")!, key: id), result: result, asked: at, words: .iPhone)
         guard case .request(var r) = e.content else { return e }
         (r.act, r.kind, r.reason, r.checked, r.unknownHostKey, r.rk) = (act, kind, reason, checked, unknown, id)
+        r.granted = kind == .access ? 3600 : nil
         r.checkedTitle = CardText.checkedTitle(kind, .iPhone)
         r.claims = claims ?? startedBy(kind, ["claude", "bash", kind == .commit ? "git" : "ssh"])
         r.from = CheckedRow("From", "ops on \(relay)", "Signed with the key of \(relay)")
@@ -152,9 +153,11 @@ final class RelaySamples: SampleSet {
             page("detail.relay.remove") { RelayPage(page: self.model(), asks: .remove) { _ in } },
             Sample("detail.relay.finish", ends: ["unpair"]) {
                 SampleSheet {
-                    FitSheet { NoticePage(words: RelayPageModel.result(.finishOnServer(command: DeviceName.unpairCommand("iPhone")), relay: "build-vm")!, button: nil, run: {}, close: {}) }
+                    FitSheet("Remove build-vm") { NoticePage(words: RelayPageModel.result(.finishOnServer(command: DeviceName.unpairCommand("iPhone")), relay: "build-vm")!, button: nil, run: {}, close: {}) }
                 }
             },
+            page("detail.relay.end") { RelayPage(page: self.model()) { _ in }.modifier(ShowsEnd()) },
+            page("detail.banners.failing.page", back: "build-vm") { FailingBannersPage(relay: "build-vm") {} },
             page("detail.relay.removing") { RelayPage(page: self.model(), isRemoving: true) { _ in } },
             page("detail.banners.change") { RelayPage(page: self.model(), asks: .bannersOff) { _ in } },
         ]
@@ -172,7 +175,7 @@ final class RelaySamples: SampleSet {
         }
         return [
             state("detail.relay") { _ in },
-            state("detail.relay.off", ends: ["60 seconds only."]) { r in
+            state("detail.relay.off", ends: ["is awake."]) { r in
                 r.fault = fault("HTTP 502, no relay signature")
                 r.lastAnswer = Sample.now - 29 * 60
                 r.relay.keysStale = true
@@ -205,6 +208,9 @@ final class KeyPageSamples: SampleSet {
         let work = PhoneKey(name: "login-work")!
         return [
             key("detail.key", ends: ["check commits."]) { _ in },
+            page("detail.key.end") {
+                KeyPage(page: KeyPageModel(PageData.key(.git), publicKey: PageData.line(.git), fingerprint: PageData.fingerprint, home: PageData.home())) { _ in }.modifier(ShowsEnd())
+            },
             key("detail.key.dead") { $0.isDead = true },
             key("detail.key.missing") { $0.protection = nil },
             key("detail.key.unsafe") { $0.protection = KeyProtection(inEnclave: false, canBeCopied: true, canSync: true, needs: .nothing, made: Sample.now - 3 * PageData.day) },
@@ -256,11 +262,13 @@ final class KeyPageSamples: SampleSet {
 final class HostSamples: SampleSet {
     override var samples: [Sample] {
         [
-            page("detail.hosts", ends: ["marked as unknown."]) { HostsPage(page: HostsModel(PageData.hosts, time: PageData.time)) },
+            page("detail.hosts", ends: ["web-01"]) { HostsPage(page: HostsModel(PageData.hosts, time: PageData.time)) },
             page("detail.hosts.empty", ends: ["from the request."]) { HostsPage(page: HostsModel(TrustedHosts())) },
-            page("detail.host", back: "Trusted hosts") { HostPage(page: PageData.webHost) { _ in } },
-            page("detail.host.remove", back: "Trusted hosts") { HostPage(page: PageData.webHost, asks: true) { _ in } },
-            page("detail.host.rename", back: "web-01") { RenamePage(name: "web-01", pins: ["SHA256:b2": "db-02"], typed: "web-1") { _ in nil } },
+            page("detail.host", back: "Trusted hosts") { HostPage(page: PageData.webHost, rename: {}, remove: {}) },
+            Sample("detail.host.remove", ends: ["Remove both keys"]) { SampleSheet { RemoveHostForm(page: PageData.webHost) { _ in } cancel: {} } },
+            Sample("detail.host.rename") {
+                SampleSheet { RenameForm(name: "web-01", pins: ["SHA256:b2": "db-02"], typed: "web-1") { _ in nil } cancel: {} }
+            },
         ]
     }
 }
@@ -279,7 +287,10 @@ final class HistorySamples: SampleSet {
             help("detail.unexpected.login", PageData.entry(10, "Log in to web-01 as deploy", .approved, checked: [CheckedRow("Host", "web-01")])),
             help("detail.unexpected.git", PageData.entry(3, "Sign commit “Fix the pod timer drift”", .approved, .commit)),
             help("detail.unexpected.access", PageData.access),
-            page("detail.serversetup", back: "Settings") { ServerSetupPages(setup: ServerSetup()) },
+            page("detail.serversetup", back: "Settings") { ServerSetupPage(setup: ServerSetup()) },
+            page("detail.serversetup.relay", back: "Set up a server") { ServerTopicPage(setup: ServerSetup(), topic: .relay) },
+            page("detail.serversetup.keys", back: "Set up a server") { ServerTopicPage(setup: ServerSetup(), topic: .keys) },
+            page("detail.serversetup.access", back: "Set up a server") { ServerTopicPage(setup: ServerSetup(), topic: .access) },
         ]
     }
 
@@ -302,7 +313,7 @@ final class SettingsSamples: SampleSet {
             page("detail.settings") { SettingsPage(page: SettingsModel(PageData.home()), hasDemo: true, links: links) { _ in } },
             page("detail.about") { SettingsPage(page: SettingsModel(PageData.home()), hasDemo: true, links: links) { _ in }.modifier(ShowsEnd()) },
             page("detail.settings.removeall") { SettingsPage(page: SettingsModel(PageData.home()), hasDemo: true, links: links, asks: true) { _ in } },
-            page("detail.settings.name", back: "Settings") { DeviceNamePage(typed: "iPhone") { _ in nil } },
+            page("detail.settings.name", back: "Settings") { DeviceNamePage(name: "iPhone") { _ in nil } },
         ]
     }
 }

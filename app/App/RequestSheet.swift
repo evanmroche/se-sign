@@ -13,27 +13,22 @@ struct RequestSheet: View {
     var room: CGFloat = Self.largest
 
     @State private var height: CGFloat = 0
-    @State private var detent: PresentationDetent = .medium
     @State private var key: HostKeyToTrust?
     @State private var openedPage = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button("Close") { model.closeSheet() }
-                .textRole(.row, color: Theme.Ink.link)
-                .frame(minHeight: Theme.Size.hitArea)
-                .padding(.top, Theme.Space.m)
-                .padding(.horizontal, Theme.Size.cardPadding)
-                .accessibilityIdentifier("sheet.close")
-            RequestCard(controller, space: room - Self.bar, note: model.showsCloseHint ? CardText.closingDoesNotDeny : nil,
+        SheetFrame("", height: height) { bar in
+            RequestCard(controller, space: room - bar, note: model.showsCloseHint ? CardText.closingDoesNotDeny : nil,
                         open: { $0 == .trust ? openTrust() : model.help(controller) }, onHeight: fit)
                 .frame(maxHeight: .infinity, alignment: .top)
                 // The card brings its own margin.
                 .padding(.top, -Theme.Space.s)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { model.closeSheet() }.accessibilityIdentifier("sheet.close")
+                    }
+                }
         }
-        .presentationDetents(height > 0 ? [.height(height), .large] : [.medium, .large], selection: $detent)
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Theme.cardPage)
         .onChange(of: controller.card.trustLink != nil, initial: true) {
             // The checks must name the key first.
             guard page == .trust, !openedPage, controller.card.trustLink != nil else { return }
@@ -41,11 +36,9 @@ struct RequestSheet: View {
             openTrust()
         }
         .sheet(item: $key, onDismiss: { controller.isCovered = false }) { k in
-            TrustSheet(key: k, requestEnded: controller.phase.isEnd) { try controller.trustHost(as: $0) }
+            TrustSheet(key: k, requestEnded: controller.phase.isEnd) { try controller.trustHost(as: $0) } close: { key = nil }
         }
     }
-
-    private static let bar = Theme.Size.hitArea + Theme.Space.m - Theme.Space.s
 
     private func openTrust() {
         guard let review = controller.review, let k = HostKeyToTrust(review, pins: Store.hosts.names) else { return }
@@ -54,11 +47,8 @@ struct RequestSheet: View {
     }
 
     private func fit(_ card: CGFloat) {
-        let new = ceil(card) + Self.bar
-        guard abs(new - height) > 1 else { return }
-        height = new
-        // A sheet that the owner dragged to full height stays there.
-        if detent != .large { detent = .height(new) }
+        let new = ceil(card) - Theme.Space.s
+        if abs(new - height) > 1 { height = new }
     }
 
     /// The screen without its safe areas and the gap over a sheet of full height.

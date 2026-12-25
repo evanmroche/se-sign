@@ -826,7 +826,9 @@ public enum CardText {
                                                command: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
         public static let hostKey = "Host key"
         public static let field = "Host name"
-        public static let effect = "Later logins to this key show this name, with no warning."
+        public static let effect = effect(keys: 1)
+        /// `keys`: how many keys have the name.
+        public static func effect(keys n: Int) -> String { "Later logins to \(n == 1 ? "this key" : "these keys") show this name, with no warning." }
         public static let compareLink = "Compare with a fingerprint…"
         public static let compareField = "Fingerprint from the server, if you want Agent Sign to compare it"
         public static let same = Words(.ok, "It is the same key.")

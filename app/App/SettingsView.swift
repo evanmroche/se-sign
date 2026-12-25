@@ -69,8 +69,6 @@ struct SettingsPage: View {
                 Toggle(isOn: $showDetails) { Text("Always show details").textRole(.row) }.tint(Theme.Switch.on)
             } header: {
                 ListHeader("Requests")
-            } footer: {
-                ListFooter("Opens every request with fingerprints, folders and the whole message. Warnings always show.")
             }
             Section {
                 NavigationLink(value: Route.deviceName) { ListRow(lead: .none, title: "Name for relays", trailing: page.deviceName) }
@@ -131,8 +129,6 @@ struct SettingsPage: View {
             } else if page.hasRelays {
                 ActionRow("Remove this iPhone from all relays…", isDestructive: true) { asks = true }
             }
-        } footer: {
-            ListFooter(SettingsModel.lastFooter)
         }
     }
 }
@@ -141,7 +137,7 @@ struct DeviceNameView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        DeviceNamePage(typed: model.home().deviceName) { name in
+        DeviceNamePage(name: model.home().deviceName) { name in
             do { try Store.setDeviceName(name) } catch { return "\(error)" }
             model.objectWillChange.send()
             model.path.removeAll { $0 == .deviceName }
@@ -151,16 +147,23 @@ struct DeviceNameView: View {
 }
 
 struct DeviceNamePage: View {
-    @State var typed: String
+    let name: String
+    @State private var typed: String
     @State private var problem: String?
     /// Returns what is wrong, or nil.
     let save: (String) -> String?
 
+    init(name: String, save: @escaping (String) -> String?) {
+        self.name = name
+        self.save = save
+        _typed = State(initialValue: name)
+    }
+
     var body: some View {
         FormPage(title: "Name for relays") {
-            FormField("Name for relays", text: $typed)
+            FormField("Name", text: $typed)
             FieldNote(problem ?? SettingsModel.nameFooter, isError: problem != nil)
-            SheetButton("Save", isReady: DeviceName.typed(typed) != nil) { problem = save(typed) }
+            SheetButton("Save", isReady: DeviceName.typed(typed).map { $0 != name } ?? false) { problem = save(typed) }
         }
     }
 }

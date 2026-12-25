@@ -41,6 +41,9 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         public var claims: [ClaimRow]
         /// The host key, when it was unknown, so it can still be trusted.
         public var unknownHostKey: String?
+
+        /// The act in the history. After an approval of SSH access, the time is the main fact.
+        public var done: String { kind == .access ? granted.map { "Let \(relay) log in for \(CardText.time($0))" } ?? act : act }
     }
 
     public enum Content: Codable, Equatable, Sendable {
@@ -168,7 +171,7 @@ public extension CardText {
         case .event(let event, let name): return (Self.event(event, ShownText.oneLine(name)), nil)
         case .request(let r):
             let key = withKey && r.result == .approved ? " with \(r.key)" : ""
-            return (r.act, "\(result(r.result))\(key), \(r.relay)")
+            return (r.done, "\(result(r.result))\(key), \(r.relay)")
         }
     }
 }
