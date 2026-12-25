@@ -17,6 +17,10 @@ public enum HostName {
 
     private static func isDigit(_ u: Unicode.Scalar) -> Bool { ("0"..."9").contains(u) }
 
+    /// A short name from a relay or a request, when it can stand in a sentence of ours. Nil: use neutral
+    /// words. Any other text can hold a sentence of its own.
+    static func inSentence(_ name: String) -> String? { name.utf8.count <= RelayClaims.maxName && isValid(name) ? name : nil }
+
     /// An account name that can stand in a sentence. Any other name is the client's own text and
     /// can copy a host or our words.
     public static func isPlainUser(_ name: String) -> Bool {

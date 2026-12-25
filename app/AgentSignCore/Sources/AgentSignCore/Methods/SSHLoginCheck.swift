@@ -40,54 +40,6 @@ public struct SSHLoginCheck: RequestCheck {
         return ok ? d : nil
     }
 
-    /// The command that `ssh` runs on the server, from its command line. Nil when there is none, and when
-    /// there is more than one way to read the line: the relay joins the arguments with spaces.
-    /// `user`: the account in the signed login.
-    static func remoteCommand(_ line: String, user: String) -> String? {
-        // The relay cuts a line at 4096 bytes. The end of a cut command could be the important part.
-        guard line.utf8.count < 4095 else { return nil }
-        var rest = line.split(separator: " ", omittingEmptySubsequences: false)[...]
-        guard let program = rest.popFirst(), program == "ssh" || program.hasSuffix("/ssh") else { return nil }
-        // The options of ssh(1) that do not change what runs. Those in `valued` have a value.
-        let plain = Set("1246AaCfgKkMnqTtvXxYy"), valued = Set("BbcDEeFIiJLlmoPpRSw")
-        // Their values can hold spaces, or they are a command.
-        let unclear: Set<String> = ["proxycommand", "localcommand", "remotecommand", "knownhostscommand", "sendenv", "setenv", "userknownhostsfile",
-                                    "globalknownhostsfile", "permitremoteopen", "sessiontype", "forkafterauthentication", "stdinnull"]
-
-        /// Takes the options at the start. False: unclear.
-        func options() -> Bool {
-            while let word = rest.first, word.hasPrefix("-") {
-                rest.removeFirst()
-                if word == "--" { return true }
-                var flags = word.dropFirst()
-                guard !flags.isEmpty else { return false }
-                while let f = flags.popFirst() {
-                    if plain.contains(f) { continue }
-                    guard valued.contains(f), let value = flags.isEmpty ? rest.popFirst() : flags, !value.isEmpty else { return false }
-                    if f == "l", value != user { return false }
-                    if f == "o" {
-                        let parts = value.split(separator: "=", maxSplits: 1)
-                        guard parts.count == 2, !unclear.contains(parts[0].lowercased()) else { return false }
-                    }
-                    break
-                }
-            }
-            return true
-        }
-
-        let endsOptions = { rest.prefix { $0.hasPrefix("-") }.contains("--") }()
-        guard options(), let target = rest.popFirst() else { return nil }
-        let isPlain = { (u: Unicode.Scalar) in u.isASCII && (u.properties.isAlphabetic || u.properties.numericType != nil || ".-_:[]%@/".unicodeScalars.contains(u)) }
-        guard !target.isEmpty, target.unicodeScalars.allSatisfy(isPlain) else { return nil }
-        let name = target.hasPrefix("ssh://") ? target.dropFirst(6) : target
-        if let at = name.lastIndex(of: "@"), name[..<at] != user { return nil }
-        // ssh also takes options after the host.
-        if !endsOptions, !options() { return nil }
-        let command = rest.joined(separator: " ")
-        guard !command.hasPrefix("-"), command.contains(where: { !$0.isWhitespace }) else { return nil }
-        return command
-    }
-
     public func check(_ review: inout Review, request r: SignRequest, data: Data, context c: CheckContext) {
         // 1. The data must be a user-auth request for public key auth. OpenSSH 8.9 and later use
         // "publickey-hostbound-v00@openssh.com", which adds the server's host key at the end.
@@ -151,7 +103,17 @@ public struct SSHLoginCheck: RequestCheck {
                 }
             }
         }
-        review.claims.runs = r.caller?.cmdline.flatMap { Self.remoteCommand($0, user: user) }.flatMap(RelayClaims.line)
+        if let line = r.caller?.cmdline {
+            var named: String?
+            if case .trusted(let name) = host { named = name }
+            let ssh = SSHCommandLine(line, user: user, host: named)
+            review.claims.openings = SSHCommandLine.Opening.allCases.filter(ssh.openings.contains)
+            switch ssh.runs {
+            case .nothing: break
+            case .command(let c): review.claims.runs = RelayClaims.line(c)
+            case .unclear: review.claims.runsIsUnclear = true
+            }
+        }
         review.facts = .login(LoginFacts(
             host: host, fingerprint: fp, account: ShownText.oneLine(account),
             extra: colon.map { ShownText.oneLine(String(scalars[$0...])) },

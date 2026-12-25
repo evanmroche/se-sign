@@ -51,6 +51,10 @@ public enum Notice: Equatable {
     case blankSubject
     case strayMarks(Int)
     case remoteNotShown
+    /// The ssh command line asks for tunnels, or for a connection that stays.
+    case opensMore([SSHCommandLine.Opening])
+    /// This Mac cannot read its known_hosts, in this file.
+    case knownHostsNotRead(String)
     /// The relay sent git objects that do not belong to this commit.
     case filesDoNotMatch
 
@@ -84,7 +88,9 @@ public enum Notice: Equatable {
         if let notSigned { out.append(.notSigned(notSigned)) }
         if let m = deniedMinutesAgo { out.append(.deniedBefore(minutes: m)) }
         switch review.facts {
-        case .login(let f)?: out += login(f)
+        case .login(let f)?:
+            out += login(f)
+            if !review.claims.openings.isEmpty { out.append(.opensMore(review.claims.openings)) }
         case .git(let f)?: out += git(f)
         case .access?:
             if let s = review.time(picked: picked), Danger.access(s) != nil { out.append(.longAccess(s)) }
@@ -103,6 +109,7 @@ public enum Notice: Equatable {
             // Without a memory of this key, the card has a gray row in its place.
             if !f.namesHostKey, f.pin?.namedHostKey == true { out.append(.hostKeyNotNamed(name)) }
         }
+        if case .unknown = f.host, let file = f.unreadKnownHosts { out.append(.knownHostsNotRead(file)) }
         if f.forwarded { out.append(.forwardedAgent) }
         if !HostName.isPlainUser(f.account) { out.append(.unusualUser(f.account)) }
         if f.service != "ssh-connection" { out.append(.service(f.service)) }
@@ -131,6 +138,12 @@ public enum Notice: Equatable {
 }
 
 extension Review {
+    /// True when the PIN of the YubiKey is all that is missing: there is nothing to warn about, to read
+    /// first, or to pick. Any other card comes back after the PIN, with its switches and Approve.
+    func signsAfterPIN(deniedMinutesAgo: Int?) -> Bool {
+        kind != .access && Notice.all(self, deniedMinutesAgo: deniedMinutesAgo).isEmpty
+    }
+
     /// The time that Approve would give: the picked one if the method offers it, else the shortest.
     public func time(picked: Int?) -> Int? {
         picked.flatMap { durations.contains($0) ? $0 : nil } ?? durations.min()

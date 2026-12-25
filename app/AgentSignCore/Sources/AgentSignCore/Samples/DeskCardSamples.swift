@@ -89,6 +89,14 @@ final class DeskCardSamples: SampleSet {
             Sample("desk.card.scene.light") { Scene(isTerminal: false) { DeskSample(LoginCardSamples.unknown(), left: 54).view } },
             Sample("desk.card.scene.dark") { Scene(isTerminal: true) { DeskSample(commit()).view } },
             sample("refused.revoked", ends: ["ssh refuses it too"]) { DeskSample(Self.revoked(), .refused, left: 50, keyboard: true) },
+            sample("card.login.unread", ends: ["on the server first"]) {
+                var v = LoginCardSamples.unknown()
+                if case .login(var f)? = v.facts {
+                    (f.knownAs, f.unreadKnownHosts) = ([], "~/.ssh/known_hosts")
+                    v.facts = .login(f)
+                }
+                return DeskSample(v)
+            },
             sample("refused.noyubikey", ends: ["needs the key yk-git"]) { DeskSample(commit(), .noYubiKey(key: "yk-git"), left: 46, keyboard: true) },
             sample("desk.sample.ask", ends: ["it signs nothing"]) {
                 let (request, review) = DeskSampleRequest.make(now: Sample.now)
@@ -116,6 +124,9 @@ final class DeskPINSamples: SampleSet {
             pin("pin.first", .first, ends: ["then you touch it", "Return unlocks. Esc denies"]),
             pin("pin.reload", .reload, left: 31, ends: ["can have forgotten its PIN"]),
             pin("pin.wrong", .wrong, ends: ["locks after 3 wrong PINs"]),
+            sample("pin.danger", ends: ["on your iPhone too"]) {
+                DeskSample(R.commit("Agent Sign release: 1.4.0"), .pin(.first), left: 42, keyboard: true)
+            },
             pin("pin.blocked", .blocked, left: 29, ends: ["yk-load"]),
         ]
     }

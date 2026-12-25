@@ -286,7 +286,7 @@ extension Review {
         if f.strayMarks > 0 {
             warn("Hidden characters", "Emoji style marks (U+FE0E or U+FE0F) with no emoji: \(f.strayMarks)")
         }
-        for h in f.unusualFields { warn("Header", "\(h.name) (\(h.count))") }
+        for h in f.unusualFields { warn("Header", "\(h.name.isEmpty ? "Odd name" : h.name) (\(h.count))") }
         let length = f.subject.unicodeScalars.count
         if length > CutText.subjectMax { warn("Subject", "Long: \(length) characters. The card may cut it.") }
         if let t = f.tag {
@@ -294,7 +294,7 @@ extension Review {
             verb = "Sign tag"
             rows.append(.init("tag.fill", "Tag", cut(t.name)))
             rows.append(.init("number", "Object", t.object, .mono))
-            if t.objectType != "commit" { warn("Tag type", "Tags a \(t.objectType), not a commit") }
+            if t.objectType != "commit" { warn("Tag type", "Does not tag a commit") }
         }
         if let who = f.author { rows.append(.init("person.fill", f.tag == nil ? "Author" : "Tagger", cut(who))) }
         if let c = f.otherCommitter { warn("Committer", cut(c), icon: "person.fill.questionmark") }
