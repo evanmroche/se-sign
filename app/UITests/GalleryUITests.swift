@@ -33,7 +33,8 @@ final class GalleryUITests: XCTestCase {
         // Never for the footer itself.
         guard let e, e.label.range(of: "^(Deny|Approve|Try|Close|Open|Check|Read the|[0-9]+ s)", options: .regularExpression) == nil else { return false }
         let first = ["card.timeleft", "card.result"].map { app.descendants(matching: .any)[$0] }.first { $0.exists }
-        let gap: CGFloat = 12
+        // The space over the footer, and the fade over that: Theme.Size.scrollFade.
+        let gap: CGFloat = 12 + 32
         return first.map { e.frame.maxY > $0.frame.minY - gap && e.frame.minY < app.frame.maxY && e.identifier != $0.identifier } ?? false
     }
     private static let cards = ["card.", "phase.", "refused.", "fit.", "stress.", "demo."]
