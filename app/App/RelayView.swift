@@ -22,7 +22,7 @@ struct RelayView: View {
         case .sendKeys: Task { await model.engine.sendKeys(to: rk) }
         case .sendAddress: Task { await model.engine.sendAddress(rk: rk) }
         case .openSettings: model.perform(.openSettings)
-        case .turnBannersOn: Task { await model.setBanners(true, rk: rk) }
+        case .turnBannersOn: Task { await model.askBanners(rk: rk) }
         case .turnBannersOff: Task { await model.setBanners(false, rk: rk) }
         case .remove: Task { if let r = Store.relay(rk: rk) { await model.remove(r) } }
         }

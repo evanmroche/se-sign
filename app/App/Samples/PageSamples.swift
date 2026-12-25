@@ -6,23 +6,22 @@ import SwiftUI
 @MainActor
 enum PageData {
     static let day: TimeInterval = 86400
-    static let time = TimeWords(now: Sample.now, locale: Locale(identifier: "en_US"), timeZone: .gmt)
+    static let time = SampleHome.time
     static let list = ListTime(now: Sample.now, locale: Locale(identifier: "en_US"), timeZone: .gmt)
 
-    static func relay(_ name: String, _ id: String, version: String = "1.4.0", _ change: (inout RelayState) -> Void = { _ in }) -> RelayState {
-        var r = Relay(name: name, url: URL(string: "https://\(name).example.com")!, key: id, paired: Sample.now - 3 * day)
-        r.device = "iPhone"
-        var s = RelayState(relay: r, lastAnswer: Sample.now - 2)
-        s.status = RelayStatus(version: version, commit: version, update: .init(mode: "on", state: "idle"), devices: [
-            .init(device: "iPhone", version: version, seen: Int(Sample.now.timeIntervalSince1970)),
-            .init(device: "mac-desk", version: "1.4.0", seen: Int(Sample.now.timeIntervalSince1970) - 60),
-        ])
-        change(&s)
-        return s
+    /// It says its version, and knows a Mac.
+    static func relay(_ name: String, version: String = "1.4.0", _ change: (inout RelayState) -> Void = { _ in }) -> RelayState {
+        SampleHome.relay(name) { s in
+            s.relay.device = "iPhone"
+            s.status = RelayStatus(version: version, commit: version, update: .init(mode: "on", state: "idle"), devices: [
+                .init(device: "iPhone", version: version, seen: Int(Sample.now.timeIntervalSince1970)),
+                .init(device: "mac-desk", version: "1.4.0", seen: Int(Sample.now.timeIntervalSince1970) - 60),
+            ])
+            change(&s)
+        }
     }
 
-    static let buildID = "Zk3vX0aBcD1eF2gHiJ4kL5mN6oP7qR8sT9uV0wX1yZ2"
-    static let miniID = "Qm8nP4rStU5vW6xYzA7bC8dE9fG0hI1jK2lM3nO4pQ5"
+    static let buildID = SampleHome.relay().id, miniID = SampleHome.relay("mac-mini").id
 
     static func key(_ k: PhoneKey, _ change: (inout PhoneKeys.Entry) -> Void = { _ in }) -> PhoneKeys.Entry {
         var e = PhoneKeys.Entry(key: k, protection: KeyProtection(made: Sample.now - 3 * day))
@@ -31,10 +30,11 @@ enum PageData {
     }
 
     static func home(app: AppLife = AppLife(version: "1.4.0", ends: Sample.now + 68 * day), _ change: (inout HomeSnapshot) -> Void = { _ in }) -> HomeSnapshot {
-        var h = HomeSnapshot(deviceName: "iPhone", keys: PhoneKeys(signing: PhoneKey.defaults.map { key($0) }, transport: key(.transport)),
-                             relays: [relay("build-vm", buildID), relay("mac-mini", miniID)], app: app, time: time)
-        change(&h)
-        return h
+        SampleHome.home { h in
+            h.app = app
+            h.relays = [relay("build-vm"), relay("mac-mini")]
+            change(&h)
+        }
     }
 
     static func line(_ k: PhoneKey) -> String { "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBExample \(k.comment)" }
@@ -113,10 +113,8 @@ struct SampleStack<Page: View>: View {
 
 /// A sheet over an empty page.
 struct SampleSheet<Content: View>: View {
-    var detents: Set<PresentationDetent> = [.large]
     @ViewBuilder let content: () -> Content
-
-    var body: some View { Theme.background.ignoresSafeArea().sheet(isPresented: .constant(true)) { content().presentationDetents(detents) } }
+    var body: some View { Theme.background.ignoresSafeArea().sheet(isPresented: .constant(true), content: content) }
 }
 
 @MainActor private func page<V: View>(_ id: String, back: String = "Agent Sign", ends: [String] = [], @ViewBuilder _ view: @escaping @MainActor () -> V) -> Sample {
@@ -127,6 +125,11 @@ final class RelaySamples: SampleSet {
     override var samples: [Sample] {
         states + [
             page("detail.relay.remove") { RelayPage(page: self.model(), asks: .remove) { _ in } },
+            Sample("detail.relay.finish", ends: ["'iPhone'"]) {
+                SampleSheet {
+                    FitSheet { NoticePage(words: RelayPageModel.result(.finishOnServer(command: DeviceName.unpairCommand("iPhone")), relay: "build-vm")!, button: nil, run: {}, close: {}) }
+                }
+            },
             page("detail.relay.removing") { RelayPage(page: self.model(), isRemoving: true) { _ in } },
             page("detail.banners.change") { RelayPage(page: self.model(), asks: .bannersOff) { _ in } },
         ]
@@ -187,7 +190,7 @@ final class KeyPageSamples: SampleSet {
             delete("sheet.deletekey", work),
             delete("sheet.deletekey.typed", work, typed: "login-work"),
             Sample("sheet.deletekey.lastkey", ends: ["make another key."]) {
-                SampleSheet(detents: [.medium]) {
+                SampleSheet {
                     DeleteKeyForm(key: .login, relays: ["build-vm"], refusal: KeyRules.deleteRefusal(.login, signing: ["login"], relays: ["build-vm"])) { _ in nil } close: {}
                 }
             },
@@ -206,20 +209,20 @@ final class KeyPageSamples: SampleSet {
 
     private func newKey(_ id: String, _ label: String, existing: [String]) -> Sample {
         Sample(id) {
-            SampleSheet { FormSheet(title: "New key") { KeyForm(label: label) { KeyRules.newName(kind: $0, label: $1, existing: existing) } make: { _, _ in nil } cancel: {} } }
+            SampleSheet { FitSheet("New key") { KeyForm(label: label) { KeyRules.newName(kind: $0, label: $1, existing: existing) } make: { _, _ in nil } cancel: {} } }
         }
     }
 
     private func delete(_ id: String, _ k: PhoneKey, typed: String = "") -> Sample {
         Sample(id, ends: ["new key list."]) {
-            SampleSheet(detents: [.medium]) { DeleteKeyForm(key: k, relays: ["build-vm", "mac-mini"], refusal: nil, typed: typed) { _ in nil } close: {} }
+            SampleSheet { DeleteKeyForm(key: k, relays: ["build-vm", "mac-mini"], refusal: nil, typed: typed) { _ in nil } close: {} }
         }
     }
 
     private func replace(_ id: String, _ r: KeyRules.Replacement?) -> Sample {
         Sample(id) {
-            SampleSheet(detents: r == nil ? [.medium] : [.large]) {
-                ReplaceKeysForm(count: 3, result: r, keys: (r?.replaced ?? []).map { .init(key: PhoneKey(name: $0)!, line: "") }) { _ in nil } tryAgain: {} close: {}
+            SampleSheet {
+                ReplaceKeysForm(count: 3, result: r, keys: (r?.replaced ?? []).compactMap { PhoneKey(name: $0) }.map { PublicKeyRow(name: $0.label, place: PublicKeyRow.place($0.kind), line: "") }) { _ in nil } tryAgain: {} close: {}
             }
         }
     }
@@ -281,11 +284,11 @@ final class SettingsSamples: SampleSet {
 final class VersionSamples: SampleSet {
     override var samples: [Sample] {
         let year = Sample.now + 333 * PageData.day, soon = Sample.now + 46 * PageData.day
-        func newer(_ h: inout HomeSnapshot) { h.relays[0].status?.protocolNumber = 99; h.relays[1] = PageData.relay("mac-mini", PageData.miniID, version: "1.3.2") }
+        func newer(_ h: inout HomeSnapshot) { h.relays[0].status?.protocolNumber = 99; h.relays[1] = PageData.relay("mac-mini", version: "1.3.2") }
         return [
             version("detail.version", .xcode, ends: year),
             version("detail.version.older", .xcode, "1.3.2", ends: year) { h in
-                h.relays.insert(PageData.relay("lab-vm", "lab", version: "1.3.2") { $0.status?.update = .init(mode: "off", state: "off") }, at: 1)
+                h.relays.insert(PageData.relay("lab-vm", version: "1.3.2") { $0.status?.update = .init(mode: "off", state: "off") }, at: 1)
                 h.relays[2].status = RelayStatus(version: "1.3.2", commit: "1.3.2", update: .init(mode: "on", state: "building", target: "1.4.0"))
             },
             version("detail.version.required", .xcode, "1.3.2", ends: year, newer),
@@ -299,7 +302,21 @@ final class VersionSamples: SampleSet {
                 SampleStack(back: "Settings") { self.view(.testflight, "1.3.2", soon, newer) }.dynamicTypeSize(.accessibility3)
             },
             version("detail.version.appstore", .appstore, "1.3.2", ends: nil),
+            home("home.updateapp", .xcode, ends: year, newer),
+            home("home.updateapp.testflight", .testflight, ends: soon, newer),
+            home("home.updateapp.appstore", .appstore, ends: nil, newer),
+            home("home.testends", .testflight, ends: Sample.now + 12 * PageData.day),
+            Sample("home.testends.ax3") { self.homeView(.testflight, Sample.now + 12 * PageData.day).dynamicTypeSize(.accessibility3) },
+            home("home.profile", .xcode, ends: Sample.now + 3 * PageData.day),
         ]
+    }
+
+    private func homeView(_ channel: AppLife.Channel, _ ends: Date?, _ change: (inout HomeSnapshot) -> Void = { _ in }) -> some View {
+        NavigationStack { HomePage(home: PageData.home(app: AppLife(version: "1.3.2", channel: channel, ends: ends, began: Sample.now - 4 * PageData.day), change)) }
+    }
+
+    private func home(_ id: String, _ channel: AppLife.Channel, ends: Date?, _ change: @escaping (inout HomeSnapshot) -> Void = { _ in }) -> Sample {
+        Sample(id) { self.homeView(channel, ends, change) }
     }
 
     private func view(_ channel: AppLife.Channel, _ v: String, _ ends: Date?, _ change: (inout HomeSnapshot) -> Void) -> VersionsPage {

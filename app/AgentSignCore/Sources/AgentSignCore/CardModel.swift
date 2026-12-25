@@ -303,6 +303,22 @@ public struct CardModel: Equatable {
         /// Nil: the mark of an approval, or a spinner.
         public var symbol: String?
         public var words: Words
+
+        init(symbol: String?, words: Words) {
+            self.symbol = symbol
+            self.words = words
+        }
+
+        /// The result of a step that is no request. The mark of an approval never stands for it.
+        public init(_ words: Words) {
+            let s: Symbols
+            switch words.tone {
+            case .ok: s = .approved
+            case .danger: s = .danger
+            default: s = .notice
+            }
+            self.init(symbol: s.rawValue, words: words)
+        }
     }
 
     public struct Footer: Equatable {

@@ -9,18 +9,21 @@ public struct FormField: View {
     private let label: String
     @Binding private var text: String
     private let mono: Bool
+    private let prompt: String
 
-    public init(_ label: String, text: Binding<String>, mono: Bool = false) {
+    /// `prompt`: an example that shows while the field is empty.
+    public init(_ label: String, text: Binding<String>, mono: Bool = false, prompt: String = "") {
         self.label = label
         _text = text
         self.mono = mono
+        self.prompt = prompt
     }
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
             NameText(label).textRole(.note).accessibilityHidden(true)
-            TextField("", text: $text)
+            TextField("", text: $text, prompt: Text(verbatim: prompt).foregroundColor(Theme.Ink.secondary))
                 .textFieldStyle(.plain)
                 .textRole(.row, mono: mono)
                 .autocorrectionDisabled()

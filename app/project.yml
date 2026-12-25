@@ -45,6 +45,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSFaceIDUsageDescription: Agent Sign uses Face ID to approve each signature.
+        NSCameraUsageDescription: Agent Sign reads the pairing code of your relay with the camera. It keeps no picture.
         # In the app only: the extensions share the permission of the app.
         NSLocalNetworkUsageDescription: Agent Sign connects to your own relay when it is on your local network.
         # The app signs, hashes, and uses HTTPS with the libraries of iOS only.
