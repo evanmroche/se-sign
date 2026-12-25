@@ -42,10 +42,10 @@ public enum SampleHome {
 
     // MARK: Requests
 
-    /// An unknown host, a commit, and a refused commit.
+    /// A refused commit, a commit, and an unknown host, in the order of the app.
     public static var requests: [WaitingRequest] {
-        [waiting("a", SampleRequest.loginRequest(user: "root"), left: 51), waiting("b", SampleRequest.gitRequest(SampleRequest.commitText("Fix the pod timer drift")), left: 44),
-         waiting("c", SampleRequest.gitRequest(SampleRequest.commitText("Fix the pod timer drift"), namespace: "file"), left: 30, relay: relay("mac-mini").relay)]
+        WaitingList([waiting("a", SampleRequest.loginRequest(user: "root"), left: 51), waiting("b", SampleRequest.gitRequest(SampleRequest.commitText("Fix the pod timer drift")), left: 44),
+         waiting("c", SampleRequest.gitRequest(SampleRequest.commitText("Fix the pod timer drift"), namespace: "file"), left: 30, relay: relay("mac-mini").relay)]).items
     }
 
     public static func waiting(_ id: String, _ request: SignRequest, left: Int, relay: Relay? = nil, end: HistoryEntry.Result? = nil) -> WaitingRequest {

@@ -44,14 +44,17 @@ struct RootView: View {
         .sheet(item: Binding(get: { shown }, set: { if $0 == nil { close() } }), onDismiss: { model.screens.closed() }) { s in
             switch s {
             case .sheet(let s): page(s)
-            case .notice(let n):
-                FitSheet {
-                    NoticePage(words: n.words, button: n.button?.title, run: {
-                        close()
-                        if let b = n.button { model.perform(b.action) }
-                    }, close: close)
-                }
+            case .notice(let n): page(n)
             }
+        }
+    }
+
+    private func page(_ n: AppNotice) -> some View {
+        FitSheet {
+            NoticePage(words: n.words, button: n.button?.title, run: {
+                close()
+                if let b = n.button { model.perform(b.action) }
+            }, close: close)
         }
     }
 

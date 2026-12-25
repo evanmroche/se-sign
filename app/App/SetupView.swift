@@ -116,36 +116,47 @@ struct SetupPage: View {
     // MARK: Steps
 
     @ViewBuilder private func step(_ s: SetupModel.Step, number: Int) -> some View {
-        let isNow = s.state == .now
         switch s.step {
-        case .keys:
-            if s.state == .done {
-                SetupStepRow(number, s.state, "Keys made", "For SSH logins, git and SSH access.")
-            } else {
-                SetupStepRow(number, s.state, "Make your keys", isNow ? SetupModel.keysText : "Skipped. Pairing a relay makes them.") {
-                    if isNow { keysNow }
-                }
+        case .keys: keys(s.state, number)
+        case .pair: pair(s.state, number)
+        case .banners: banners(s.state, number)
+        }
+    }
+
+    @ViewBuilder private func keys(_ state: SetupModel.StepState, _ number: Int) -> some View {
+        if state == .done {
+            SetupStepRow(number, state, "Keys made", "For SSH logins, git and SSH access.")
+        } else {
+            SetupStepRow(number, state, "Make your keys", state == .now ? SetupModel.keysText : "Skipped. Pairing a relay makes them.") {
+                if state == .now { keysNow }
             }
-        case .pair:
-            if s.state == .done {
-                SetupStepRow(number, s.state, "\(names) \(relays.count == 1 ? "is" : "are") paired", "\(relays.count == 1 ? "It" : "They") can ask this iPhone for signatures.")
-            } else {
-                SetupStepRow(number, s.state, "Pair a relay", isNow ? "On your server, run:" : "The relay is the program on your server that sends requests.") {
-                    if isNow { pairNow }
-                }
+        }
+    }
+
+    @ViewBuilder private func pair(_ state: SetupModel.StepState, _ number: Int) -> some View {
+        if state == .done {
+            let one = relays.count == 1
+            SetupStepRow(number, state, "\(names) \(one ? "is" : "are") paired", "\(one ? "It" : "They") can ask this iPhone for signatures.")
+        } else {
+            SetupStepRow(number, state, "Pair a relay", state == .now ? "On your server, run:" : "The relay is the program on your server that sends requests.") {
+                if state == .now { pairNow }
             }
-        case .banners:
-            if s.state == .done {
-                let none = relays.allSatisfy { $0.banners == .notPossible }
-                SetupStepRow(number, s.state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep the app open while your agent works." : nil)
-            } else if isNow, setup.noticesDenied {
-                SetupStepRow(number, s.state, "Notifications are off", "A request waits for 60 seconds only. A banner tells you at once.", isNotice: true) {
-                    SheetButton(CardText.turnOnInSettings) { act(.openNotices) }
-                }
-            } else {
-                SetupStepRow(number, s.state, "Choose banners", "A request waits for 60 seconds only. A banner tells you at once.") {
-                    if isNow { SheetButton("Choose banners…", isRunning: isAsking) { act(.banners) } }
-                }
+        }
+    }
+
+    private static let whyBanners = "A request waits for 60 seconds only. A banner tells you at once."
+
+    @ViewBuilder private func banners(_ state: SetupModel.StepState, _ number: Int) -> some View {
+        if state == .done {
+            let none = relays.allSatisfy { $0.banners == .notPossible }
+            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep the app open while your agent works." : nil)
+        } else if state == .now, setup.noticesDenied {
+            SetupStepRow(number, state, "Notifications are off", Self.whyBanners, isNotice: true) {
+                SheetButton(CardText.turnOnInSettings) { act(.openNotices) }
+            }
+        } else {
+            SetupStepRow(number, state, "Choose banners", Self.whyBanners) {
+                if state == .now { SheetButton("Choose banners…", isRunning: isAsking) { act(.banners) } }
             }
         }
     }
