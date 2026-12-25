@@ -106,6 +106,8 @@ struct OpenRow<Label: View, Facts: View>: View {
                     .transition(.opacity)
             }
         }
+        // While the row opens, its facts do not show on the next row.
+        .clipped()
     }
 
     private func toggle() {
