@@ -35,7 +35,7 @@ struct KeySheet: View {
         case .running:
             DeskSheet(action.title) {
                 if desk.keyWork == .touch {
-                    ResultLine(sheet: Words(.plain, "Touch the YubiKey", "It blinks while it waits."), symbol: .touchKey)
+                    ResultLine(sheet: Words(.plain, "Touch the YubiKey"), symbol: .touchKey)
                 } else {
                     ResultLine(sheet: Words(.busy, (desk.keyWork ?? action.work).text))
                 }
@@ -47,6 +47,11 @@ struct KeySheet: View {
         case .end(let end):
             DeskSheet(action.title) {
                 SheetEnd(end.words, tryAgain: end.next == .nothing ? nil : again, close: close) {
+                    // The way to the file that stops every change.
+                    if !end.isGood, let path = desk.unreadableFile {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                            .padding(.leading, Theme.Size.sheetSymbol + Theme.Space.m)
+                    }
                     if let key = end.publicKey { CopyKeyButton(publicKey: key).padding(.leading, Theme.Size.sheetSymbol + Theme.Space.m) }
                 }
             }
@@ -54,7 +59,7 @@ struct KeySheet: View {
     }
 
     @ViewBuilder private var question: some View {
-        let words = action.question(relays: relays)
+        let words = action.question
         if case .newMac = action {
             NewMacKeyForm(existing: desk.keys.map(\.name), make: { await actions.createMacKey($0, $1, $2) }, done: { stage = .end($0) }, cancel: close)
         } else if action.isDestructive {
@@ -108,7 +113,7 @@ struct KeySheet: View {
 
 private extension KeyAction {
     /// A delete still asks while it wants the PIN.
-    func title(asks: Bool) -> String { asks ? question(relays: []).fact : title }
+    func title(asks: Bool) -> String { asks ? question.fact : title }
 }
 
 /// The PIN of the YubiKey. The field is empty again as soon as the PIN goes out.

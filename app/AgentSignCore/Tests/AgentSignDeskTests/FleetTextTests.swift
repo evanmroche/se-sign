@@ -73,7 +73,7 @@ final class FleetTextTests: XCTestCase {
         expect(.left, .gray, "Update 1.5.0: 3 of 4 done", "The iPhone is left. It updates when you connect or unlock it.")
         (f.automatic, f.started) = (false, false)
         f.parts[2] = part(.mac, .needsYou, .behind)
-        expect(.available, .plain, "Update 1.5.0 is available", "Signed by a key you trust. 2 parts to update.", "Update everything")
+        expect(.available, .plain, "Update 1.5.0 is available", "2 parts to update.", "Update everything")
         f.parts[2] = part(.mac)
         f.parts[3] = part(.phone, .needsYou, .behind)
         expect(.behind, .gray, "1 part is behind", "The newest release is 1.5.0.", "Update everything")
@@ -84,14 +84,14 @@ final class FleetTextTests: XCTestCase {
         f.notes = [.mismatch, .signers]
         expect(.mismatch, .notice, "Finish the update of this Mac", "The app and its update record do not agree. Run this in the source folder:", nil, install)
         f.notes = [.signers]
-        expect(.signers, .gray, "The trusted signers differ", "Updates still work. This version names other signing keys than this Mac trusts.", "Details")
+        expect(.signers, .gray, "The trusted signers differ", "Updates still work. This version names other signing keys than this Mac trusts. Open Details to compare them.", "Details")
         f.notes = []
         expect(.signing, .notice, "Signing for TestFlight ends soon", "It ends on 4 Feb. After that, this Mac can send no version. Renew the certificate or the profile.")
         f.parts[3] = part(.phone)
         f.release = .notARelease
         expect(.notARelease, .ok, "Everything is up to date (1.5.0)", "")
         f.release = .current
-        expect(.done, .ok, "Everything is up to date (1.5.0)", "3 parts updated today, 09:32.")
+        expect(.done, .ok, "Everything is up to date (1.5.0)", "")
         f.doneAt = now - 86_401
         expect(.current, .ok, "Everything is up to date (1.5.0)", "")
         f.checkedAt = now - 86_401
@@ -271,7 +271,7 @@ final class FleetTextTests: XCTestCase {
             XCTAssertFalse(needs.sentence.contains("tries again"))
             XCTAssertEqual(made { ($0.nextTry, $0.stopped) = (self.now + 9, true) }.0.tone, .notice)
         }
-        XCTAssertEqual(row(part(.phone, .failed, .failed)).sentence, "The iPhone stays on 1.4.0 and works as before. Open Details for the reason, then click Try again.")
+        XCTAssertEqual(row(part(.phone, .failed, .failed)).sentence, "The iPhone stays on 1.4.0. Open Details for the reason, then click Try again.")
     }
 
     func testAnErrorOfARelayFirstWaits() {
@@ -468,7 +468,7 @@ final class FleetTextTests: XCTestCase {
         XCTAssertNil(notice(fleet { $0.notes = [.signers] }), "there is nothing to do")
         let runs = fleet(part(.macRelay, .updating, .building) { $0.step = .init(2, of: 4) })
         XCTAssertEqual(notice(runs), .init(kind: .running, tone: .busy, title: "Update 1.5.0: 3 of 4 done", second: "mini: building, step 2 of 4", part: "rk2"))
-        XCTAssertEqual(notice(fleet { $0.doneAt = self.now - 60; $0.doneParts = 1 })?.second, "1 part updated today, 09:40.")
+        XCTAssertEqual(notice(fleet { $0.doneAt = self.now - 60; $0.doneParts = 1 })?.kind, .done)
 
         func menu(_ f: FleetSnapshot, waiting: Bool = false) -> [MenuRow] {
             var s = DeskSnapshot(relays: [.init(name: "vm", url: "https://vm.example.com", rk: "rk1", reachable: true)], keys: [.init(name: "mac-git", fingerprint: "", isEnclave: true)], polled: true, fleet: f)

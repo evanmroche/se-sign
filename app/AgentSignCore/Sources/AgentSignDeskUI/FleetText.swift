@@ -165,7 +165,7 @@ public enum FleetText {
                             sentence: "The newest release is \(version).", button: .updateAll, part: behind[0].id)
             }
             return Line(kind: .available, tone: .plain, title: "Update \(version) is \(f.readyUpdate == nil ? "available" : "ready")",
-                        sentence: "Signed by a key you trust. \(open.count == 1 ? "1 part" : "\(open.count) parts") to update.", button: .updateAll)
+                        sentence: "\(open.count == 1 ? "1 part" : "\(open.count) parts") to update.", button: .updateAll)
         }
 
         // Every part is current.
@@ -181,7 +181,7 @@ public enum FleetText {
         }
         if f.notes.contains(.signers) {
             return Line(kind: .signers, tone: .gray, title: "The trusted signers differ",
-                        sentence: "Updates still work. This version names other signing keys than this Mac trusts.",
+                        sentence: "Updates still work. This version names other signing keys than this Mac trusts. Open Details to compare them.",
                         button: .details)
         }
         if let p = parts.first(where: { $0.phase == .signing }) {
@@ -189,8 +189,8 @@ public enum FleetText {
                         sentence: (p.ends.map { "It ends on \(time.shortDay($0)). " } ?? "") + "After that, this Mac can send no version. Renew the certificate or the profile.", part: p.id)
         }
         if f.release == .notARelease { return Line(kind: .notARelease, tone: .ok, title: upToDate) }
-        if isNew, let at = f.doneAt {
-            return Line(kind: .done, tone: .ok, title: upToDate, sentence: "\(f.doneParts == 1 ? "1 part" : "\(f.doneParts) parts") updated \(time.recent(at)).")
+        if isNew {
+            return Line(kind: .done, tone: .ok, title: upToDate)
         }
         // The checks run each 6 hours, so an old one is a reason to click.
         let old = f.checkedAt.flatMap { time.instant.timeIntervalSince($0) > 86_400 ? $0 : nil }
@@ -269,7 +269,7 @@ public enum FleetText {
         let name = name(p), new = f.target?.release ?? "the new version", New = f.target?.release ?? "The new version"
         let testFlight = p.kind == .phone && f.phone.testFlight
         let the = p.kind == .phone ? "The iPhone" : name
-        let stays = "\(the) stays on \(release(p.version) ?? "its version") and works as before."
+        let stays = "\(the) stays on \(release(p.version) ?? "its version")."
         func next(_ what: String) -> String { let s = at(what, p.nextTry, time); return s.isEmpty ? "" : " " + s.dropLast() }
         func steps(_ words: String, _ after: String = "") -> Row {
             Row(.busy, words + (p.step.map { ", step \($0.number) of \($0.of)" } ?? "") + after)
@@ -277,7 +277,9 @@ public enum FleetText {
         let retry = FleetButton.retry("Try again")
         /// A failed part that tries again by itself needs nobody.
         let retries = p.state == .failed && !p.stopped && p.nextTry != nil, failed: Tone = retries ? .gray : .notice
-        func again(_ who: String = "It") -> String { retries ? next("\(who) tries again").ifEmpty(" \(who) tries again by itself.") : "" }
+        func again() -> String { retries ? next("It tries again").ifEmpty(" It tries again by itself.") : "" }
+        // The line above the rows says when it tries again.
+        let why = retries ? "" : look
 
         if p.unpaired, p.state != .current, p.kind == .relay || p.kind == .macRelay {
             return Row(.danger, "Does not know this Mac. Pair it again.", nil, [.pair],
@@ -291,6 +293,7 @@ public enum FleetText {
 
         switch p.phase {
         case .current: return Row(.ok, "Up to date")
+        // Its version is older than the one above it, so it says why that is right.
         case .unchanged: return Row(.ok, "Up to date. \(New) changed nothing here.")
         case .behind:
             if p.kind == .mac, ReleaseVersion(p.version).map({ $0.commit == nil }) ?? false { return Row(.gray, "Your own build. A release replaces it.") }
@@ -303,7 +306,7 @@ public enum FleetText {
             case .relay, .macRelay, .mac, .phone: return Row(.gray, "Installs in a few minutes")
             }
         case .queued: return Row(.gray, "Waits for \(waitsFor(p, f))")
-        case .noRelease: return Row(.gray, "No release to compare with yet", f.canUpdate ? "Click Check now." : nil)
+        case .noRelease: return Row(.gray, "No release to compare with yet")
         case .unchecked: return Row(.gray, "Not checked")
         case .noRelay: return Row(.gray, "Waits until a relay answers")
         case .interrupted:
@@ -317,7 +320,7 @@ public enum FleetText {
         case .ownBuild:
             if p.kind == .mac { return Row(.gray, "Your own build. A release replaces it.") }
             return Row(.notice, "Your own build", "To put \(new) in its place, click Replace.", [.retry("Replace")],
-                       short: "\(the) has your own build.")
+                       short: "\(the) has your own build. Click Replace to put \(new) there.")
 
         // The steps.
         case .asked: return steps("Asked to check for the update")
@@ -345,7 +348,6 @@ public enum FleetText {
             let command = enable(f)
             return Row(.notice, "Updates are off on this relay",
                        command == nil ? "Click Check now first." : "Run this once on \(name):", command: command,
-                       note: command == nil ? nil : "This is release \(new), which this Mac has checked.",
                        short: "\(name) needs you: turn updates on there, once.")
         case .unreadable:
             return Row(.notice, "Cannot read the state of its updater", "A new check writes it again. Run this on \(name):", command: "sudo agent-sign-update now",
@@ -384,15 +386,15 @@ public enum FleetText {
         // It did not work.
         case .failed:
             if testFlight {
-                return Row(failed, "The app did not get to TestFlight", stays + again("This Mac").ifEmpty(look), [retry, .details], short: phoneFailed + again())
+                return Row(failed, "The app did not get to TestFlight", stays + why, [retry, .details], short: phoneFailed + again())
             }
             switch p.kind {
-            case .phone: return Row(failed, "The app did not build", stays + again().ifEmpty(look), [retry, .details], short: phoneFailed + again())
-            case .mac: return Row(failed, "\(New) did not build", stays + again().ifEmpty(look), [retry, .details], short: "This Mac did not update." + again())
+            case .phone: return Row(failed, "The app did not build", stays + why, [retry, .details], short: phoneFailed + again())
+            case .mac: return Row(failed, "\(New) did not build", stays + why, [retry, .details], short: "This Mac did not update." + again())
             case .relay where p.stopped: return allow(p, f, .notice, "\(New) could not be installed", stays, short: "\(name) did not update.")
-            case .relay, .macRelay: return Row(failed, "\(New) could not be installed", stays + again().ifEmpty(look), [retry, .details], short: "\(name) did not update." + again())
+            case .relay, .macRelay: return Row(failed, "\(New) could not be installed", stays + why, [retry, .details], short: "\(name) did not update." + again())
             }
-        case .notInstalled: return Row(failed, "The app could not be installed", stays + again().ifEmpty(look), [retry, .details], short: phoneFailed + again())
+        case .notInstalled: return Row(failed, "The app could not be installed", stays + why, [retry, .details], short: phoneFailed + again())
         case .wentBack:
             let old = release(p.version), state = "\(New) did not start, so \(old ?? "the old version") is back"
             let short = "\(name) went back to \(old ?? "the old version")."

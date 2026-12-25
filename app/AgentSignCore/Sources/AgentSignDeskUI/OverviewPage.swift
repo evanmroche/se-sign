@@ -36,7 +36,7 @@ struct DeskStatus: Equatable {
             return
         }
         if all == 0 {
-            self.init(level: .off, title: "Pair a relay", step: .setUp)
+            self.init(level: .off, title: "Not set up yet", step: .setUp)
             return
         }
         if desk.keys.isEmpty {
@@ -159,7 +159,7 @@ private struct StatusPage: View {
     private static func opens(_ n: FleetText.Notice) -> Bool { n.kind == .running || n.kind == .left }
 
     @ViewBuilder private func row(_ n: FleetText.Notice) -> some View {
-        let label = RowLabel(n.title, n.second) {
+        let label = RowLabel(n.title, n.second.isEmpty ? nil : n.second) {
             if let level = StatusMark.Level(n.tone), n.kind == .needsYou || n.kind == .done { StatusMark(level) } else { RowSymbol(.update) }
         }
         if Self.opens(n) {

@@ -241,6 +241,7 @@ struct DeskWindowView: View {
         .sheet(isPresented: $navigation.wantsPairing) {
             PairSheet(desk: model.snapshot, actions: model.actions) { navigation.wantsPairing = false }.environmentObject(navigation)
         }
+        .background(FirstFocus())
         // Else the first row of the page has the keyboard.
         .onAppear { inSidebar = true }
         .frame(minWidth: Theme.Desk.smallest.width, minHeight: Theme.Desk.smallest.height - Theme.Desk.titleBar)

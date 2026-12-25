@@ -112,33 +112,42 @@ final class WindowSamples: SampleSet {
             for s in skips { on[DeskSettings.setupSkipKey(s)] = true }
             return page(id, on: on, ends: ends, change)
         }
-        let signsNothing = "sample signs nothing."
+        let last = "Connect your agent"
         return [
-            setup("desk.norelay", ends: [signsNothing]) { s in
+            setup("desk.norelay", ends: [last]) { s in
                 first(&s)
                 s.yubiKey = .init(count: 1, loaded: ["yk-git", "yk-login"], hasYkman: true)
             },
-            setup("desk.norelay.notouchid", ends: ["plug it in.", signsNothing]) { s in
+            setup("desk.norelay.notouchid", ends: ["plug it in.", last]) { s in
                 first(&s)
                 s.yubiKey = .init()
                 s.macKeyTrouble = .touchID(DeskKeyRules.touchIDProblem(-6))
             },
-            setup("desk.norelay.noenclave", ends: ["uses the YubiKey.", signsNothing]) { s in
+            setup("desk.norelay.noenclave", ends: ["uses the YubiKey.", last]) { s in
                 first(&s)
                 s.macKeyTrouble = .noEnclave
             },
-            setup("desk.norelay.emptyyubikey", ends: [signsNothing]) { s in
+            setup("desk.norelay.emptyyubikey", ends: ["one command in Terminal.", last]) { s in
                 first(&s)
                 s.yubiKey = .init(count: 1, serial: "12345678", hasYkman: true, used: [])
             },
-            setup("desk.setup.relay", ends: ["link that it shows.", signsNothing], macKeys),
+            setup("desk.setup.relay", ends: ["Install it first...", "link that it shows.", last], macKeys),
             setup("desk.setup.try", ends: ["for a request"]) { s in
+                macKeys(&s)
+                s.relays = [DeskSnapshot.sampleReady.relays[0]]
+            },
+            setup("desk.setup.agent", tried: true, ends: ["Show the commands..."]) { s in
+                macKeys(&s)
+                s.relays = [DeskSnapshot.sampleReady.relays[0]]
+            },
+            setup("desk.setup.noagent", skips: [.agent], tried: true, ends: ["you connect your agent.", "Show the commands..."]) { s in
                 macKeys(&s)
                 s.relays = [DeskSnapshot.sampleReady.relays[0]]
             },
             setup("desk.setup.done", tried: true, ends: ["close this window."]) { s in
                 macKeys(&s)
                 s.relays = [DeskSnapshot.sampleReady.relays[0]]
+                s.history = [.sample(60, "Sign commit “Test”", .approved)]
             },
             // The owner skipped the pairing and ended the setup: the overview offers it again.
             page("desk.setup.skipped", ends: ["Set up..."], macKeys),

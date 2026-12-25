@@ -1408,8 +1408,8 @@ macOS builds of Tailscale also drop calls from the Mac to its own `tailscale ser
 - A relay that no route reaches is skipped for 5 seconds, doubled up to 15 seconds. So a
   remote relay that is down does not hold up the poll of the local one. Only a network error
   starts the skip.
-- The window shows `Connected on this Mac, without the internet` when the last answer came through
-  the local URL.
+- The `Address` detail of the relay adds `Reached on this Mac, without the internet` when the last
+  answer came through the local URL.
 
 ### Security
 

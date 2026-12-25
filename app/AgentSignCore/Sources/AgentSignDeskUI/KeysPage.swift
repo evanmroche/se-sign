@@ -80,19 +80,18 @@ struct KeyList: Equatable {
         if yk.count > 1 { return [Row(id: "slots.two", level: .notice, title: yk.long.title, second: yk.long.second)] }
         guard yk.plugged, !free.isEmpty else { return [] }
         if yk.loaded.isEmpty, !yk.isEmpty {
-            let names = free.map(\.slot).formatted(.list(type: .and).locale(Locale(identifier: "en_GB")))
-            return [Row(id: "slots.unknown", level: .off, title: "Load the YubiKey to see slot\(free.count == 1 ? "" : "s") \(names)", act: .sheet(.loadYubiKey))]
+            return [Row(id: "slots.unknown", level: .off, title: desk.keys.contains { !$0.isEnclave } ? "Load the YubiKey to see its other keys" : "Load the YubiKey to see its keys", act: .sheet(.loadYubiKey))]
         }
         var out: [Row] = [], needsYkman = false
         for s in free {
             let title = Self.title(s.name, inSlot: true)
             if s.inAgent {
-                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) has a key that Agent Sign does not use", act: .add(s.name)))
+                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "On the YubiKey. Agent Sign does not use it.", act: .add(s.name)))
             } else if yk.used?.contains(s.name) == true {
-                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) is not empty. Load the YubiKey to see its key.", act: .sheet(.loadYubiKey)))
+                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Load the YubiKey to see the key that it has.", act: .sheet(.loadYubiKey)))
             } else {
                 needsYkman = yk.hasYkman == false
-                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) is empty", act: needsYkman ? nil : .sheet(.createOnYubiKey(s.name))))
+                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Not on this YubiKey yet", act: needsYkman ? nil : .sheet(.createOnYubiKey(s.name))))
             }
         }
         if needsYkman { out.append(Row(id: "slots.ykman", level: .off, title: "Making keys needs ykman", command: "brew install ykman")) }

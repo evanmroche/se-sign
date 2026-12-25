@@ -12,7 +12,7 @@ extension DeskSnapshot.RelayInfo {
         case true?:
             if keysStale { return (.notice, "Has an old key list. Agent Sign sends it again.") }
             if let behind { return (.ok, "Connected. Version \(behind) is behind.") }
-            return (.ok, viaLocal ? "Connected on this Mac, without the internet" : "Connected")
+            return (.ok, "Connected")
         case false?:
             switch trouble {
             case .wrongSigner?: return (.danger, "The answer is not from \(name).")
@@ -26,7 +26,9 @@ extension DeskSnapshot.RelayInfo {
     /// Our own words for the last error, and the text as it came.
     var reason: (text: String, raw: String?)? {
         guard reachable == false, let trouble else { return nil }
-        return (CardText.trouble(trouble, relay: name, .mac).fact, problem)
+        // The text as it came only where we have no words: two reasons would seem to disagree.
+        if case .other = trouble { return (CardText.trouble(trouble, relay: name, .mac).fact, problem) }
+        return (CardText.trouble(trouble, relay: name, .mac).fact, nil)
     }
 
     var keyList: String {
@@ -131,7 +133,7 @@ private struct RelayRow: View {
             }
         } facts: {
             if let why = relay.reason { OpenFact("Reason", why.text, second: why.raw.map { CutText($0).shown }) }
-            OpenFact("Address", address, copies: true)
+            OpenFact("Address", address, second: relay.viaLocal && relay.reachable == true ? "Reached on this Mac, without the internet" : nil, copies: true)
             OpenFact("Relay ID", relay.rk, mono: true, copies: true)
             lastAnswer
             OpenFact("Key list", relay.keyList)

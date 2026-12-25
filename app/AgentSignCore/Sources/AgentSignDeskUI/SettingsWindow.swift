@@ -176,11 +176,13 @@ struct SettingsView: View {
     }
 }
 
-/// Takes the keyboard when the window opens. Else the field with the name gets it, and a key that was
-/// meant for another app changes the name.
-private struct FirstFocus: NSViewRepresentable {
+/// Takes the keyboard when the window opens. Else the first control gets it: in the settings a key that was
+/// meant for another app would change the name, and a page would scroll to its first row.
+struct FirstFocus: NSViewRepresentable {
     final class View: NSView {
         override var acceptsFirstResponder: Bool { true }
+        // Tab goes past it.
+        override var canBecomeKeyView: Bool { false }
         override func viewDidMoveToWindow() { window?.initialFirstResponder = self }
     }
 

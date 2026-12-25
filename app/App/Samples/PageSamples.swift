@@ -235,7 +235,7 @@ final class KeyPageSamples: SampleSet {
             delete("sheet.deletekey.typed", work, typed: "login-work"),
             Sample("sheet.deletekey.lastkey", ends: ["make another key."]) {
                 SampleSheet {
-                    DeleteKeyForm(key: .login, relays: ["build-vm"], refusal: KeyRules.deleteRefusal(.login, signing: ["login"], relays: ["build-vm"])) { _ in nil } close: {}
+                    DeleteKeyForm(key: .login, refusal: KeyRules.deleteRefusal(.login, signing: ["login"], relays: ["build-vm"])) { _ in nil } close: {}
                 }
             },
             replace("sheet.replacekeys", nil),
@@ -258,8 +258,8 @@ final class KeyPageSamples: SampleSet {
     }
 
     private func delete(_ id: String, _ k: PhoneKey, typed: String = "") -> Sample {
-        Sample(id, ends: ["the same key again."]) {
-            SampleSheet { DeleteKeyForm(key: k, relays: ["build-vm", "mac-mini"], refusal: nil, typed: typed) { _ in nil } close: {} }
+        Sample(id, ends: ["same key again."]) {
+            SampleSheet { DeleteKeyForm(key: k, refusal: nil, typed: typed) { _ in nil } close: {} }
         }
     }
 

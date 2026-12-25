@@ -13,8 +13,6 @@ public struct KeyForm: View {
     @State private var label: String
     @State private var isRunning = false
     @State private var problem: String?
-    /// The owner tapped the button, so a name that is in use is now an error.
-    @State private var tried = false
 
     /// `name`: the rule of this device (`KeyRules.newName`). `make`: closes the sheet itself when it
     /// worked, and returns what is wrong, or nil. `kind`, `label`, `problem`: how the form starts.
@@ -41,7 +39,7 @@ public struct KeyForm: View {
                 if let note { FieldNote(note) }
                 if let problem { FieldNote(problem, isError: true) }
             }
-            SheetButtons("Make key", isReady: result.canTry, running: isRunning ? "Making the key" : nil, run: { start(result) }, cancel: cancel)
+            SheetButtons("Make key", isReady: result.name != nil, running: isRunning ? "Making the key" : nil, run: { start(result) }, cancel: cancel)
         }
         .disabled(isRunning)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,12 +48,10 @@ public struct KeyForm: View {
     }
 
     private func changed() {
-        tried = false
         problem = nil
     }
 
     private func start(_ result: KeyRules.NewName) {
-        tried = true
         problem = nil
         guard result.name != nil else { return }
         isRunning = true
@@ -71,7 +67,7 @@ public struct KeyForm: View {
                 .textRole(.value, color: Theme.Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            FieldNote(result.text, isError: tried || !result.canTry)
+            FieldNote(result.text, isError: result.isError)
         }
     }
 
@@ -113,11 +109,11 @@ public struct KeyForm: View {
 }
 
 extension KeyRules.NewName {
-    /// The button works: it makes the key, or says that a label is missing.
-    var canTry: Bool {
+    /// A label that is still missing is no error.
+    var isError: Bool {
         switch self {
-        case .ok, .needsLabel: return true
-        case .exists, .tooLong, .badCharacters, .full: return false
+        case .ok, .needsLabel: return false
+        case .exists, .tooLong, .badCharacters, .full: return true
         }
     }
 }

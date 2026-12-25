@@ -50,6 +50,17 @@ final class DeskMotionTests: XCTestCase {
         return true
     }
 
+    /// A new person learns from it what a card tells.
+    func testTheSampleRequestShowsWhatACardShows() throws {
+        let now = Date(timeIntervalSince1970: 1_800_006_060), (request, review) = DeskSampleRequest.make(now: now)
+        XCTAssertEqual(review.status, .approvable)
+        let m = CardModel(review, relay: request.relay, state: CardState(phase: .ready, timeLeft: 50, now: now), words: .mac)
+        XCTAssertEqual(m.files?.count, 2, "checked against real git objects")
+        XCTAssertTrue("\(m)".contains("ada on Sample"))
+        XCTAssertTrue(m.claims.contains { $0.value.text.contains("Claude Code") })
+        XCTAssertThrowsError(try SSHPublicKey(blob: XCTUnwrap(Data(base64Encoded: request.publicKey))), "no key can sign it")
+    }
+
     func testOneSoundForEachRequest() {
         start()
         ask(card("a"))

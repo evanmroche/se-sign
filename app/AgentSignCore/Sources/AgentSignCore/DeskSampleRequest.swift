@@ -9,10 +9,14 @@ public enum DeskSampleRequest {
 
     static let relay = Relay(name: "Sample", url: URL(string: "https://sample.example.com")!, key: Data(repeating: 1, count: 32).base64URL)
 
-    /// It goes through the same checks as a real one.
+    private static let change = SampleChange(old: ["Sources/PodTimer.swift": .file(1), "README.md": .file(1)],
+                                             new: ["Sources/PodTimer.swift": .file(2), "README.md": .file(1), "Tests/PodTimerTests.swift": .file(3)])
+
+    /// It goes through the same checks as a real one, so a new person sees what a card tells. It holds the
+    /// public key "sample", which is no key, so nothing could sign it.
     static func make(now: Date = Date()) -> (request: SignRequest, review: Review) {
         let who = "Ada Lovelace <ada@example.com> \(Int(now.timeIntervalSince1970)) +0000"
-        let commit = Data("tree \(String(repeating: "0", count: 40))\nauthor \(who)\ncommitter \(who)\n\nSample request, it signs nothing\n".utf8)
+        let commit = Data("tree \(change.tree)\nparent \(change.parent ?? "")\nauthor \(who)\ncommitter \(who)\n\nSample request, it signs nothing\n".utf8)
         var w = SSHWriter()
         w.string("git")
         w.string("")
@@ -22,10 +26,10 @@ public enum DeskSampleRequest {
         var r = SignRequest(id: Data(repeating: 0, count: 16).base64URL, relay: relay.name, rk: relay.rk, state: "pending", created: start, expires: start + 60,
                             key: "yk-git", publicKey: key.base64EncodedString(), data: (Data("SSHSIG".utf8) + w.data).base64EncodedString())
         r.payload = commit.base64EncodedString()
+        r.objects = change.objects
         r.remote = "https://github.com/example/widgets"
-        var v = Checks.content(r, relay: relay, context: CheckContext(keyBlobs: ["yk-git": key], hostPins: [:]))
-        // Nothing signed this, so no row may say who did.
-        v.origin = nil
+        r.caller = .init(user: "ada", cmdline: "git commit -S", cwd: "/home/ada/widgets", chain: ["agent-sign-git", "git", "bash", "claude", "zsh"])
+        let v = Checks.content(r, relay: relay, context: CheckContext(keyBlobs: ["yk-git": key], hostPins: [:]))
         return (r, v)
     }
 

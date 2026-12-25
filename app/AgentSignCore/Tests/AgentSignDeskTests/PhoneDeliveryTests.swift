@@ -630,8 +630,8 @@ final class PhoneDeliveryTests: XCTestCase {
 
     /// The text that the owner agrees to. Change `consentText` together with it.
     func testTheConsentIsForThisText() {
-        XCTAssertEqual(PhoneDelivery.consentText, 1)
-        XCTAssertEqual(Data(SHA256.hash(data: Data(SendAloneSheet.texts.joined(separator: "\n").utf8))).prefix(4).map { String(format: "%02x", $0) }.joined(), "4a935063")
+        XCTAssertEqual(PhoneDelivery.consentText, 2)
+        XCTAssertEqual(Data(SHA256.hash(data: Data(SendAloneSheet.texts.joined(separator: "\n").utf8))).prefix(4).map { String(format: "%02x", $0) }.joined(), "cf422972")
     }
 
     /// The real Touch ID prompt. A test with no person at the Mac would wait for it without an end.
