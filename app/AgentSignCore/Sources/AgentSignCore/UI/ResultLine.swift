@@ -32,7 +32,10 @@ public struct ResultLine: View {
             VStack(alignment: .leading, spacing: 2) {
                 VStack(alignment: .leading, spacing: 2) {
                     NameText(words.fact).textRole(.resultTitle)
-                    if let s = words.sentence { NameText(s).textRole(.resultText).monospacedDigit() }
+                    // "34 s left" stays on one line.
+                    if let s = words.sentence {
+                        NameText(s.replacingOccurrences(of: " s left", with: "\u{A0}s\u{A0}left")).textRole(.resultText).monospacedDigit()
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
