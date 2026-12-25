@@ -4,6 +4,10 @@ These scripts give an agent SSH access to a server for a time that you pick on t
 long-lived private key is on the agent's machine. They are examples: read them, then change them for
 your setup.
 
+You need a paired relay first, see [../relay/README.md](../relay/README.md). You also need this folder of the
+source on both machines, for example with `scp -r contrib <machine>:`. Run the commands below as root in
+that folder.
+
 | Path | Where | What |
 |------|-------|------|
 | `vm/agent-sign-unlock` | relay machine, `/usr/local/bin/` | Gets a certificate from the phone and opens an SSH master connection with it |
@@ -34,8 +38,8 @@ root. With the normal file, a session could add a key of its own and log in late
 
 1. The agent (or you) runs `agent-sign-unlock` on the relay machine.
 2. It makes an ephemeral Ed25519 key in `$XDG_RUNTIME_DIR` and runs `agent-sign cert`. The phone shows
-   the request. You pick a time (15 minutes to 8 hours) and approve with Face ID. With `yk-ca`, Agent
-   Sign Desk shows the request, with the same times.
+   the request. You pick 15 minutes, 1 hour, 4 hours, or 8 hours, and approve with Face ID. With `yk-ca`,
+   Agent Sign Desk shows the request, with the same times.
 3. The phone signs an OpenSSH user certificate for the key with its `ssh-ca` key. The principal
    is `agent-sign-<relay name>`. The key ID is `agent-sign <relay name> req=<id> until=<unix>`.
    The relay checks the certificate before it hands it over.
@@ -67,7 +71,7 @@ The cap ends the SSH connection. A command that runs without a terminal can go o
 
 ## On the server
 
-1. Add one line to the target user's `authorized_keys` (one line, here wrapped):
+1. Add one line to the target user's `authorized_keys`. It must stay one line:
 
    ```
    cert-authority,principals="agent-sign-build-vm",from="10.0.0.30",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-ca
@@ -75,9 +79,11 @@ The cap ends the SSH connection. A command that runs without a terminal can go o
 
    The key is the phone's `ssh-ca` public key. On the relay machine, after pairing:
    `SSH_AUTH_SOCK=/run/agent-sign/agent.sock ssh-add -L | grep ' iphone-agent-sign-ca$'`.
-   Compare its fingerprint with the one of the `ssh-ca` key on the phone before the server trusts it.
+   The app calls it **SSH access key**. Compare its fingerprint with the one on the phone before the server
+   trusts it.
 
-2. Pin the CA fingerprint for the cap:
+2. Put the public key, from `ecdsa-sha2-nistp256` on, into the file `ssh-ca.pub`. Then pin its fingerprint for
+   the cap:
 
    ```sh
    install -d -m 0755 /etc/agent-sign
@@ -93,8 +99,8 @@ The cap ends the SSH connection. A command that runs without a terminal can go o
    systemctl daemon-reload && systemctl enable --now agent-sign-session-cap.timer
    ```
 
-4. Check it: `agent-sign-session-cap --dry-run`. It needs bash, `ss`, `journalctl`, and GNU `date`.
-   If your sshd unit is `sshd.service`, set `SSHD_UNIT`.
+4. Check it: `agent-sign-session-cap --dry-run`. It needs bash, `ss` (package `iproute2`), `journalctl`, and
+   GNU `date`. If your sshd unit is `sshd.service`, set `SSHD_UNIT`.
 
 The cap exits 1, and its unit shows as failed, when `ss` or `journalctl` fails, or when `RELAY_NAME`
 is set and `ca.fp` has no fingerprint. It still applies `MAX_AGE` and `HARD_MAX`, and the timer runs

@@ -20,7 +20,9 @@ the steps.
 - **What you approve.** The phone shows only what it checked itself. For an SSH login it verifies
   the server's `session-bind` signature and the login request. For a git signature it hashes the
   payload and compares the hash with the one it is asked to sign. Text the server could make up (the
-  calling program, the folder, the repo's remote) stands apart, under `<relay> says (not checked)`.
+  agent, the command, the folder, the repo's remote) stands apart, under **Reported details**.
+- **Who asks.** The row **From** has the account and the relay. The relay reads the account from the kernel, and
+  the device checks the relay's signature. So the program that asks cannot change it.
 - **The link between phone and relay.** The phone pins the relay's Ed25519 key at pairing and drops
   any response the relay did not sign. A Secure Enclave transport key signs every phone call: the
   relay's ID, the method, the path, a time, a nonce, the app's version, and a hash of the body. So a
@@ -50,8 +52,11 @@ the steps.
 - **The session cap has limits.** sshd checks a certificate only at login, so an open session can outlive
   it. The cap runs every minute, so a connection can live until its next run. The cap ends the SSH
   connection. A command that runs without a terminal can go on.
-- **A git card shows the commit, not the diff.** Before approving a commit that changes something
-  sensitive (an access policy, for example), read the diff on a trusted screen.
+- **A git card shows which files change, not what changes in them.** The device checks the list of files
+  against the hash that it signs. For a merge, the list compares with the first parent only. Before you approve a
+  commit that changes something sensitive (an access policy, for example), read the diff on a trusted screen.
+- **The file list is as strong as the commit ID.** Most repos use SHA-1. Somebody who pays for a collision can
+  make two trees with one ID. [docs/design.md](docs/design.md#the-files-that-a-commit-changes) has the details.
 - **A release subject is special.** Approve a commit that starts with `Agent Sign release: ` only when
   you mean to release Agent Sign. The card has a switch for it, because your updaters install it. The
   remote is not trusted: whoever controls it can hold updates back, or offer any newer release that you
@@ -62,8 +67,8 @@ the steps.
 - **A host certificate counts as its key only.** Agent Sign checks the key in it. It does not check who
   signed the certificate, its names, or its dates.
 - **Some logins do not name the host in the signature.** This is so for servers without
-  `publickey-hostbound` (OpenSSH before 8.9, GitLab.com, Bitbucket). The card shows a **Host check**
-  row. It warns when earlier logins to the same host key did name it.
+  `publickey-hostbound` (OpenSSH before 8.9, GitLab.com, Bitbucket). The details of the card have a
+  **Host check** row. The card warns when earlier logins to the same host key did name it.
 - **The YubiKey keys sign both kinds.** `yk-git` and `yk-login` can each sign a login or a commit.
   The card shows which one it is. Authorize each key only where you want it. The keys of the iPhone
   and the Mac's Secure Enclave sign one kind only.
@@ -86,8 +91,9 @@ the steps.
   every git signature when `gpg.format` is `ssh`. A program that runs as you can still talk to the
   macOS ssh-agent directly. The route gives you sight and a veto over normal use, not a wall against
   malware.
-- **A Mac key made with `--allow-password`.** The login password can use it, for its whole life.
-  Without that option, the desk makes only keys that need Touch ID.
+- **A Mac key that the login password can use.** You make one with **Use the login password** in the window,
+  or with `--allow-password`. Anyone who knows the password can use it, for its whole life. The other Mac
+  keys need Touch ID.
 - **Post-quantum.** SSH and git signatures use P-256, the only type both OpenSSH and the Secure
   Enclave support today. SSH sessions themselves use OpenSSH's post-quantum key exchange.
 
