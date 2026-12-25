@@ -57,11 +57,10 @@ struct InstallKeyPage: View {
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
                     NameText(install.key.label).textRole(.act).accessibilityAddTraits(.isHeader)
                     NameText(install.why).textRole(.value, color: Theme.Ink.secondary)
-                    ShareLink(item: install.share, preview: SharePreview(install.key.label)) {
-                        Label(install.shareTitle, symbol: .share).textRole(.value, color: Theme.Ink.link).fontWeight(.medium).frame(minHeight: Theme.Size.hitArea)
-                    }
-                    .buttonStyle(PressStyle())
                 }
+            }
+            Section {
+                ShareLink(item: install.share, preview: SharePreview(install.key.label)) { ListRow(lead: .action(.share), title: install.shareTitle) }
             }
             Section { ForEach(Array(install.steps.enumerated()), id: \.offset) { step($0.element, $0.offset + 1) } }
             if install.isOptional {

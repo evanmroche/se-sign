@@ -7,6 +7,8 @@ struct FitSheet<Content: View>: View {
     @State private var height: CGFloat = 0
     @State private var bar: CGFloat = 0
     @State private var detent: PresentationDetent = .medium
+    /// The content had no room, so full height was not the choice of the owner.
+    @State private var isForced = false
     private let title: String?
     private let content: Content
 
@@ -28,7 +30,11 @@ struct FitSheet<Content: View>: View {
         .presentationBackground(Theme.cardPage)
         .onChange(of: fit) {
             // A sheet that the owner dragged to full height stays there.
-            if !fits { detent = .large } else if detent != .large { detent = .height(fit) }
+            if !fits {
+                (detent, isForced) = (.large, true)
+            } else if detent != .large || isForced {
+                (detent, isForced) = (.height(fit), false)
+            }
         }
     }
 
@@ -66,7 +72,7 @@ struct NoticePage: View {
                 DisclosureGroup {
                     LongDetail(text: detail)
                 } label: {
-                    Text("Technical reason").textRole(.value, color: Theme.Ink.link).fontWeight(.medium)
+                    Text("Technical reason").textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
                 }
                 .tint(Theme.Ink.link)
             }

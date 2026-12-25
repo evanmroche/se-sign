@@ -19,7 +19,7 @@ struct PushPathPage: View {
                 DisclosureGroup(isExpanded: $showsWay) {
                     BannerWay(relay: relay).padding(.top, Theme.Space.s)
                 } label: {
-                    Text("Who can read a banner").textRole(.value, color: Theme.Ink.link).fontWeight(.medium)
+                    Text("Who can read a banner").textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
                 }
                 .tint(Theme.Ink.link)
             }

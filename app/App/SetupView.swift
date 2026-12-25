@@ -61,6 +61,7 @@ struct SetupPage: View {
 
     enum Action { case makeKeys, openSettings, openNotices, install, scan, paste, banners, demo, skip(SetupStep) }
 
+    @Environment(\.dynamicTypeSize) private var size
     let setup: SetupModel
     let relays: [RelayState]
     var words = DeviceWords.iPhone
@@ -94,8 +95,11 @@ struct SetupPage: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     AgentSignTile(size: Self.tile).padding(.bottom, Theme.Space.s)
                     NameText("Set up Agent Sign").textRole(.pageTitle).accessibilityAddTraits(.isHeader)
-                    NameText("Your coding agent asks before it logs in to a server or signs a commit. You approve here, with \(words.biometry.rawValue).")
-                        .textRole(.row, color: Theme.Ink.secondary)
+                    // In large text, the step that comes now needs the room.
+                    if setup.current == .keys || !size.isAccessibilitySize {
+                        NameText("Your coding agent asks before it logs in to a server or signs a commit. You approve here, with \(words.biometry.rawValue).")
+                            .textRole(.row, color: Theme.Ink.secondary)
+                    }
                 }
                 .padding(.horizontal, Theme.Space.xs)
                 VStack(alignment: .leading, spacing: 0) {
@@ -407,7 +411,7 @@ struct SetupDonePage: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            header("Install the keys")
+            header(keys.next == nil ? "Keys" : "Install the keys")
             VStack(spacing: 0) {
                 ForEach(keys) { k in
                     if k.id != keys.first?.id { Hairline(inset: Theme.Space.l) }
