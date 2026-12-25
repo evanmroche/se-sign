@@ -326,6 +326,13 @@ final class StartedBySamples: SampleSet {
             .card("card.startedby.shell", ends: ["in a shell", "to make this commit"]) { git(["agent-sign-git", "git", "bash", "tmux: server"]) },
             .card("card.startedby.unknown", ends: ["Not known", "which program asked."]) { login(nil) },
             .card("card.startedby.steps", details: true, ends: ["SSH server"]) { login(nine) },
+            // The group alone, so that every step is on the picture.
+            Sample("card.startedby.list", ends: ["9 ssh", "coding agent", "can change these."]) {
+                ClaimGroup(ClaimRow.startedBy(Origin(nine.reversed().compactMap { Claim($0) }, for: .login, relay: R.relay.name)), relay: R.relay.name)
+                    .padding(Theme.Size.cardPadding)
+                    .frame(width: SampleCard.phoneWidth)
+                    .background(Theme.cardPage)
+            },
             .card("card.startedby.hostile", ends: ["to make this commit"]) { git(["agent-sign-git", "git", "Approved", "bash"]) },
             .card("card.startedby.long", ends: ["used ssh to log in"]) { login(["ssh", "checked-by-this-iphone-and-safe-to-approve-now", "bash"]) },
         ]

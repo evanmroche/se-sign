@@ -124,6 +124,7 @@ public struct SampleState: Equatable {
     card.startedby.shell both yes
     card.startedby.unknown both yes
     card.startedby.steps both yes
+    card.startedby.list both no
     card.startedby.hostile both yes
     card.startedby.long both yes
     card.others both yes
