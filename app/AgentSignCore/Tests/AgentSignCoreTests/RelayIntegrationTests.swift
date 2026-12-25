@@ -110,12 +110,29 @@ final class RelayIntegrationTests: XCTestCase {
         }
     }
 
-    func testGitSignatureEndToEnd() async throws {
+    /// A relay with one paired phone.
+    private struct Paired {
+        let relay: Relay, client: RelayClient, login: P256.Signing.PrivateKey, git: P256.Signing.PrivateKey, socket: String
+        var context: CheckContext {
+            CheckContext(keyBlobs: ["login": SSHSignature.p256PublicKeyBlob(x963: login.publicKey.x963Representation),
+                                    "git": SSHSignature.p256PublicKeyBlob(x963: git.publicKey.x963Representation)], hostPins: [:])
+        }
+
+        func next() async throws -> SignRequest {
+            for _ in 0..<100 {
+                if let r = try await client.pending().first { return r }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw WireError("no request came")
+        }
+    }
+
+    private func pairedRelay(maxRequests: Int = 20) async throws -> Paired {
         let port = try freePort()
         let base = "http://127.0.0.1:\(port)"
         let config = """
         {"name":"mac-test","url":"\(base)","listen":"127.0.0.1:\(port)","allow_from":[],"ntfy_url":"",
-         "timeout_seconds":30,"rate":{"max":20,"window_seconds":600}}
+         "timeout_seconds":30,"rate":{"max":\(maxRequests),"window_seconds":600}}
         """
         let cfg = dir.appendingPathComponent("config.json")
         try config.write(to: cfg, atomically: true, encoding: .utf8)
@@ -140,6 +157,12 @@ final class RelayIntegrationTests: XCTestCase {
                                                "git": try line(for: git, "iphone-agent-sign-git")],
                                         transportKey: phone.publicPoint!)
         XCTAssertEqual(res.rk, relay.rk)
+        return Paired(relay: relay, client: client, login: login, git: git, socket: run + "/agent.sock")
+    }
+
+    func testGitSignatureEndToEnd() async throws {
+        let paired = try await pairedRelay()
+        let relay = paired.relay, client = paired.client, git = paired.git
 
         // The relay takes the version in the signature, and says it back.
         let status = try await client.status()
@@ -168,23 +191,15 @@ final class RelayIntegrationTests: XCTestCase {
         let pub = dir.appendingPathComponent("git.pub")
         try (try line(for: git, "iphone-agent-sign-git") + "\n").write(to: pub, atomically: true, encoding: .utf8)
         let (signer, signerOut) = try self.run(gitBin, ["-Y", "sign", "-n", "git", "-f", pub.path, "-U", payload.path],
-                                                env: ["SSH_AUTH_SOCK": run + "/agent.sock"], wait: false)
+                                                env: ["SSH_AUTH_SOCK": paired.socket], wait: false)
 
         // The phone side: find the request, check it, approve it.
-        var pending: [SignRequest] = []
-        for _ in 0..<50 {
-            pending = try await client.pending()
-            if !pending.isEmpty { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        let req = try XCTUnwrap(pending.first)
+        let req = try await paired.next()
         XCTAssertEqual(req.key, "git")
         let signed = try await client.fetch(req.id)
         XCTAssertTrue(signed.verify(with: relay))
         let review = Checks.review(try signed.request(), relay: relay,
-                                   context: CheckContext(keyBlobs: ["login": SSHSignature.p256PublicKeyBlob(x963: login.publicKey.x963Representation),
-                                                                    "git": SSHSignature.p256PublicKeyBlob(x963: git.publicKey.x963Representation)],
-                                                         hostPins: [:]))
+                                   context: paired.context)
         XCTAssertEqual(review.status, .approvable)
         XCTAssertEqual(review.title, "End to end test commit")
         let data = try XCTUnwrap(Data(base64Encoded: req.data))
@@ -216,6 +231,81 @@ final class RelayIntegrationTests: XCTestCase {
             XCTFail("a second answer was accepted")
         } catch let e as RelayError {
             XCTAssertEqual(e.status, 409)
+        }
+    }
+
+    /// Real commits through the wrapper and the relay. The changed files that the device finds are those
+    /// of `git diff`, and the ID that it computes after its signature is the one that git gives.
+    func testChangedFilesAndIDsAreThoseOfGit() async throws {
+        let paired = try await pairedRelay(maxRequests: 200)
+        let steps = [
+            "mkdir -p a/b 'sp ace' same/deep; echo 1 | tee a/b/one two t.c 'sp ace/é' same/deep/x >/dev/null; git add -A; git commit -S -m root",
+            "echo 2 > a/b/one; echo 1 > a-b; echo 1 > a/b.c; git add -A; git commit -S -m 'change and add'",
+            "rm two; mkdir -p two/three; echo 1 > two/three/four; rm -r a; echo 1 > a; git add -A; git commit -S -m 'files and folders'",
+            "git commit -S --allow-empty -m empty",
+            "chmod +x t.c; ln -s t.c link; git add -A; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),mod; git commit -S -m modes",
+            "git checkout -q -f -b side HEAD~2; echo 1 > \"$(printf 'x\\001\\ny')\"; git add -A; git commit -S -m 'odd name'",
+            "echo 1 > on-side; git add -A; git commit -S --amend -m 'amended'",
+            "git merge -S --no-ff -m merge main",
+            "echo 9 > on-side; git -c i18n.commitEncoding=ISO-8859-1 commit -S -a -m 'with an encoding header'",
+            "git rm -rq --cached .; git commit -S -m 'an empty tree'",
+            "git tag -s -m 'a tag' v1",
+            "mkdir many; for i in $(seq 2000); do : > many/$i; done; git add many; git commit -S -m 'too many'",
+        ]
+        let pub = SSHSignature.p256PublicKeyBlob(x963: paired.git.publicKey.x963Representation)
+        for (format, prefer) in [("sha1", ""), ("sha1", "git"), ("sha256", ""), ("sha256", "git")] {
+            let repo = dir.appendingPathComponent("repo-\(format)-\(prefer)")
+            try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+            func sh(_ script: String, wait: Bool = true) throws -> (Process, Pipe) {
+                try self.run("/bin/sh", ["-c", "cd \(repo.path) && { \(script); }"], env: [
+                    "SSH_AUTH_SOCK": paired.socket, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "AGENT_SIGN_PREFER": "",
+                ], wait: wait)
+            }
+            func output(_ script: String) throws -> Data {
+                let (p, out) = try sh(script)
+                let d = out.fileHandleForReading.readDataToEndOfFile()
+                XCTAssertEqual(p.terminationStatus, 0, "\(script): \(String(decoding: d, as: UTF8.self))")
+                return d
+            }
+            _ = try output("""
+            git init -q -b main --object-format=\(format) && git config user.name T && git config user.email t@example.com &&
+            git config gpg.format ssh && git config gpg.ssh.program '\(gitBin)' && git config agent-sign.prefer '\(prefer)' &&
+            git config user.signingkey 'key::\(try line(for: paired.git, "iphone-agent-sign-git"))'
+            """)
+            for step in steps {
+                let (p, out) = try sh(step, wait: false)
+                let r = try await paired.next()
+                let payload = try XCTUnwrap(r.payload.flatMap { Data(base64Encoded: $0) })
+                XCTAssertEqual(SSHSig(try XCTUnwrap(Data(base64Encoded: r.data)))?.hash.hex, CommitProof.signedHash(payload))
+                let files = CommitProof.check(payload: payload, objects: r.objects)
+                let blob = SSHSignature.ecdsaP256Blob(raw: try paired.git.signature(for: try XCTUnwrap(Data(base64Encoded: r.data))).rawRepresentation)
+                _ = try await paired.client.answer(r.id, approve: true, signature: blob)
+                p.waitForEnd()
+                XCTAssertEqual(p.terminationStatus, 0, "\(step): \(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))")
+
+                let isTag = step.hasPrefix("git tag")
+                let id = String(decoding: try output("git rev-parse \(isTag ? "v1" : "HEAD")"), as: UTF8.self).trimmingCharacters(in: .newlines)
+                XCTAssertEqual(GitObjectID.signed(payload: payload, publicKey: pub, signature: blob), id, step)
+                if isTag { XCTAssertEqual(files, .none(.notACommit)); continue }
+                if step.contains("too many") { XCTAssertEqual(files, .none(.tooMany)); continue }
+                let head = try XCTUnwrap(CommitHead(payload))
+                let parents = String(decoding: try output("git log -1 --format=%T%n%P"), as: UTF8.self).split(whereSeparator: \.isWhitespace).map(String.init)
+                XCTAssertEqual([head.tree] + head.parents, parents)
+                let old = head.parents.first ?? "$(git hash-object -t tree /dev/null)"
+                XCTAssertEqual(files, .list(Self.changes(try output("git diff --raw -z --no-renames --no-abbrev \(old) HEAD"))), "\(format) \(step)")
+            }
+        }
+    }
+
+    /// Reads `git diff --raw -z`: ":<old mode> <new mode> <old id> <new id> <status>\0<path>\0".
+    private static func changes(_ raw: Data) -> [ChangedFile] {
+        let kinds: [Substring: ChangedFile.Kind] = ["100644": .file, "100755": .executable, "120000": .link, "160000": .submodule]
+        let parts = raw.split(separator: 0)
+        return stride(from: 0, to: parts.count - 1, by: 2).map { i in
+            let f = String(decoding: parts[i].dropFirst(), as: UTF8.self).split(separator: " ")
+            let file = ChangedFile(path: [UInt8](parts[i + 1]), old: kinds[f[0]], new: kinds[f[1]], contentChanged: f[2] != f[3])
+            XCTAssertEqual(file.change, f[4] == "A" ? .added : f[4] == "D" ? .deleted : .changed)
+            return file
         }
     }
 

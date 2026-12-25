@@ -30,6 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"github.com/evanmroche/agent-sign/relay/internal/caller"
 	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
 )
 
@@ -799,9 +800,106 @@ func TestGitPayloadRemote(t *testing.T) {
 		h.answer(r.ID, false, "")
 		waitResult(t, ch)
 	}
-	// Bytes after the remote are refused.
-	if _, err := c.Extension(extPayload, ssh.Marshal(struct{ P, R, X []byte }{[]byte("p"), []byte("r"), []byte("x")})); err == nil {
-		t.Fatal("trailing bytes accepted")
+	// Bytes after the objects are refused, and so is a string that is cut off.
+	good := ssh.Marshal(struct{ P, R, O []byte }{[]byte("p"), []byte("r"), []byte("o")})
+	for name, b := range map[string][]byte{
+		"trailing string": sshwire.AppendString(bytes.Clone(good), []byte("x")), "trailing byte": append(bytes.Clone(good), 0),
+		"short objects": good[:len(good)-1], "short length": good[:len(good)-3],
+	} {
+		if _, err := c.Extension(extPayload, b); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+}
+
+// Git objects can come after the remote. The relay passes them on as they are, for this payload
+// and this uid only, and a push never has them.
+func TestGitPayloadObjects(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	c := h.client()
+	ask := func(payload []byte) Request {
+		data := sshsigData(payload)
+		ch := asyncSign(c, h.gitPub, data)
+		r := h.waitPending(1)[0]
+		h.answer(r.ID, false, "")
+		waitResult(t, ch)
+		if r.Payload == nil {
+			t.Fatal("the payload is lost")
+		}
+		return r
+	}
+	send := func(payload, objects []byte) {
+		resp, err := c.Extension(extPayload, ssh.Marshal(struct{ P, R, O []byte }{payload, nil, objects}))
+		if err != nil || resp[0] != agentSuccess {
+			t.Fatalf("payload: %v %v", resp, err)
+		}
+	}
+	junk := []byte("tree 3\x00\xff\x00\n not a git object")
+	for _, tc := range []struct {
+		name    string
+		objects []byte
+		want    bool
+	}{
+		{"any bytes", junk, true},
+		{"none", nil, false},
+		{"the most", bytes.Repeat([]byte{7}, maxObjects), true},
+		{"too large", make([]byte, maxObjects+1), false},
+	} {
+		payload := []byte("tree 1234\n\n" + tc.name + "\n")
+		send(payload, tc.objects)
+		r := ask(payload)
+		if (r.Objects != nil) != tc.want || (tc.want && *r.Objects != base64.StdEncoding.EncodeToString(tc.objects)) {
+			t.Fatalf("%s: wrong objects", tc.name)
+		}
+		if r.Remote != nil {
+			t.Fatalf("%s: remote %q from an empty one", tc.name, *r.Remote)
+		}
+	}
+	// The largest payload with the largest objects still fits into one message.
+	send(make([]byte, maxPayload), make([]byte, maxObjects))
+
+	// Another payload gets no objects of the first one, and the last message about a payload counts.
+	a, b := []byte("tree a\n"), []byte("tree b\n")
+	send(a, junk)
+	send(b, nil)
+	if ask(a).Objects == nil || ask(b).Objects != nil {
+		t.Fatal("the objects are not bound to their payload")
+	}
+	send(a, nil)
+	if ask(a).Objects != nil {
+		t.Fatal("old objects stayed")
+	}
+	if strings.Contains(h.logs.String(), "not a git object") {
+		t.Fatal("the log holds the objects")
+	}
+}
+
+// Only the newest payloads of a uid keep their objects. The older ones stay without them.
+func TestGitObjectsPerUID(t *testing.T) {
+	s := &Server{payloads: map[uint32]map[[sha512.Size]byte]payloadEntry{}}
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	put := func(uid uint32, name string) {
+		now = now.Add(time.Millisecond)
+		st := &agentConn{caller: caller.Info{UID: uid}}
+		if r := s.storePayload(st, ssh.Marshal(struct{ P, R, O []byte }{[]byte(name), nil, []byte("o")})); r[0] != agentSuccess {
+			t.Fatal("refused")
+		}
+	}
+	has := func(uid uint32, name string) bool { return s.payloads[uid][sha512.Sum512([]byte(name))].objects != nil }
+	put(1, "other uid")
+	for i := range maxObjectsUID + 2 {
+		put(0, strconv.Itoa(i))
+	}
+	put(0, strconv.Itoa(maxObjectsUID+1)) // the same one again takes no other's place
+	for i := range maxObjectsUID + 2 {
+		if has(0, strconv.Itoa(i)) != (i >= 2) {
+			t.Errorf("payload %d: objects %v", i, has(0, strconv.Itoa(i)))
+		}
+	}
+	if len(s.payloads[0]) != maxObjectsUID+2 || !has(1, "other uid") {
+		t.Fatal("a payload is lost")
 	}
 }
 

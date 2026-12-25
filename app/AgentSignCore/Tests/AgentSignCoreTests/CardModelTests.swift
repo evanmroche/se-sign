@@ -589,6 +589,7 @@ final class CardModelTests: XCTestCase {
             ("expires", { $0.expires += 1 }), ("key", { $0.key = "x" }), ("publicKey", { $0.publicKey = "x" }), ("data", { $0.data = "x" }),
             ("flags", { $0.flags = 7 }), ("caller", { $0.caller?.cwd = "x" }), ("binds", { $0.binds = nil }), ("payload", { $0.payload = "x" }),
             ("remote", { $0.remote = "b" }), ("device", { $0.device = "x" }), ("others", { $0.others = ["x"] }),
+            ("objects", { $0.objects = "x" }),
         ]
         for (name, change) in changes {
             var b = later

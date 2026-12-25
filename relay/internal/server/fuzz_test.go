@@ -39,6 +39,7 @@ func fuzzMessages(f *testing.F) [][]byte {
 		signMsg(sg.PublicKey(), sshsigData([]byte("x"))),
 		ext(extSessionBind, bindBytes(blob, []byte("sess"), ssh.Marshal(sig))),
 		ext(extPayload, sshwire.AppendString(sshwire.AppendString(nil, []byte("tree")), []byte("https://example.com/r"))),
+		ext(extPayload, sshwire.AppendString(sshwire.AppendString(sshwire.AppendString(nil, []byte("tree")), nil), []byte("tree 0\x00"))),
 		certExtMsg("k", blob),
 		signAnyMsg("yk,k", sshsigData([]byte("x"))),
 		certAnyMsg("yk,k", blob),
