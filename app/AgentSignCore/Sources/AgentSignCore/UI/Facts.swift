@@ -5,14 +5,24 @@ import SwiftUI
 // rule, on the bare page. `FactGroup` takes a `CheckedRow` and `ClaimGroup` a `ClaimRow`, so the
 // compiler keeps the two apart.
 
+public extension View {
+    /// One element for VoiceOver, with this text in place of the parts of the view. It is a text: an element
+    /// that is nothing in particular counts as a control.
+    func speaks(_ text: String) -> some View {
+        accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: text)).accessibilityAddTraits(.isStaticText)
+    }
+}
+
 /// A sentence of ours that can hold the name of a relay or a host. The name does not break at its
 /// hyphen. VoiceOver gets the real text.
 public struct NameText: View {
+    @Environment(\.dynamicTypeSize) private var size
     let text: String
     public init(_ text: String) { self.text = text }
 
     public var body: some View {
-        Text(verbatim: Theme.drawnName(text))
+        // In the largest text a name has no room on one line, and a break inside a word is worse.
+        Text(verbatim: Theme.drawnName(text, breaks: size.isAccessibilitySize))
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text(verbatim: text))
     }
@@ -103,6 +113,17 @@ struct LongText: View {
     }
 }
 
+/// The hit area of a small control: at least as large as the device wants it, with no change of the layout.
+public struct HitArea: Shape {
+    private let margin: CGFloat
+    public init(margin: CGFloat = 0) { self.margin = margin }
+
+    public func path(in r: CGRect) -> Path {
+        func inset(_ side: CGFloat) -> CGFloat { min(-margin, (side - Theme.Size.hitArea) / 2, 0) }
+        return Path(r.insetBy(dx: inset(r.width), dy: inset(r.height)))
+    }
+}
+
 /// A link on the card: "Show all", "Show details". Its hit area is larger than its text.
 struct CardLink: View {
     let text: String
@@ -123,17 +144,19 @@ struct CardLink: View {
             }
             .textRole(.value, color: Theme.Ink.link)
             .fontWeight(.medium)
-            .contentShape(Rectangle().inset(by: -Theme.Space.m))
+            .contentShape(HitArea(margin: Theme.Space.m))
         }
-        .buttonStyle(LinkStyle())
+        .buttonStyle(DimStyle())
         .modifier(FocusRing(isOn: isFocused, radius: Theme.Space.xs))
         .accessibilityIdentifier(identifier ?? "card.link")
     }
+}
 
-    private struct LinkStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.opacity(configuration.isPressed ? Theme.Opacity.pressed : 1)
-        }
+/// Only gets lighter while it is pressed. The label brings its own hit area.
+public struct DimStyle: ButtonStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? Theme.Opacity.pressed : 1)
     }
 }
 
@@ -217,12 +240,11 @@ private struct RowBody: View {
     var body: some View {
         let layout = above ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Size.labelGap))
-        layout {
-            Text(verbatim: label).textRole(.note)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: above ? nil : column * scale, alignment: .leading)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
+            layout {
+                Text(verbatim: label).textRole(.note)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: above ? nil : column * scale, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     if isCommand {
                         FoldedText([value.whole], limit: Self.commandLines, role: .note, mono: true, color: color, isOpen: isOpen, isFocused: isFocused, showAll: showAll)
@@ -232,13 +254,12 @@ private struct RowBody: View {
                     if let second { NameText(second).textRole(.note) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(CopyMenu(text: value.whole))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: spoken))
-                if value.isCut, !isOpen, !isCommand {
-                    CardLink(text: CardText.moreCharacters(value.more), isFocused: isFocused, action: showAll)
-                        .padding(.top, 2)
-                }
+            }
+            .modifier(CopyMenu(text: value.whole))
+            .speaks(spoken)
+            if value.isCut, !isOpen, !isCommand {
+                CardLink(text: CardText.moreCharacters(value.more), isFocused: isFocused, action: showAll)
+                    .padding(.leading, above ? 0 : column * scale + Theme.Size.labelGap)
             }
         }
     }

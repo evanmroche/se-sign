@@ -179,11 +179,11 @@ struct FleetSteps {
             // The exit codes are in the script.
             switch code {
             case 0: return .done
-            case 3: return .stopped(.needsYou, "The desk cannot update the relay on this Mac: \(why)", next: "Start that relay. Then choose Retry", .away)
+            case 3: return .stopped(.needsYou, "The desk cannot update the relay on this Mac: \(why)", next: "Start that relay. Then choose Try again", .away)
             case 4: return .stopped(.needsYou, "The desk cannot update the relay on this Mac: \(why)", next: byHand, .asRoot)
             case 6: return .waiting(Self.open)
-            case 7: return .stopped(.failed, "The relay on this Mac did not keep the update: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Retry", .wentBack)
-            case 8: return .stopped(.needsYou, "The relay on this Mac does not run: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Retry", .away)
+            case 7: return .stopped(.failed, "The relay on this Mac did not keep the update: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Try again", .wentBack)
+            case 8: return .stopped(.needsYou, "The relay on this Mac does not run: \(why)", next: "Look at ~/Library/Logs/agent-sign.log. Then choose Try again", .away)
             default: return .failed("The relay on this Mac did not take the update: \(why)", next: Self.logNext)
             }
         }

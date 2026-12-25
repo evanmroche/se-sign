@@ -253,12 +253,11 @@ private struct SetupStep<More: View>: View {
                     NameText(meaning).textRole(.value, color: Theme.Ink.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: spoken))
+                .speaks(spoken)
                 // Beside the words, so that it does not look like one more way to do the step.
                 .padding(.trailing, state == .now ? 60 : 0)
                 .overlay(alignment: .topTrailing) {
-                    if state == .now { Button("Skip", action: skip).controlSize(.small).accessibilityLabel("Skip this step") }
+                    if state == .now { Button("Skip", action: skip).accessibilityLabel("Skip this step") }
                 }
                 more
             }

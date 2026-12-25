@@ -114,7 +114,7 @@ public struct RelayPageModel: Equatable {
         case .off, .notAsked: return (StateLine(.gray, title, "Off"), .turnOn, "You see requests from \(name) only while this app is open.")
         case .notPossible:
             return (StateLine(.gray, title, "Not possible"), nil,
-                    "Keep the app open while your agent works.")
+                    "Keep this app open while your agent works.")
         case .noAddress: return (StateLine(.notice, "\(name) does not have this iPhone’s push address", "Agent Sign sends it again."), .sendAddress, nil)
         case .failing: return (StateLine(.notice, "The last banner did not go out", here), .askToTurnOff, nil)
         }

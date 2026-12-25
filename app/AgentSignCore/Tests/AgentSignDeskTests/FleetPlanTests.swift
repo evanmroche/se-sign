@@ -431,7 +431,7 @@ final class FleetPlanTests: XCTestCase {
         check("rkm", .failed, "does not answer with the new version")
         r = .init()
         XCTAssertEqual(step(mac(.unknown), after: 400), [])
-        check("rkm", .needsYou, "development build", "Retry")
+        check("rkm", .needsYou, "development build", "Try again")
         XCTAssertTrue(Plan.retry("rkm", in: &r))
         XCTAssertEqual(step(mac(.unknown)), [.installMacRelay("rkm")])
     }
@@ -451,15 +451,15 @@ final class FleetPlanTests: XCTestCase {
             r = .init()
             automatic = true
             step(mac())
-            apply(.stopped(state, "It did not work", next: "Choose Retry", .wentBack), .installMacRelay("rkm"))
+            apply(.stopped(state, "It did not work", next: "Choose Try again", .wentBack), .installMacRelay("rkm"))
             for answer in [Plan.Answer.yes, .away] {
                 XCTAssertEqual(step(mac(answer: answer), after: 86400), [])
-                check("rkm", state, "It did not work", "Retry")
+                check("rkm", state, "It did not work", "Try again")
             }
             XCTAssertEqual(step(mac(), desk()), [.installDesk], "it does not stop the others")
             Plan.updateAll(&r)
             XCTAssertEqual(step(mac()), [], "Update everything leaves it out")
-            check("rkm", state, "It did not work", "Retry")
+            check("rkm", state, "It did not work", "Try again")
             XCTAssertTrue(Plan.retry("mac", in: &r))
             XCTAssertEqual(step(mac()), [.installMacRelay("rkm")])
         }
@@ -486,7 +486,7 @@ final class FleetPlanTests: XCTestCase {
 
     func testCrashedVersionIsNotInstalledAgain() {
         XCTAssertEqual(step(desk(crashed: true)), [])
-        check("desk", .failed, "crashed at launch", "Retry")
+        check("desk", .failed, "crashed at launch", "Try again")
         XCTAssertEqual(step(desk(crashed: true), after: 86400), [])
         XCTAssertTrue(Plan.retry("desk", in: &r))
         XCTAssertEqual(step(desk(crashed: true)), [.installDesk])
@@ -641,7 +641,7 @@ final class FleetPlanTests: XCTestCase {
 
     func testPhoneWithAnUnknownVersion() {
         XCTAssertEqual(step(phone(.unknown, version: "")), [])
-        check("iphone", .needsYou, "The version of iPhone is not known", "Retry")
+        check("iphone", .needsYou, "The version of iPhone is not known", "Try again")
         step(phone(.unknown, version: "1.4.0+dev"))
         check("iphone", .needsYou, "development build")
     }
@@ -771,7 +771,7 @@ final class FleetPlanTests: XCTestCase {
         Update 1.5.0: 1 of 3 done. long-name needs you: turn updates on there, once. 1 more below.
         vm         1.4.0  up to date
         long-name  1.4.0  needs you: Updates are off on long-name. On long-name, run: sudo agent-sign-update enable \(new)
-        desk       1.4.0  failed: This version crashed at launch, so the desk put the old one back. Wait for the next release, or choose Retry
+        desk       1.4.0  failed: This version crashed at launch, so the desk put the old one back. Wait for the next release, or choose Try again
         """)
         step(relay(.behind, update("idle", mode: "off")), relay(.behind, update("idle", mode: "off"), id: "rk2"))
         XCTAssertEqual(Plan.overall(r, automatic: true).sentence, "vm needs you: turn updates on there, once. 1 more below.")

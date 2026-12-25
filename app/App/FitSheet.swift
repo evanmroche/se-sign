@@ -32,7 +32,7 @@ struct SheetFrame<Content: View>: View {
         }
         // Also for the buttons in the bar.
         .tint(Theme.Ink.link)
-        .presentationDetents(height == 0 ? [.medium, .large] : fits ? [.height(fit), .large] : [.large], selection: $detent)
+        .presentationDetents(height == 0 && fits ? [.medium, .large] : fits ? [.height(fit), .large] : [.large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.cardPage)
         .onChange(of: fit) {
@@ -47,7 +47,12 @@ struct SheetFrame<Content: View>: View {
 
     private var fit: CGFloat { height + bar }
     /// A taller sheet than the screen would end over the lower edge.
-    private var fits: Bool { fit < limit }
+    private var fits: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if Gallery.fullSheets { return false }
+        #endif
+        return fit < limit
+    }
 
     private var page: some View {
         content(bar)
@@ -98,6 +103,7 @@ struct NoticePage: View {
                     LongDetail(text: detail)
                 } label: {
                     Text("Technical reason").textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
+                        .frame(minHeight: Theme.Size.hitArea)
                 }
                 .tint(Theme.Ink.link)
             }

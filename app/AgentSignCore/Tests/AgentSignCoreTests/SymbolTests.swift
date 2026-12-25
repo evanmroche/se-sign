@@ -136,6 +136,8 @@ final class SymbolTests: XCTestCase {
     func testADrawnNameDoesNotBreakAtItsHyphen() {
         XCTAssertEqual(Theme.drawnName("build-vm-2"), "build\u{2011}vm\u{2011}2")
         XCTAssertEqual(Theme.drawnName("web_01"), "web_01")
+        XCTAssertEqual(Theme.drawnName("build-vm", breaks: true), "build\u{2011}\u{200B}vm")
+        XCTAssertEqual(Theme.drawnName("for 8 h, 15 min or 48 s left, 8 hosts"), "for 8\u{A0}h, 15\u{A0}min or 48\u{A0}s left, 8 hosts")
         // A long name breaks after a hyphen, and not inside its number. Short names beside it stay whole.
         XCTAssertEqual(Theme.drawnName("a-b night-shift-of-0001"), "a\u{2011}b night\u{2011}\u{200B}shift\u{2011}\u{200B}of\u{2011}\u{200B}0001")
     }

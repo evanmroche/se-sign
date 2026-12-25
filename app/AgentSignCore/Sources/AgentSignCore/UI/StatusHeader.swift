@@ -43,7 +43,10 @@ public struct StatusHeader: View {
 
     public var body: some View {
         // A title alone stands beside the middle of the tile.
-        HStack(alignment: lines.isEmpty && text == nil && steps.isEmpty ? .center : .top, spacing: Theme.Space.m) {
+        // In large text the words need the whole width.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.s))
+            : AnyLayout(HStackLayout(alignment: lines.isEmpty && text == nil && steps.isEmpty ? .center : .top, spacing: Theme.Space.m))
+        layout {
             AgentSignTile(size: Self.tile)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -74,26 +77,29 @@ public struct StatusHeader: View {
     }
 }
 
-/// A small button of the system. On the iPhone a tap beside it must not open the row.
+/// The button of a step. The small button of iOS has a hit area that is no higher than its shape, so the
+/// iPhone draws its own. On the iPhone a tap beside it must not open the row.
 private struct StepButton: View {
+    @Environment(\.increasedContrast) private var more
     let step: StatusHeader.Step
 
     var body: some View {
-        let button = Button(action: step.run) { Text(verbatim: step.title).fontWeight(.medium) }
         #if os(iOS)
-        let small = button.controlSize(.small).buttonBorderShape(.roundedRectangle)
-        #else
-        let small = button
-        #endif
-        if step.isMain {
-            small.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
-        } else {
-            #if os(iOS)
-            small.buttonStyle(.bordered).tint(Theme.Ink.link)
-            #else
-            small
-            #endif
+        let shape = RoundedRectangle(cornerRadius: Theme.Space.s, style: .continuous)
+        Button(action: step.run) {
+            Text(verbatim: step.title).textRole(.value, color: step.isMain ? Theme.Fill.onAccent : Theme.Ink.link).fontWeight(.medium)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.vertical, Theme.Space.xs + 1)
+                .background(step.isMain ? Theme.Fill.accent : Theme.Tint.accent, in: shape)
+                .overlay { if more { shape.strokeBorder(Theme.controlBorder) } }
+                .contentShape(HitArea())
         }
+        .buttonStyle(DimStyle())
+        #else
+        let button = Button(action: step.run) { Text(verbatim: step.title).fontWeight(.medium) }
+        if step.isMain { button.buttonStyle(.borderedProminent).tint(Theme.Fill.accent) } else { button }
+        #endif
     }
 }
 #endif

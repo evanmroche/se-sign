@@ -33,7 +33,7 @@ public struct RowLabel<Lead: View, Trailing: View>: View {
         HStack(alignment: alignment, spacing: Theme.Size.leadGap) {
             lead.frame(width: column)
             VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: Theme.drawnName(title)).textRole(.row)
+                Text(verbatim: Theme.drawnName(title, breaks: large)).textRole(.row)
                     .lineLimit(large ? nil : lines)
                     .accessibilityLabel(Text(verbatim: title))
                 if let second { NameText(second).textRole(.note) }

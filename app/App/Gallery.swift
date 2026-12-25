@@ -10,6 +10,8 @@ import UserNotifications
 ///   -gallery-look <looks>    light, dark, or light,dark (default light)
 ///   -gallery-size <name>     a text size, for example accessibility3 (default large)
 ///   -gallery-contrast 1      the look of Increase Contrast
+///   -gallery-sheets full     every sheet at full height: iOS draws a lower one at 95%, and Apple's audit then
+///                            says that each text in it is cut
 ///   -gallery-post <url>      goes through the samples alone. It sends <name>.png and <name>.json for each
 ///                            one, then `done`, with the listed states that have no sample
 ///   -gallery-motion 1        records the changes that `-gallery` names, frame by frame (`Motion`)
@@ -46,6 +48,8 @@ final class Gallery {
     private var stateWindow: UIWindow?
     private var waiting: CheckedContinuation<Void, Never>?
     private let contrast = argument("-gallery-contrast") == "1"
+
+    nonisolated static let fullSheets = argument("-gallery-sheets") == "full"
 
     nonisolated static func argument(_ name: String) -> String? {
         let a = ProcessInfo.processInfo.arguments
@@ -135,6 +139,8 @@ final class Gallery {
                 buttons[id, default: []].append(.init(frame: e.accessibilityFrame, enabled: !e.accessibilityTraits.contains(.notEnabled)))
             }
             if let text = e.accessibilityLabel, text.hasSuffix("…") { report.ellipses.append(text) }
+            if e.isAccessibilityElement { report.spoken.append(Self.spoken(e)) }
+            if e.isAccessibilityElement, e.accessibilityTraits.contains(.button), (e.accessibilityLabel ?? "").isEmpty { report.problems.append("a button has no name for VoiceOver, at \(e.accessibilityFrame)") }
             if (e as? UITextField)?.isSecureTextEntry == true { report.notes.append("iOS keeps the text of a secure field out of this picture. Use a real screenshot") }
             if let l = e as? UILabel, let text = l.text, l.bounds.width > 0,
                l.textRect(forBounds: CGRect(x: 0, y: 0, width: l.bounds.width, height: .greatestFiniteMagnitude), limitedToNumberOfLines: 0).height > l.bounds.height + 1 {
@@ -150,6 +156,17 @@ final class Gallery {
         report.problems += state.problems(buttons, screen: window.bounds, minHeight: Theme.Size.hitArea)
         await Self.post(Self.picture(window, scale: 3).pngData() ?? Data(), name + ".png", to: url)
         await Self.post(report.json, name + ".json", to: url)
+    }
+
+    private static func spoken(_ e: NSObject) -> String {
+        let names: [(UIAccessibilityTraits, String)] = [(.header, "heading"), (.button, "button"), (.link, "link"), (.selected, "selected"), (.notEnabled, "dimmed"),
+                                                        (.toggleButton, "switch"), (.image, "image"), (.staticText, "text"), (.updatesFrequently, "updates")]
+        let traits = names.filter { e.accessibilityTraits.contains($0.0) }.map(\.1).joined(separator: " ")
+        let actions = (e.accessibilityCustomActions ?? []).map(\.name).joined(separator: ", ")
+        let f = e.accessibilityFrame
+        return "[\(traits)] \"\(e.accessibilityLabel ?? "")\""
+            + [("value", e.accessibilityValue), ("hint", e.accessibilityHint), ("actions", actions)].filter { $0.1?.isEmpty == false }.map { " \($0.0)=\"\($0.1!)\"" }.joined()
+            + " \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width.rounded()))x\(Int(f.height.rounded()))"
     }
 
     /// A plain connection: App Transport Security stays as it is in every build.

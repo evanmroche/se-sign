@@ -188,7 +188,8 @@ struct KeysPage: View {
             .rowButton(r.act?.title, isOff: desk.keyBusy) { if let act = r.act { run(act) } }
         } else {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
-                RowLabel(r.title, r.second) { StatusMark(r.level) } trailing: {
+                HStack(spacing: Theme.Size.leadGap) {
+                    RowLabel(r.title, r.second) { StatusMark(r.level) }.accessibilityElement(children: .combine)
                     if let act = r.act { RowButton(title: act.title) { run(act) }.disabled(desk.keyBusy) }
                 }
                 if let c = r.command { CommandRow(c).padding(.leading, Theme.Size.leadColumn + Theme.Size.leadGap) }

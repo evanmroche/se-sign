@@ -31,8 +31,8 @@ struct DeskTrouble: Equatable {
             self.init(.danger, "The Mac keys no longer work", "Show keys", .open(.keys))
         } else if let relay = desk.relays.first(where: \.unpaired) {
             self.init(.danger, "\(relay.name) no longer knows this Mac", "Pair again…", .open(.pair))
-        } else if let relay = desk.fleet.newerRelay {
-            self.init(.notice, "This Mac is too old for \(relay)", "Update everything", .updateAll)
+        } else if desk.fleet.newerRelay != nil {
+            self.init(.notice, "Update this Mac", "Update everything", .updateAll)
         } else if away.count > 1, away.count == desk.relays.count {
             self.init(.notice, "Cannot reach your relays", "Try again", .tryAgain)
         } else if let relay = away.first {

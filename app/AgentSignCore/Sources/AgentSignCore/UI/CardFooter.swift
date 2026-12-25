@@ -225,8 +225,7 @@ public struct CardFooter<Extra: View>: View {
         }
         .textRole(.value, color: footer.isShort ? Theme.Ink.primary : Theme.Ink.secondary)
         .fontWeight(footer.isShort ? .semibold : .regular)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: footer.spokenTime ?? time))
+        .speaks(footer.spokenTime ?? time)
         .accessibilityIdentifier("card.timeleft")
     }
 

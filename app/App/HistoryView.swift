@@ -25,7 +25,7 @@ struct HistoryPage: View {
 
     var body: some View {
         let time = ListTime(now: now(), locale: locale, timeZone: timeZone)
-        PageList(title: title) {
+        PageList(title: title, empty: page.entries.isEmpty ? (.history, HistoryPageModel.empty) : nil) {
             ForEach(page.groups) { g in
                 Section {
                     ForEach(g.entries) { e in
@@ -40,7 +40,6 @@ struct HistoryPage: View {
                 }
             }
         }
-        .overlay { if page.entries.isEmpty { EmptyPage(symbol: .history, words: HistoryPageModel.empty) } }
         .toolbar {
             if !page.entries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {

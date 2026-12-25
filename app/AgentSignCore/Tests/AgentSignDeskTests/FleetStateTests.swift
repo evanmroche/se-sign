@@ -750,7 +750,7 @@ final class FleetStateTests: XCTestCase {
             XCTAssertEqual(part("iphone").reason, .sent)
             XCTAssertTrue(FleetPlan.words(part("iphone")).contains("1.5.0 was sent to Apple. When TestFlight shows it"))
             await run(2 * 86400)
-            XCTAssertTrue(part("iphone").next!.contains("choose Retry"))
+            XCTAssertTrue(part("iphone").next!.contains("choose Try again"))
             f.updateAll()
             await run(3600)
             XCTAssertEqual(d.actions.filter { $0 == .archivePhone }.count, 1, "Update everything builds no second one")

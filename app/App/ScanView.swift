@@ -99,6 +99,7 @@ struct ScanPage<Camera: View>: View {
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Camera")
+        .accessibilityAddTraits(.isImage)
     }
 
     private var denied: some View {

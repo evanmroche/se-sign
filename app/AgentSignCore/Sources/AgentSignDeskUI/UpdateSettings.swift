@@ -9,20 +9,12 @@ struct UpdateSettings: View {
 
     var body: some View {
         Section {
-            Toggle(isOn: Binding { fleet.checksByItself } set: { actions.setChecks($0) }) {
-                Text("Check for updates automatically").textRole(.row)
-            }
-            Toggle(isOn: Binding { fleet.checksByItself && fleet.automatic } set: { actions.setAutomatic($0) }) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Install updates automatically").textRole(.row)
-                    if let text = FleetText.automatic(fleet) { NameText(text).textRole(.note) }
-                }
-            }
-            .disabled(!fleet.checksByItself)
+            SettingSwitch("Check for updates automatically", on: Binding { fleet.checksByItself } set: { actions.setChecks($0) })
+            SettingSwitch("Install updates automatically", FleetText.automatic(fleet), on: Binding { fleet.checksByItself && fleet.automatic } set: { actions.setAutomatic($0) })
+                .disabled(!fleet.checksByItself)
         } header: {
             Text("Updates").textRole(.groupHeader)
         }
-        .tint(Theme.Switch.on)
         .disabled(!fleet.canUpdate)
     }
 }

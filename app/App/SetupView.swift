@@ -153,7 +153,7 @@ struct SetupPage: View {
     @ViewBuilder private func banners(_ state: SetupModel.StepState, _ number: Int) -> some View {
         if state == .done {
             let none = relays.allSatisfy { $0.banners == .notPossible }
-            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep the app open while your agent works." : nil, isOff: none) { EmptyView() }
+            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep this app open while your agent works." : nil, isOff: none) { EmptyView() }
         } else if state == .now, setup.noticesDenied {
             SetupStepRow(number, state, "Notifications are off", "If you skip this, you see requests only while this app is open.", isNotice: true) {
                 SheetButton(CardText.turnOnInSettings) { act(.openNotices) }
@@ -381,9 +381,6 @@ struct SetupDonePage: View {
                 }
             }
             .background(Theme.surface, in: Self.shape)
-            if keys.next != nil {
-                NameText("You find this list later on the first screen, under Keys.").textRole(.note).padding(.horizontal, Theme.Space.l)
-            }
         }
     }
 
