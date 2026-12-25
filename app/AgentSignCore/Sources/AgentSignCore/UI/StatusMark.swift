@@ -60,7 +60,7 @@ public struct StatusMark: View {
         case .checking: return place == .menu ? 12 : (place == .title ? 16 : 13)
         case .notice, .danger:
             switch place {
-            case .menu: return 12
+            case .menu: return 11
             case .row: return mac ? 14 : 16
             case .title: return mac ? 16 : 19
             }
