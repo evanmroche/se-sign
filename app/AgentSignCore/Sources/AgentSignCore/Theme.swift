@@ -144,6 +144,14 @@ public enum Theme {
         public static let groupHeaderGap: CGFloat = 6
         public static let buttonGap: CGFloat = 10
         public static let timeButtonGap: CGFloat = 8
+        /// On the Mac "2 min" is wider than the other times: it is the one to pick.
+        public static let firstTimeShare: CGFloat = 1.45
+        /// The least height of the part of the card that scrolls. With less room, everything
+        /// between the header and the footer scrolls.
+        public static let cardMiddle: CGFloat = 88
+        public static let resultSymbol: CGFloat = 26, approvedMark: CGFloat = 30
+        /// Under a result, before its link.
+        public static let linkGap: CGFloat = 7
         /// From the hairline of the footer to the first baseline of a result.
         public static let resultBaseline: CGFloat = 28
         #if os(macOS)
@@ -153,6 +161,7 @@ public enum Theme {
         public static let button: CGFloat = 36, timeButton: CGFloat = 32
         public static let hitArea: CGFloat = 28
         public static let footerMin: CGFloat = 82
+        public static let switchTrack = CGSize(width: 38, height: 22)
         #else
         public static let leadGap: CGFloat = 11
         public static let cardPadding: CGFloat = 16
@@ -161,6 +170,7 @@ public enum Theme {
         public static let denyWidth: CGFloat = 104
         public static let hitArea: CGFloat = 44
         public static let footerMin: CGFloat = 92
+        public static let switchTrack = CGSize(width: 50, height: 30)
         #endif
     }
 
