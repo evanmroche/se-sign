@@ -474,7 +474,7 @@ func startApp(showWindow: Bool) -> Never {
     if !rolledBack, state.isNew, !UserDefaults.standard.bool(forKey: DeskSettings.startedKey) {
         // The first start: the owner sees the setup. Once, because launchd starts the desk at each login.
         UserDefaults.standard.set(true, forKey: DeskSettings.startedKey)
-        window.show()
+        window.show(.setup)
     }
     // The delegate is weak in NSApplication: keep it and the others alive.
     withExtendedLifetime((delegate, menu, settings, shortcut, notice, state, updater, fleet, feed)) { app.run() }

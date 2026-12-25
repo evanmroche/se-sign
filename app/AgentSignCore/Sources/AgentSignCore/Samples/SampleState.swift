@@ -366,6 +366,13 @@ public struct SampleState: Equatable {
     desk.norelay mac no
     desk.norelay.notouchid mac no
     desk.norelay.noenclave mac no
+    desk.norelay.emptyyubikey mac no
+    desk.setup.relay mac no
+    desk.setup.try mac no
+    desk.setup.done mac no
+    desk.setup.skipped mac no
+    desk.setup.again mac no
+    desk.sample.ask mac yes
     desk.sample mac no
     desk.relays.empty mac no
     desk.relay.open mac no
@@ -507,13 +514,14 @@ public struct SampleState: Equatable {
     desk.sheet.ykmake.running mac no
     desk.sheet.ykmake.done mac no
     desk.sheet.ykmake.failed mac no
+    desk.sheet.ykmake.empty mac no
     desk.sheet.ykload mac no
     desk.sheet.ykload.wrong mac no
     desk.sheet.ykload.blocked mac no
     desk.sheet.ykload.done mac no
     menu.ready mac no
     menu.waiting mac no
-    menu.access mac no
+    menu.waitingtrouble mac no
     menu.offline mac no
     menu.norelay mac no
     menu.empty mac no
@@ -525,6 +533,8 @@ public struct SampleState: Equatable {
     icon.waiting mac no
     icon.trouble mac no
     icon.setup mac no
+    icon.update mac no
+    menu.update.ready mac no
     demo.list iphone no
     demo.card iphone no
     demo.card.unknown iphone no

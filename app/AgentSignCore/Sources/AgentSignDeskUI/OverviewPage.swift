@@ -27,8 +27,7 @@ struct DeskStatus: Equatable {
     var text: String?
     var step: Step?
 
-    /// `showsDone`: the row for an update that ended stands under it.
-    init(_ desk: DeskSnapshot, time: ListTime, showsDone: Bool = true) {
+    init(_ desk: DeskSnapshot, time: ListTime) {
         let away = desk.relays.filter { $0.reachable == false }
         let all = desk.relays.count, waiting = desk.waiting.count
         if let path = desk.unreadableFile {
@@ -37,7 +36,11 @@ struct DeskStatus: Equatable {
             return
         }
         if all == 0 {
-            self.init(level: .off, title: "Pair a relay", text: "A relay sends requests to this Mac.", step: .setUp)
+            self.init(level: .off, title: "Pair a relay", step: .setUp)
+            return
+        }
+        if desk.keys.isEmpty {
+            self.init(level: .off, title: "No keys yet", step: .setUp)
             return
         }
         if desk.keys.contains(where: \.dead) {
@@ -53,19 +56,19 @@ struct DeskStatus: Equatable {
             let last = r.lastAnswer.map { "Last answer \(time.moment($0)). " } ?? ""
             self.init(level: .notice, title: "Cannot reach \(r.name)", text: "\(last)Is Tailscale on, and is \(r.name) awake?", step: .tryAgain)
         } else if !desk.polled {
+            // Nothing is known yet.
             self.init(level: .checking, title: "Starting")
+            return
         } else if waiting > 0 {
             self.init(level: nil, title: waiting == 1 ? "1 request waits" : "\(waiting) requests wait")
         } else {
             self.init(level: .ok, title: "Ready")
         }
-        var relays = away.isEmpty ? "\(all)" : "\(all - away.count) of \(all)"
-        relays += all == 1 ? " relay" : " relays"
-        if desk.keys.contains(where: { !$0.isEnclave }) { relays += desk.yubiKey.plugged ? ", YubiKey plugged in" : ", YubiKey not plugged in" }
-        lines = [relays]
-        // One place at a time says it: after an update, the row under this one does.
-        let line = FleetText.line(desk.fleet, time)
-        if level == .ok, [.current, .notARelease].contains(line.kind) || (line.kind == .done && !showsDone), !desk.fleet.version.isEmpty { lines.append(line.title) }
+        // Only what is missing: the pages count the rest.
+        var missing: [String] = []
+        if !away.isEmpty, all > 1 { missing.append("\(all - away.count) of \(all) relays connected") }
+        if desk.keys.contains(where: { !$0.isEnclave }), !desk.yubiKey.plugged { missing.append("YubiKey not plugged in") }
+        lines = missing.isEmpty ? [] : [missing.joined(separator: ", ")]
     }
 
     private init(level: StatusMark.Level?, title: String, text: String? = nil, step: Step? = nil) {
@@ -75,13 +78,13 @@ struct DeskStatus: Equatable {
 
 /// Is the desk working, what waits, what is open, and what came last.
 struct OverviewPage: View {
-    @AppStorage(DeskSettings.setupSkippedKey) private var skipped = false
+    @AppStorage(DeskSettings.setupKey) private var setsUp = false
     let desk: DeskSnapshot
     let actions: DeskActions
 
     var body: some View {
         // A file that cannot be read can be the list of the relays, so that comes first.
-        if desk.relays.isEmpty, desk.unreadableFile == nil, !skipped {
+        if setsUp, desk.unreadableFile == nil {
             SetupPage(desk: desk, actions: actions)
         } else {
             StatusPage(desk: desk, actions: actions)
@@ -94,7 +97,7 @@ private struct StatusPage: View {
     @Environment(\.now) private var now
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
-    /// The help about open SSH access, after the first times.
+    /// The help about open SSH access.
     @State private var showsHelp = false
     /// For a moment after "Try again", so that a click shows something also when nothing changes.
     @State private var asking = false
@@ -102,8 +105,6 @@ private struct StatusPage: View {
     let actions: DeskActions
 
     private static let latest = 5
-    /// So often the whole help stands under an open SSH access.
-    private static let helpTimes = 3
 
     var body: some View {
         // The time left: seconds for a request, minutes for SSH access.
@@ -113,7 +114,7 @@ private struct StatusPage: View {
             let update = notice(time)
             let latest = Array(desk.history.lazy.filter(\.isRequest).prefix(Self.latest))
             DeskPage(desk.device, rows: (update.map { Self.opens($0) } == true ? [Self.updateRow] : []) + latest.map { Self.row($0) }) {
-                DeskGroup { status(DeskStatus(desk, time: time, showsDone: update != nil)) }
+                DeskGroup { status(DeskStatus(desk, time: time)) }
                 if !desk.waiting.isEmpty { DeskGroup("Waiting") { waiting } }
                 if !access.isEmpty {
                     DeskGroup("SSH access") {
@@ -174,7 +175,7 @@ private struct StatusPage: View {
     }
 
     private func status(_ s: DeskStatus) -> some View {
-        StatusHeader(asking ? .checking : s.level, s.title, lines: s.lines, text: s.text, steps: s.step.map { step in [.init(step.title) { run(step) }] } ?? [])
+        StatusHeader(asking ? .checking : s.level, s.title, lines: s.lines, text: s.text, steps: s.step.map { step in [.init(step.title, isMain: [.setUp, .updateAll].contains(step)) { run(step) }] } ?? [])
             .padding(Theme.Space.m)
     }
 
@@ -222,8 +223,7 @@ private struct StatusPage: View {
     }
 
     @ViewBuilder private func accessHelp(_ access: [DeskSnapshot.Access]) -> some View {
-        let given = desk.history.filter { if case .request(let r) = $0.content { return r.kind == .access && r.result == .approved } else { return false } }.count
-        if given <= Self.helpTimes || showsHelp {
+        if showsHelp {
             let relays = access.map(\.relay).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 NameText("To close the normal connection now, run this on \(relays.formatted(.list(type: .and))). It does not cancel the approval.").textRole(.note)
@@ -235,165 +235,5 @@ private struct StatusPage: View {
                 .textRole(.value, color: Theme.Ink.link)
         }
     }
-}
-
-// MARK: - The first start
-
-/// The window before the first pairing: keys, a relay, and a look at the card. Nothing is made before
-/// the owner clicks, and every step can wait.
-private struct SetupPage: View {
-    @EnvironmentObject private var navigation: DeskNavigation
-    @AppStorage(DeskSettings.setupSkippedKey) private var skipped = false
-    @AppStorage(DeskSettings.soundKey) private var sound = true
-    @State private var asksForPassword = false
-    let desk: DeskSnapshot
-    let actions: DeskActions
-
-    var body: some View {
-        DeskPage("Set up Agent Sign Desk") {
-            DeskGroup {
-                if desk.keys.isEmpty {
-                    SetupStep(.now(1), "Make or add keys", keysText) { choices }
-                } else {
-                    SetupStep(.done, "Make or add keys", desk.keysMade) {
-                        if !yubiKeySlots.isEmpty { yubiKeyButton }
-                    }
-                }
-                Hairline()
-                if desk.keys.isEmpty {
-                    SetupStep(.later(2), "Pair a relay", "This Mac needs at least one key first.")
-                } else {
-                    SetupStep(.now(2), "Pair a relay", "On your server, run:") {
-                        CommandRow("sudo agent-sign pair")
-                        Text("Then paste the link.").textRole(.value, color: Theme.Ink.secondary)
-                        Button("Pair a relay…") { actions.showPairing() }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
-                    }
-                }
-                Hairline()
-                SetupStep(.later(3), "Try it", "See the card before the first real request. The sample signs nothing.") {
-                    Button("Show sample") { actions.showSample() }
-                    Toggle("Play a sound for a request", isOn: $sound).toggleStyle(.checkbox).tint(Theme.Fill.accent).textRole(.value)
-                }
-            }
-        } action: {
-            Button("Skip") { skipped = true }.help("The overview and the menu open this again.")
-        }
-        .alert("Make keys that the login password guards?", isPresented: $asksForPassword) {
-            Button("Use the login password") { make(allowPassword: true) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Anyone who knows the password can use them, for the whole life of the keys.")
-        }
-    }
-
-    /// The login and the git key that this YubiKey could add.
-    private var yubiKeySlots: [DeskSnapshot.SlotInfo] {
-        guard desk.yubiKey.count == 1 else { return [] }
-        return desk.freeSlots.filter { $0.name != "yk-ca" }
-    }
-
-    private var keysText: String {
-        let mac: String
-        switch desk.macKeyTrouble {
-        case .noEnclave?: mac = "This Mac has no Secure Enclave. A YubiKey works."
-        case .touchID(let why)?, .other(let why)?: mac = why
-        case nil: mac = "Mac keys never leave this Mac, and Touch ID signs with them. YubiKey keys sign with a touch."
-        }
-        return desk.yubiKey.plugged ? mac : mac + " To use a YubiKey, plug it in."
-    }
-
-    @ViewBuilder private var choices: some View {
-        HStack(spacing: Theme.Space.s) {
-            switch desk.macKeyTrouble {
-            case .noEnclave?: EmptyView()
-            case .touchID?:
-                Button("Try again") { make(allowPassword: false) }
-                Button("Use the login password…") { asksForPassword = true }
-            case .other?: Button("Try again") { make(allowPassword: false) }
-            case nil: Button("Make Mac keys") { make(allowPassword: false) }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
-            }
-            if !yubiKeySlots.isEmpty { yubiKeyButton }
-        }
-        .disabled(desk.keyBusy)
-        if let message = desk.keyMessage { NameText(message.oneText).textRole(.note) }
-    }
-
-    @ViewBuilder private var yubiKeyButton: some View {
-        let loaded = yubiKeySlots.filter(\.inAgent)
-        if loaded.isEmpty {
-            // The page of the keys has a button for each slot, and asks for the PIN.
-            Button("Make keys on the YubiKey…") { navigation.go(.keys) }
-        } else {
-            Button("Add the keys on this YubiKey") {
-                Task { @MainActor in for s in loaded { await actions.addFromYubiKey(s.name) } }
-            }
-            .disabled(desk.keyBusy)
-        }
-    }
-
-    private func make(allowPassword: Bool) { Task { @MainActor in await actions.makeMacKeys(allowPassword) } }
-}
-
-private extension DeskSnapshot {
-    /// The names of the keys, and what signs with them.
-    var keysMade: String {
-        let mac = keys.filter(\.isEnclave), names = keys.map(\.name).formatted(.list(type: .and))
-        if mac.isEmpty { return "\(names). A touch signs with them." }
-        guard mac.count == keys.count else { return "\(names)." }
-        return "\(names). \(mac[0].protection == MacKeyProtection.password.text ? "The login password" : "Touch ID") signs with them."
-    }
-}
-
-private struct SetupStep<More: View>: View {
-    enum Mark {
-        case done, now(Int), later(Int)
-    }
-
-    private let mark: Mark
-    private let title: String
-    private let text: String
-    private let more: More
-
-    init(_ mark: Mark, _ title: String, _ text: String, @ViewBuilder more: () -> More) {
-        self.mark = mark
-        self.title = title
-        self.text = text
-        self.more = more()
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: Theme.Space.m) {
-            drawnMark.frame(width: Theme.Space.xl, height: Theme.Space.xl)
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title).textRole(.resultTitle)
-                    Text(verbatim: text).textRole(.value, color: Theme.Ink.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-                more
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(Theme.Space.m)
-    }
-
-    @ViewBuilder private var drawnMark: some View {
-        switch mark {
-        case .done:
-            Image(.approved).resizable().scaledToFit().foregroundStyle(Theme.Dot.ok).accessibilityLabel("Done")
-        case .now(let n):
-            number(n, color: Theme.Fill.onStrong).background(Theme.Fill.strong, in: Circle())
-        case .later(let n):
-            number(n, color: Theme.Ink.secondary).overlay(Circle().strokeBorder(Theme.Dot.idle, lineWidth: 1.5))
-        }
-    }
-
-    private func number(_ n: Int, color: Color) -> some View {
-        Text(verbatim: "\(n)").textRole(.kind, color: color).frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel("Step \(n)")
-    }
-}
-
-private extension SetupStep where More == EmptyView {
-    init(_ mark: Mark, _ title: String, _ text: String) { self.init(mark, title, text) { EmptyView() } }
 }
 #endif

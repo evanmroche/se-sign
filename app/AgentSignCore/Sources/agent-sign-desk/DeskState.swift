@@ -23,7 +23,7 @@ final class DeskState {
     private let keyManager: DeskKeyManager
     private let agentSocket: String
     private var reachable: [String: Bool] = [:]
-    private var agentReading = false
+    private var agentReading: Task<Void, Never>?
     private var diskReading = false
     private var historyStamp: Date?
     /// The number of YubiKeys at the last read of the serial. nil: read it at the next chance.
@@ -31,6 +31,8 @@ final class DeskState {
     private var serialReading = false
     /// For tests: replaces ykman. Off the main thread.
     var readSerial: @Sendable () -> String? = { try? YubiKeyManager.serial() }
+    /// For tests: which slots hold something. Off the main thread.
+    var readSlots: @Sendable (_ serial: String) -> Set<String>? = { YubiKeyManager.usedSlots(serial: $0) }
     /// For tests: why this Mac cannot make a key with Touch ID.
     var macKeyTrouble: () -> DeskSnapshot.MacKeyTrouble? = {
         guard SecureEnclave.isAvailable else { return .noEnclave }
@@ -61,10 +63,7 @@ final class DeskState {
         model.actions.renameHost = { [unowned self] fps, name in edit { try store.renameHost(fps, to: name) } }
         model.actions.removeHost = { [unowned self] fps in edit { try store.removeHosts(fps) } }
         model.actions.exportHistory = { CardText.export(store.history.entries(), withKey: true) }
-        model.actions.readYubiKey = { [unowned self] in
-            serialFor = nil
-            refresh()
-        }
+        model.actions.readYubiKey = { [unowned self] in readYubiKeyAgain() }
         refresh()
     }
 
@@ -95,38 +94,40 @@ final class DeskState {
         })
     }
 
-    /// Reads the serial once after a YubiKey came or went. Not while the desk works on a request:
+    /// Reads the serial and the slots once after a YubiKey came or went, or after a change. Not while the desk works on a request:
     /// ykman and the ssh-agent cannot use the YubiKey at the same time.
     private func refreshSerial(_ count: Int) {
         guard serialFor != count, !serialReading else { return }
         guard count == 1 else {
             serialFor = count
             model.set(\.yubiKey.serial, nil)
+            model.set(\.yubiKey.used, nil)
             return
         }
         guard PollGate.shared.isIdle, YubiKeyManager.ykman != nil else { return }
         serialReading = true
         serialFor = count
-        let read = readSerial
+        let read = readSerial, readSlots = readSlots
         Task.detached { () async -> Void in
-            let serial = read()
+            let serial = read(), used = serial.flatMap(readSlots)
             await MainActor.run {
                 self.serialReading = false
                 // Another YubiKey can be there since then.
-                if self.serialFor == 1 { self.model.set(\.yubiKey.serial, serial) }
+                guard self.serialFor == 1 else { return }
+                self.model.set(\.yubiKey.serial, serial)
+                self.model.set(\.yubiKey.used, used)
             }
         }
     }
 
     /// Reads the agent's keys off the main thread: the agent can wait for a YubiKey touch.
     private func refreshAgent() {
-        guard !agentReading, !agentSocket.isEmpty else { return }
-        agentReading = true
+        guard agentReading == nil, !agentSocket.isEmpty else { return }
         let m = keyManager
-        Task.detached { () async -> Void in
+        agentReading = Task.detached { () async -> Void in
             let names = Set(m.agentYubiKeys().keys)
             await MainActor.run {
-                self.agentReading = false
+                self.agentReading = nil
                 self.model.set(\.yubiKey.loaded, names)
             }
         }
@@ -165,8 +166,11 @@ final class DeskState {
         let r = await Task.detached { () async -> Result<T, Error> in
             do { return .success(try await work()) } catch { return .failure(error) }
         }.value
-        model.set(\.keyWork, nil)
+        // The sheet shows its end when this returns, and the page behind it must show the new state.
+        await agentReading?.value
         refresh()
+        await agentReading?.value
+        model.set(\.keyWork, nil)
         return r
     }
 
@@ -217,27 +221,30 @@ final class DeskState {
         case .removeYubiKey(let n):
             return await change(a.work, fact) { try await m.removeYubiKeyKey(n, confirm: typed) }
         case .loadYubiKey:
+            defer { readYubiKeyAgain() }
             return await change(a.work, fact) { try m.load(pin: pin) }
         case .createOnYubiKey(let n):
             let model = model
+            // Another program can have filled the slot meanwhile.
+            defer { readYubiKeyAgain() }
             return await change(a.work, fact) {
                 try await m.createOnYubiKey(n, pin: pin) { Task { @MainActor in if model.snapshot.keyBusy { model.set(\.keyWork, .touch) } } }
             }
         case .deleteFromYubiKey(let n, let serial, _):
-            // Busy: change() would refuse. Keep the setting for the try the owner meant.
-            guard !model.snapshot.keyBusy else { return KeyEnd(fact, failed: Self.notNow[0]) }
-            // Read the setting, then turn it off: it allows one try, success or failure.
+            defer { readYubiKeyAgain() }
+            let had = store.keys.contains { $0.name == n }
             let allowed = UserDefaults.standard.bool(forKey: DeskSettings.allowYubiKeyDeleteKey)
-            DeskSettings.turnOffYubiKeyDelete()
-            var end = await change(a.work, fact) { try await m.deleteFromYubiKey(n, confirm: typed, pin: pin, allowed: allowed, serial: serial) }
-            // So this sheet cannot try again.
-            if !end.isGood, end.next != .nothing, end.words.command == nil { end.words.sentence = [end.words.sentence, Self.allowAgain].compactMap { $0 }.joined(separator: " ") }
-            end.next = .nothing
+            let end = await change(a.work, fact) { try await m.deleteFromYubiKey(n, confirm: typed, pin: pin, allowed: allowed, serial: serial) }
+            // The setting allows one delete. A try that deleted nothing does not use it up.
+            if had, !store.keys.contains(where: { $0.name == n }) { DeskSettings.turnOffYubiKeyDelete() }
             return end
         }
     }
 
-    private static let allowAgain = "To try again, allow it in Settings again."
+    private func readYubiKeyAgain() {
+        serialFor = nil
+        refresh()
+    }
 
     /// Before the question: finds the one YubiKey plugged in, and checks that its slot holds the key
     /// that Agent Sign holds for `name` (no PIN). nil, with the reason in keyMessage, when not.
@@ -254,7 +261,6 @@ final class DeskState {
             return .deleteFromYubiKey(name, serial: t.serial, fingerprint: t.fingerprint)
         case .failure(let e):
             model.set(\.keyMessage, KeyEnd("\(name) was not deleted", failed: e).words)
-            DeskSettings.turnOffYubiKeyDelete()
             return nil
         }
     }

@@ -116,6 +116,20 @@ public enum YubiKeyManager {
         return DeskKeyRules.slotState(keyInfo: key, certExport: cert)
     }
 
+    /// The slots of Agent Sign that hold something, by the name of their key. nil: one could not be read.
+    /// Needs no PIN.
+    public static func usedSlots(serial: String) -> Set<String>? {
+        var used: Set<String> = []
+        for s in KeyNames.yubiKeySlots {
+            switch slotState(s.slot, serial: serial) {
+            case .empty: break
+            case .occupied: used.insert(s.name)
+            case .unknown: return nil
+            }
+        }
+        return used
+    }
+
     /// The error for a failed write: a clear refusal for a custom management key, else ykman's last line.
     static func failure(_ step: String, _ r: (code: Int32, output: String)) -> DeskKeyRules.Refusal {
         if DeskKeyRules.needsCustomManagementKey(r.output) {
@@ -140,7 +154,7 @@ public enum YubiKeyManager {
         }
         switch slotState(slot.slot, serial: serial) {
         case .empty: break
-        case .occupied(let why): throw DeskKeyRules.Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot))
+        case .occupied(let why): throw DeskKeyRules.Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot), canTryAgain: false)
         case .unknown(let why): throw DeskKeyRules.Refusal("Cannot check that slot \(slot.slot) is empty: \(why)", CardText.Keys.cannotReadSlot(slot.slot))
         }
         let tmp = DeskKeyRules.tempPEM()

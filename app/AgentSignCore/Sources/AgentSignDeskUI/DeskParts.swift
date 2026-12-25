@@ -159,17 +159,28 @@ struct DeskRows<Item, Row: View>: View {
 struct EmptyPage: View {
     let symbol: Symbols
     let title: String
-    let text: String
+    /// Only the way out of here, if it is not the button.
+    var text: String?
+    /// The one thing to do here.
+    var button: String?
+    var action: () -> Void = {}
 
     var body: some View {
+        VStack(spacing: Theme.Space.l) {
+            words
+            if let button { Button(action: action) { Text(verbatim: button) }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent) }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 100)
+    }
+
+    private var words: some View {
         VStack(spacing: Theme.Space.xs) {
             Image(symbol).font(.system(size: 30)).foregroundStyle(Theme.Dot.idle).accessibilityHidden(true).padding(.bottom, Theme.Space.xs)
             Text(verbatim: title).textRole(.resultTitle)
-            Text(verbatim: text).textRole(.note)
+            if let text { Text(verbatim: text).textRole(.note) }
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 100)
         .accessibilityElement(children: .combine)
     }
 }

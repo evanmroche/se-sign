@@ -705,10 +705,9 @@ public final class DeskKeyManager: @unchecked Sendable {
             return known.map { CardText.trouble($0, relay: relay, .mac).fact } ?? PhoneText.sentence(CutText(ShownText.oneLine(raw)).shown)
         }
 
-        /// For the window. nil: there is no relay.
+        /// For the window. nil: every relay has the keys, or there is none.
         var words: String? {
             var out: [String] = []
-            if !synced.isEmpty { out.append("Sent to \(PhoneText.list(synced.sorted())).") }
             let away = failed.keys.filter { held[$0] == nil }.sorted()
             if !away.isEmpty { out.append("Not sent to \(PhoneText.list(away)). Agent Sign tries again every 30 seconds.") }
             out += held.keys.sorted().compactMap(problem)
@@ -812,8 +811,7 @@ public final class DeskKeyManager: @unchecked Sendable {
     /// that cannot be read says nothing, and stops nothing here.
     private func refuseEmptyYubiKey(_ serial: String, wanted: KeyNames.YubiKeySlot = KeyNames.yubiKeySlots[0]) throws {
         guard agentYubiKeys().isEmpty, KeyNames.yubiKeySlots.allSatisfy({ yubiKeySlotState($0.slot, serial) == .empty }) else { return }
-        let make = "ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS \(wanted.slot) yk.pem"
-            + " && ykman piv certificates generate --subject \"\(DeskKeyRules.certificateSubject(wanted))\" \(wanted.slot) yk.pem"
+        let make = DeskKeyRules.firstKeyCommand(wanted)
         throw Refusal("The YubiKey has no keys at all, so the ssh-agent cannot load it, and Agent Sign cannot check the PIN. Make its first key by hand: \(make)",
                       Words(.notice, "This YubiKey has no keys yet, so Agent Sign cannot check its PIN. The PIN was not used. Make the first key in Terminal, then try again:", command: make))
     }
@@ -955,7 +953,7 @@ public final class DeskKeyManager: @unchecked Sendable {
         let serial = try yubiKeySerial()
         // What needs no PIN comes first, so a full slot costs no try.
         if case .occupied(let why) = yubiKeySlotState(slot.slot, serial) {
-            throw Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot))
+            throw Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot), canTryAgain: false)
         }
         try refuseEmptyYubiKey(serial, wanted: slot)
         // A wrong PIN must fail before any ykman write: ykman's first PIN use is the certificate
@@ -996,7 +994,7 @@ public final class DeskKeyManager: @unchecked Sendable {
     }
 
     /// Deletes a key from the YubiKey and from Agent Sign. Only with the setting "Allow deleting
-    /// keys from the YubiKey" on (`allowed`); the caller turns the setting off after each try.
+    /// keys from the YubiKey" on (`allowed`); the caller turns the setting off after a delete.
     ///
     /// Before any PIN use or change: exactly one YubiKey (by serial, and `serial` when the owner
     /// confirmed one), and its slot holds the same key as keys.json. Then the PIN is checked once.
