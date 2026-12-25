@@ -377,7 +377,7 @@ public enum CardText {
 
     public static func checkedTitle(_ k: RequestKind, _ w: DeviceWords) -> String {
         switch k {
-        case .commit, .tag: return "Text that you sign"
+        case .commit, .tag: return "What you sign"
         case .access: return "Set by this \(w.name)"
         case .login, .unknown: return "Checked on this \(w.name)"
         }
@@ -385,15 +385,19 @@ public enum CardText {
 
     /// Over what only the relay reports.
     public static let claimsTitle = "Reported details"
-    /// Under it.
-    public static func claimsLine(_ relay: String) -> String { "A program on \(relay) can change these." }
     /// Before each of its rows, for VoiceOver.
     public static let spokenClaim = "Reported:"
 
-    /// The gray line under the rows of a commit or tag.
-    public static func gitLine(isTag: Bool) -> String {
-        isTag ? "The agent chose this text and the tagger name."
-            : "The agent chose this text and the author name. Agent Sign does not see which files changed."
+    public static func filesChanged(_ n: Int) -> String { n == 0 ? "No file changed" : "\(n) file\(n == 1 ? "" : "s") changed" }
+    public static func moreFiles(_ n: Int) -> String { "+\(n) file\(n == 1 ? "" : "s"). Show all" }
+
+    /// In place of the files, when this device has no checked list.
+    static func noFiles(_ f: FileList) -> String? {
+        switch f {
+        case .files: return nil
+        case .none(.tooMany): return "Not shown: too many changes"
+        case .none, .mismatch: return "Not shown"
+        }
     }
 
     // MARK: Notices
@@ -453,6 +457,7 @@ public enum CardText {
         case .strayMarks(let count):
             return say("Hidden characters in the message",
                        count == 1 ? "1 mark that you cannot see. It shows as � here." : "\(count) marks that you cannot see. They show as � here.")
+        case .filesDoNotMatch: return say("The file list does not match this commit", "\(relay) sent it with the request. Agent Sign shows none of it.")
         case .remoteNotShown: return say("The repo address is not shown", "It is too long or has hidden characters.")
         }
     }
@@ -629,7 +634,7 @@ public enum CardText {
     }
 
     /// The words after "Approved". `until`: the end time that was signed, as text.
-    static func approved(_ v: Review?, relay: String, until: String?) -> Words {
+    static func approved(_ v: Review?, relay: String, until: String?, signedID: String? = nil) -> Words {
         switch v?.facts {
         case .login(let f)?:
             switch f.host {
@@ -637,7 +642,9 @@ public enum CardText {
             case .unknown: return Words(.ok, "Approved", "\(relay) can log in to an unknown host.")
             case .differentKey: return Words(.ok, "Approved", "\(relay) can log in to a host with a different key.")
             }
-        case .git(let f)?: return Words(.ok, "Approved", f.tag == nil ? "The commit is signed." : "The tag is signed.")
+        case .git(let f)?:
+            let id = signedID.map { "\n\(f.tag == nil ? "Commit" : "Tag") \($0.prefix(10))" } ?? ""
+            return Words(.ok, "Approved", (f.tag == nil ? "The commit is signed." : "The tag is signed.") + id)
         case .access?:
             return Words(.ok, until.map { "Approved until \($0)" } ?? "Approved", "New logins until then. Open sessions can stay longer.")
         case nil: return Words(.ok, "Approved")
@@ -646,7 +653,7 @@ public enum CardText {
 
     /// The result line of a phase. Nil for a phase that shows the time and the buttons only.
     static func result(_ p: RequestPhase, _ v: Review?, relay: String, timeLeft: Int, until: String?,
-                       _ w: DeviceWords) -> Words? {
+                       signedID: String? = nil, _ w: DeviceWords) -> Words? {
         let left = Self.timeLeft(timeLeft)
         switch p {
         case .notReady, .ready, .refused, .changed: return nil
@@ -661,7 +668,7 @@ public enum CardText {
         case .waitingForOwner(.yubiKey): return Words(.plain, "Touch the YubiKey", left)
         case .sending(.approve): return Words(.busy, "Sending the signature")
         case .sending(.deny): return Words(.busy, "Sending your Deny")
-        case .approved: return approved(v, relay: relay, until: until)
+        case .approved: return approved(v, relay: relay, until: until, signedID: signedID)
         case .denied: return Words(.gray, "Denied. Nothing was signed.")
         case .denyNotSent:
             let on = v?.claims.plainOthers.map { " on \($0)" } ?? ""
@@ -864,9 +871,9 @@ public enum CardText {
 
     public enum Keys {
         public static func notMade(_ reason: String) -> Words { Words(.danger, "The keys were not made", reason) }
-        public static func pushDidNotStart(_ text: String) -> Words {
-            Words(.notice, "Push did not start", "iOS gave this reason: \(text). Agent Sign tries again when you open it.")
-        }
+        /// The reason of iOS is for the details: it says nothing to most owners.
+        public static let pushDidNotStart = Words(.notice, "Banners do not work yet",
+                                                  "You see requests only while this app is open.")
         public static let ownerCheckFailed = Words(.notice, "The owner check failed", "Nothing was deleted.")
         public static func notDeleted(_ key: String, _ reason: String) -> Words { Words(.danger, "\(key) was not deleted", reason) }
         public static let anotherChange = Words(.notice, "Another key change is running", "Wait for it to end.")

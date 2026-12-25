@@ -14,7 +14,8 @@ extension AppModel {
         }
         let now = NoticeSettings(permission, banners: s.alertSetting != .disabled, timeSensitive: s.timeSensitiveSetting != .disabled)
         if now != notices { notices = now }
-        if permission == .allowed { UIApplication.shared.registerForRemoteNotifications() }
+        // The demo sends nothing, so this waits for its end.
+        if permission == .allowed, !showsDemo { UIApplication.shared.registerForRemoteNotifications() }
     }
 
     /// iOS asks only once. After a no, only its settings can turn notifications on.
@@ -38,7 +39,7 @@ extension AppModel {
     func noToken(_ why: String) {
         guard why != lastPushProblem else { return }
         lastPushProblem = why
-        say(CardText.Keys.pushDidNotStart(why))
+        say(CardText.Keys.pushDidNotStart, detail: why)
     }
 
     /// Asks Apple for the channel of this build when it is not known. Nothing waits for this: the push

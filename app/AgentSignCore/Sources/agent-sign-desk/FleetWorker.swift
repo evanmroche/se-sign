@@ -410,7 +410,8 @@ final class DeskFleet: FleetWorker {
     }
 
     var now: Date { Date() }
-    var automatic: Bool { UserDefaults.standard.bool(forKey: DeskSettings.autoKey) }
+    var automatic: Bool { DeskSettings.installs() }
+    var checksByItself: Bool { DeskSettings.checks() }
     var target: FleetPlan.Target? { updater.target }
     var checked: Bool { updater.checked }
     var delivery: PhoneDelivery { .load(store.dir) }

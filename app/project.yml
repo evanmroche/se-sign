@@ -148,7 +148,8 @@ targets:
           NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController
           NSExtensionAttributes:
-            UNNotificationExtensionCategory: SIGN_REQUEST
+            # DEMO_REQUEST: the sample banner of the demo, which the app makes itself.
+            UNNotificationExtensionCategory: [SIGN_REQUEST, DEMO_REQUEST]
             UNNotificationExtensionInitialContentSizeRatio: 1.2
             UNNotificationExtensionUserInteractionEnabled: true
             UNNotificationExtensionDefaultContentHidden: true

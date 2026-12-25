@@ -8,6 +8,8 @@ public struct PairProblem: Equatable {
         case tryAgain
         /// This link is of no more use.
         case close
+        /// A new code from the relay goes on.
+        case scan
         /// The page of the other relay with this name, by its rk.
         case showRelay(String)
     }
@@ -20,6 +22,10 @@ public struct PairProblem: Equatable {
     public var canOpenSettings = false
     /// The relay can have paired another device with this link.
     public var mayHaveArrived = true
+    /// A danger, not only a mistake: something may stand between this device and the relay. It gets a red block.
+    public var alarm: Words?
+    /// How to start again, apart from the way out. Its command makes a new code.
+    public var restart: Words?
 
     init(_ step: Step, _ button: String, _ fact: String, command: String? = nil) {
         self.step = step
@@ -42,20 +48,23 @@ public struct PairProblem: Equatable {
             self.init(.showRelay(rk), "Show it", "You already paired another relay named \(other). Remove that one first if this one replaces it.")
             mayHaveArrived = false
         case .oldLink:
-            self.init(.close, close, "This link was used already, or is older than 10 minutes. Run this again and \(w.isMac ? "paste the new link" : "scan the new code"):",
-                      command: command)
+            self.init(w.isMac ? .close : .scan, w.isMac ? close : Self.scanTitle,
+                      "This link was used already, or is older than 10 minutes. Run this on your server for a new \(w.isMac ? "link" : "code"):", command: command)
         case .wrongRelay:
-            self.init(.close, close, "The answer is not from \(relay). Do not pair. Run this again on the server:", command: command)
+            self.init(.close, close, "")
+            alarm = Words(.danger, "Another computer answered, not \(relay)",
+                          "Nothing was paired. Is the address above the one of your server?")
+            restart = Words(.plain, "Start again on the server", "Only if the address is right, for a new \(w.isMac ? "link" : "code"):", command: command)
         case .notConfirmed:
-            let words = CardText.pairingNotConfirmed(relay: relay, w)
-            self.init(.close, close, "\(words.fact). \(words.sentence ?? "")", command: words.command)
+            self.init(.close, close, "")
+            alarm = CardText.pairingNotConfirmed(relay: relay, w)
             mayHaveArrived = false  // the command removes every device
         case .full:
-            let look = CardText.beforePairingAgain.command
-            self.init(.close, close, "\(relay) has 4 devices already. To see them and remove one, run this on \(relay):", command: look)
+            self.init(.close, close, "\(relay) has 4 devices already. To see them and remove one, run this on \(relay):", command: Self.look)
             mayHaveArrived = false  // the same command
         case .keyHeld:
-            self.init(.close, close, "Another device on \(relay) already has this key. Remove it there first.")
+            self.init(.close, close, "Another device on \(relay) already has this key. To see it and remove it, run this on \(relay):", command: Self.look)
+            mayHaveArrived = false
         case .cannotSave:
             self.init(.tryAgain, again, "\(relay) could not save the pairing. Check its disk.")
         case .noKeys:
@@ -78,10 +87,12 @@ public struct PairProblem: Equatable {
         }
     }
 
+    public static let scanTitle = "Scan the code"
+    private static let look = CardText.beforePairingAgain.command
+
     /// What a new pairing does, under the form.
-    public static func note(relay: String, _ w: DeviceWords) -> String {
-        "\(relay) gets the public keys of this \(w.name). It can then ask for signatures. "
-            + (w.isMac ? "Each one needs \(w.bio) or your YubiKey." : "Each one needs your \(w.bio). You choose banners in the next step.")
+    public static func note(relay: String) -> String {
+        "\(relay) can then ask you. Nothing is signed without your yes."
     }
 
     /// The address of a link as the owner reads it: https is always there, so it says nothing.

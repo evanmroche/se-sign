@@ -13,6 +13,8 @@ extension DeskSnapshot {
         s.relays[0].rk = "3fa9c1d07be24856"
         s.relays[1].rk = "b80e52a4917cd36f"
         s.relays[0].device = "mac-desk"
+        s.fleet = .sample()
+        for i in 0..<2 { (s.fleet.parts[i].id, s.fleet.parts[i].name, s.fleet.parts[i].kind) = (s.relays[i].rk, s.relays[i].name, .relay) }
         s.keys = [key("mac-git", 1, mac: true), key("mac-login", 2, mac: true), key("yk-login", 3, mac: false), key("yk-git", 4, mac: false)]
         s.yubiKey = YubiKeyInfo(count: 1, loaded: ["yk-login", "yk-git"], serial: "12345678", hasYkman: true)
         s.hosts = [
@@ -40,12 +42,16 @@ private func page(_ id: String, _ tab: DeskTab, open: Set<String> = [], on: [Str
 
 @MainActor
 private func sheet<V: View>(_ id: String, _ tab: DeskTab, ends: [String] = [], desk change: (inout DeskSnapshot) -> Void = { _ in },
-                            @ViewBuilder _ content: @escaping (DeskSnapshot) -> V) -> Sample {
+                            behind: (inout DeskSnapshot) -> Void = { _ in }, @ViewBuilder _ content: @escaping (DeskSnapshot) -> V) -> Sample {
     var s = DeskSnapshot.samplePages
     change(&s)
+    // The page under the sheet, when the work changed it.
+    var page = s
+    page.keyWork = nil
+    behind(&page)
     return Sample(id, .window(WindowSamples.size.width, WindowSamples.size.height), ends: ends) {
         let navigation = DeskNavigation(tab)
-        DeskWindowView(model: DeskModel(s), navigation: navigation).sheet(isPresented: .constant(true)) { content(s).environmentObject(navigation) }
+        DeskWindowView(model: DeskModel(page), navigation: navigation).sheet(isPresented: .constant(true)) { content(s).environmentObject(navigation) }
     }
 }
 
@@ -56,7 +62,7 @@ final class RelaySamples: SampleSet {
     override var samples: [Sample] {
         let first = DeskNavigation.relayRow("3fa9c1d07be24856"), second = DeskNavigation.relayRow("b80e52a4917cd36f")
         return [
-            page("desk.relays.empty", .relays, ends: ["requests to this Mac."]) { $0.relays = [] },
+            page("desk.relays.empty", .relays, ends: ["Pair a relay..."]) { $0.relays = [] },
             page("desk.relay.open", .relays, open: [first], ends: ["Up to date"]) { $0.relays[1].viaLocal = false },
             page("desk.relay.behind", .relays, open: [first], ends: ["is behind.", "release is 1.4.0."]) { s in
                 s.relays[1].viaLocal = false
@@ -80,20 +86,20 @@ final class RelaySamples: SampleSet {
             sheet("desk.relay.remove", .relays, ends: ["again on the server."]) { s in
                 RemoveRelaySheet(relay: s.relays[0], actions: DeskActions(), close: {})
             },
-            sheet("desk.relay.finish", .relays, ends: ["Run this on build-vm:"]) { s in
+            sheet("desk.relay.finish", .relays, ends: ["Run this on build-vm:"], behind: { $0.relays.removeFirst() }) { s in
                 RemoveRelaySheet(relay: s.relays[0], actions: DeskActions(),
                                  rest: Words(.notice, "Finish on the server", "build-vm did not answer, so it still has this Mac on its list. Run this on build-vm:",
                                              command: "sudo agent-sign unpair 'mac-desk'"), close: {})
             },
-            pairing("desk.sheet.pair", ends: ["public keys of this Mac."]) { PairSheet(desk: $0, actions: DeskActions(), text: Self.link, close: {}) },
-            pairing("desk.sheet.pair.empty", ends: ["for 10 minutes."]) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
+            pairing("desk.sheet.pair", ends: ["on the relay"]) { PairSheet(desk: $0, actions: DeskActions(), text: Self.link, close: {}) },
+            pairing("desk.sheet.pair.empty", ends: ["Pairing link"]) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
             pairing("desk.sheet.pair.badlink", ends: ["agentsign://pair."]) { PairSheet(desk: $0, actions: DeskActions(), text: "https://signer.example.com", close: {}) },
             pairing("desk.sheet.pair.nokeys", ends: ["one key first."], keys: false) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
             pairing("desk.sheet.pair.working", ends: ["Pairing"]) { PairSheet(desk: $0, actions: DeskActions(), text: Self.link, isPairing: true, close: {}) },
             pairing("desk.sheet.pair.error", ends: ["remove the old one on build-vm:"]) {
                 PairSheet(desk: $0, actions: DeskActions(), text: Self.link, error: PairError(.deviceTaken, ""), close: {})
             },
-            pairing("desk.sheet.pair.done", ends: ["as a signing key"]) { s in
+            pairing("desk.sheet.pair.done", ends: ["as a signing key"], behind: { $0.relays = [DeskSnapshot.samplePages.relays[0]] }) { s in
                 let paired = DeskKeyManager.Paired(relay: Relay(name: "build-vm", url: URL(string: "https://signer.example.com")!, key: ""),
                                                    keys: s.keys.map { .init(name: $0.name, line: $0.publicKey) })
                 PairSheet(desk: s, actions: DeskActions(), paired: paired, close: {})
@@ -102,18 +108,18 @@ final class RelaySamples: SampleSet {
     }
 
     /// The first pairing, so no relay is there.
-    private func pairing<V: View>(_ id: String, ends: [String], keys: Bool = true, @ViewBuilder _ content: @escaping (DeskSnapshot) -> V) -> Sample {
+    private func pairing<V: View>(_ id: String, ends: [String], keys: Bool = true, behind: (inout DeskSnapshot) -> Void = { _ in }, @ViewBuilder _ content: @escaping (DeskSnapshot) -> V) -> Sample {
         sheet(id, .relays, ends: ends, desk: { s in
             s.relays = []
             if keys { s.keys.removeLast(2) } else { s.keys = [] }
-        }, content)
+        }, behind: behind, content)
     }
 }
 
 final class HostSamples: SampleSet {
     override var samples: [Sample] {
         [
-            page("desk.hosts", .hosts, ends: ["is marked as unknown."]),
+            page("desk.hosts", .hosts, ends: ["2 keys"]),
             page("desk.hosts.open", .hosts, open: ["host.web-01"], ends: ["Trusted before this version"]) { s in
                 var e = HistoryEntry.sampleUnknownHost
                 if case .request(var r) = e.content {
@@ -145,8 +151,8 @@ final class KeySamples: SampleSet {
         func out(_ s: inout DeskSnapshot) { s.yubiKey = .init(hasYkman: true) }
         return [
             page("desk.keys", .keys, open: [KeyList.row("mac-git")], ends: ["Slot 9d is empty"]),
-            page("desk.yubikey.out", .keys, ends: ["Plug in the YubiKey to use it."], out),
-            page("desk.yubikey.unloaded", .keys, ends: ["asks for the PIN."]) { $0.yubiKey.loaded = [] },
+            page("desk.yubikey.out", .keys, ends: ["not plugged in"], out),
+            page("desk.yubikey.unloaded", .keys, ends: ["not loaded"]) { $0.yubiKey.loaded = [] },
             page("desk.slots.free", .keys, ends: ["Slot 9d is empty"]) { $0.keys.removeFirst(2) },
             page("desk.slots.inagent", .keys, ends: ["does not use"]) { $0.yubiKey.loaded.insert("yk-ca") },
             page("desk.slots.unknown", .keys, ends: ["see slots 9a, 9c and 9d"]) { s in
@@ -156,10 +162,10 @@ final class KeySamples: SampleSet {
             page("desk.ykman", .keys, ends: ["Making keys needs ykman"]) { $0.yubiKey.hasYkman = false },
             page("desk.yubikey.two", .keys, ends: ["make or delete keys."]) { $0.yubiKey.count = 2 },
             page("desk.keybusy", .keys, ends: ["Making the key"]) { $0.keyWork = .making },
-            page("desk.keymessage", .keys, ends: ["Sent to build-vm and lab-vm."]) { s in
+            page("desk.keymessage", .keys, ends: ["Made mac-git"]) { s in
                 s.keys.removeLast(2)
                 s.yubiKey = .init(hasYkman: true)
-                s.keyMessage = Words(.ok, "Made mac-git", "Sent to build-vm and lab-vm.")
+                s.keyMessage = Words(.ok, "Made mac-git")
             },
             page("desk.keymessage.failed", .keys, ends: ["then try again."]) { s in
                 s.keys[0].dead = true
@@ -167,7 +173,7 @@ final class KeySamples: SampleSet {
                 s.keyMessage = Words(.danger, "yk-git was not deleted", CardText.Keys.twoYubiKeys)
             },
             page("desk.deleteallowed", .keys, open: [KeyList.row("yk-git")], on: [DeskSettings.allowYubiKeyDeleteKey: true], ends: ["Delete from"]) { $0.keys.removeFirst(2) },
-            page("desk.keys.password", .keys, ends: ["can use it."]) { s in
+            page("desk.keys.password", .keys, ends: ["login password"]) { s in
                 s.keys[1].protection = MacKeyProtection.password.text
                 out(&s)
             },
@@ -179,11 +185,11 @@ final class KeySamples: SampleSet {
     }
 
     private func change(_ id: String, _ action: KeyAction, _ stage: KeySheet.Stage = .question, typed: String = "", ends: [String],
-                        desk: (inout DeskSnapshot) -> Void = { _ in }) -> Sample {
-        sheet(id, .keys, ends: ends, desk: desk) { KeySheet(action: action, desk: $0, actions: DeskActions(), stage: stage, typed: typed, close: {}) }
+                        behind: (inout DeskSnapshot) -> Void = { _ in }, desk: (inout DeskSnapshot) -> Void = { _ in }) -> Sample {
+        sheet(id, .keys, ends: ends, desk: desk, behind: behind) { KeySheet(action: action, desk: $0, actions: DeskActions(), stage: stage, typed: typed, close: {}) }
     }
 
-    private func end(_ tone: Tone, _ fact: String, _ sentence: String, command: String? = nil, key: String? = nil, next: KeyEnd.Next = .nothing) -> KeySheet.Stage {
+    private func end(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil, key: String? = nil, next: KeyEnd.Next = .nothing) -> KeySheet.Stage {
         .end(KeyEnd(Words(tone, fact, sentence, command: command), publicKey: key, next: next))
     }
 
@@ -194,41 +200,48 @@ final class KeySamples: SampleSet {
     }
 
     private var mac: [Sample] {
-        let sent = "Sent to build-vm and lab-vm."
         return [
-            form("desk.sheet.newmackey", label: "work", ends: ["needs Touch ID."]),
+            form("desk.sheet.newmackey", label: "work", ends: ["mac-login-work"]),
             form("desk.sheet.newmackey.exists", ends: ["needs a label."]),
             form("desk.sheet.newmackey.password", kind: .git, label: "work", noTouchID: DeskKeyRules.touchIDProblem(-7), ends: ["life of the key."]),
-            change("desk.sheet.newmackey.done", .newMac, end(.ok, "Made mac-git-work", sent, key: "ecdsa"), ends: [sent]),
+            change("desk.sheet.newmackey.done", .newMac, end(.ok, "Made mac-git-work", key: "ecdsa"), ends: ["Copy public key"], behind: { s in
+                s.keys.insert(.init(name: "mac-git-work", fingerprint: s.keys[0].fingerprint, isEnclave: true), at: 1)
+            }),
             change("desk.sheet.replace", .replaceMac("mac-git"), ends: ["used the old one."]) { $0.keys[0].dead = true },
             change("desk.sheet.delete", .deleteMac("mac-login"), ends: ["the new key list."]),
             change("desk.sheet.delete.last", .deleteMac("mac-git"), ends: ["make another key."]) { $0.keys.removeLast(3) },
-            change("desk.sheet.delete.done", .deleteMac("mac-login"), end(.ok, "Deleted mac-login", sent), ends: [sent]),
+            change("desk.sheet.delete.done", .deleteMac("mac-login"), end(.ok, "Deleted mac-login"), ends: ["Deleted mac-login"], behind: { $0.keys.remove(at: 1) }),
             change("desk.sheet.delete.failed", .deleteMac("mac-login"), end(.danger, "mac-login was not deleted", CardText.Keys.cannotReadFiles("/Users/ada/.config/agent-sign/desk/keys.json").oneText, next: .tryAgain),
                    ends: ["Nothing was changed."]),
         ]
     }
 
     private var yubiKey: [Sample] {
-        let sent = "Sent to build-vm and lab-vm."
         let delete = KeyAction.deleteFromYubiKey("yk-git", serial: "12345678", fingerprint: "SHA256:4m3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469")
         let make = KeyAction.createOnYubiKey("yk-ca")
         return [
             change("desk.sheet.ykremove", .removeYubiKey("yk-git"), ends: ["add it again."]),
-            change("desk.sheet.ykremove.done", .removeYubiKey("yk-git"), end(.ok, "Removed yk-git", "The key stays on the YubiKey. \(sent)"), ends: [sent]),
+            change("desk.sheet.ykremove.done", .removeYubiKey("yk-git"), end(.ok, "Removed yk-git"), ends: ["Removed yk-git"], behind: { $0.keys.removeLast() }),
             change("desk.sheet.ykdelete", delete, typed: "yk-git", ends: ["same key again."]),
             change("desk.sheet.ykdelete.pin", delete, .pin, ends: ["3 wrong PINs."]),
             change("desk.sheet.ykdelete.running", delete, .running, ends: ["Deleting the key"]) { $0.keyWork = .deleting },
-            change("desk.sheet.ykdelete.done", delete, end(.ok, "Deleted yk-git", "The slot is empty. \(sent)"), ends: [sent]),
-            change("desk.sheet.ykdelete.failed", delete, end(.danger, "yk-git was not deleted", CardText.pin(.wrong).oneText + " To try again, allow it in Settings again."), ends: ["in Settings again."]),
+            change("desk.sheet.ykdelete.done", delete, end(.ok, "Deleted yk-git"), ends: ["Deleted yk-git"], behind: { $0.keys.removeLast(); $0.yubiKey.loaded = ["yk-login"] }),
+            change("desk.sheet.ykdelete.failed", delete, end(.danger, "yk-git was not deleted", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake", make, ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake.running", make, .running, ends: ["while it waits."]) { $0.keyWork = .touch },
-            change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", sent, key: "ecdsa"), ends: [sent]),
-            change("desk.sheet.ykmake.failed", make, end(.danger, "The key was not made", CardText.Keys.slotNotEmpty("9d").oneText, next: .tryAgain), ends: ["an empty slot."]),
-            change("desk.sheet.ykload", .loadYubiKey, ends: ["for one try."]) { $0.yubiKey.loaded = [] },
+            change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", key: "ecdsa"), ends: ["Copy public key"], behind: { s in
+                s.keys.append(.init(name: "yk-ca", fingerprint: s.keys[0].fingerprint, isEnclave: false))
+                s.yubiKey.loaded.insert("yk-ca")
+            }),
+            change("desk.sheet.ykmake.empty", .createOnYubiKey("yk-login"), ends: ["come back here:"]) { s in
+                s.keys.removeLast(2)
+                (s.yubiKey.loaded, s.yubiKey.used) = ([], [])
+            },
+            change("desk.sheet.ykmake.failed", make, end(.danger, "The key was not made", CardText.Keys.slotNotEmpty("9d").oneText), ends: ["an empty slot."], behind: { $0.yubiKey.loaded.insert("yk-ca") }),
+            change("desk.sheet.ykload", .loadYubiKey, ends: ["3 wrong PINs."]) { $0.yubiKey.loaded = [] },
             change("desk.sheet.ykload.wrong", .loadYubiKey, end(.danger, "The YubiKey was not loaded", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]) { $0.yubiKey.loaded = [] },
             change("desk.sheet.ykload.blocked", .loadYubiKey, end(.danger, "The YubiKey was not loaded", CardText.pin(.blocked).oneText, command: CardText.pin(.blocked).command), ends: ["yourself in Terminal:"]) { $0.yubiKey.loaded = [] },
-            change("desk.sheet.ykload.done", .loadYubiKey, end(.ok, "The YubiKey is loaded", "It signs with a touch."), ends: ["with a touch."]),
+            change("desk.sheet.ykload.done", .loadYubiKey, end(.ok, "The YubiKey is loaded"), ends: ["is loaded"]),
         ]
     }
 }

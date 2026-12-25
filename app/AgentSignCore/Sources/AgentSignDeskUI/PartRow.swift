@@ -24,7 +24,7 @@ struct PartRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: FleetText.spoken(part, row)))
         } facts: {
-            if let sentence = row.sentence { step(sentence) } else { facts }
+            if row.sentence != nil || !row.buttons.isEmpty { step } else { facts }
         }
     }
 
@@ -41,9 +41,9 @@ struct PartRow: View {
         }
     }
 
-    private func step(_ sentence: String) -> some View {
+    private var step: some View {
         VStack(alignment: .leading, spacing: Theme.Size.leadGap) {
-            NameText(sentence).textRole(.value)
+            if let sentence = row.sentence { NameText(sentence).textRole(.value) }
             if let command = row.command { CommandRow(command, name: "the command for \(FleetText.name(part))") }
             if let note = row.note { NameText(note).textRole(.note) }
             if !row.buttons.isEmpty {
@@ -59,7 +59,7 @@ struct PartRow: View {
 
     @ViewBuilder private var facts: some View {
         let isAway = part.trouble != nil && part.phase == .away, version = ReleaseVersion(part.version)
-        if part.state == .updating {
+        if part.state == .updating, part.phase != .restarting {
             if let at = part.started { OpenFact("Started", "\(time.day(at)), \(time.clock(at))") }
             if let build = part.build { OpenFact("Build", build) }
         } else if !isAway || part.state == .current {
@@ -67,7 +67,7 @@ struct PartRow: View {
             if let commit = version?.commit { OpenFact("Commit", commit, mono: true, copies: true) }
             if let at = part.updated { OpenFact("Updated", "\(time.day(at)), \(time.clock(at))") }
         }
-        if let at = part.lastAnswer { OpenFact("Last answer", "\(time.day(at)), \(time.clock(at))") }
+        if part.state != .updating, let at = part.lastAnswer { OpenFact("Last answer", "\(time.day(at)), \(time.clock(at))") }
         if isAway, let why = part.trouble { OpenFact("Reason", why) }
     }
 }

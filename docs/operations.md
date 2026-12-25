@@ -96,8 +96,13 @@ agent-sign-desk update retry <part>    # try one part again: a relay's name, des
 ```
 
 - The desk must run. When it does not, it takes the request at its next start.
-- With **Install updates automatically** on, the desk does this by itself. The setting is off by
-  default. When it is off, the desk still looks for a release each 6 hours and shows what is behind.
+- Two switches are in the settings of the desk, under **General**, **Updates**. With **Check for updates
+  automatically**, the desk looks for a release each 6 hours. It is on by default. When it is off, only
+  **Check now** and `update now` contact the source.
+- With **Install updates automatically**, the desk updates every part by itself. It is off by default.
+- When it is off, the desk builds its own next version in advance. The menu bar icon then shows that an
+  update is ready, and a click replaces the app at once. The relays build on their own machine, so they
+  take some minutes.
 - The page **Updates** in the window shows the same state. **Update everything** there does the same as
   `update now`, and **Try again** in a row does the same as `update retry <part>`.
 - An open request, an open card, or a key change goes first.
@@ -662,7 +667,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | Push times out | A firewall blocks the APNs hosts on port 443 |
 | `health` is `ok`, but the phone is quiet | Check that banners are on for this relay, then notifications and Focus on the phone. When you are at the Mac, the phone waits 15 seconds on purpose. |
 | The request is in the app, but no banner came | Push is off or late. Approve it in the app. |
-| No card on the Mac | Look at the desk's menu. The relay must be **Connected**. A card shows only for a key that the desk holds. |
+| No card on the Mac | Look at the page **Relays** in the desk window. The relay must be **Connected**. A card shows only for a key that the desk holds. |
 
 ### Requests
 

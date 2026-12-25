@@ -56,19 +56,21 @@ struct KeyList: Equatable {
                                act: .sheet(.replaceMac(k.name)), key: k)
                 }
                 return Row(id: Self.row(k.name), level: .ok, title: Self.title(k.name),
-                           second: protection == password ? "\(k.name). Anyone who knows the password can use it." : k.name, key: k)
+                           second: k.name, key: k)
             }))
         }
         let held = desk.keys.filter { !$0.isEnclave }
         guard !held.isEmpty || desk.yubiKey.plugged else { return }
         let state = !desk.yubiKey.plugged ? "not plugged in" : desk.yubiKey.loaded.isEmpty ? "not loaded" : "plugged in"
-        groups.append(Group(title: "YubiKey, \(state)", rows: held.map { Self.yubiKeyRow($0, desk.yubiKey) } + Self.slots(desk)))
+        let rows = held.map { Self.yubiKeyRow($0, desk.yubiKey) }, more = Self.slots(desk)
+        // A warning about the whole YubiKey stands over its keys.
+        groups.append(Group(title: "YubiKey, \(state)", rows: desk.yubiKey.count > 1 ? more + rows : rows + more))
     }
 
     private static func yubiKeyRow(_ k: DeskSnapshot.KeyInfo, _ yk: DeskSnapshot.YubiKeyInfo) -> Row {
         let isReady = yk.plugged && yk.loaded.contains(k.name)
-        let state = isReady ? ", touch" : !yk.plugged ? ". Plug in the YubiKey to use it."
-            : yk.loaded.isEmpty ? ". The first request asks for the PIN." : ". This YubiKey does not show it."
+        // The title of the group says when it is not plugged in or not loaded.
+        let state = isReady || !yk.plugged || yk.loaded.isEmpty ? "" : ". This YubiKey does not show it."
         return Row(id: row(k.name), level: isReady ? .ok : .off, title: title(k.name), second: k.name + state, key: k)
     }
 
@@ -77,7 +79,7 @@ struct KeyList: Equatable {
         let yk = desk.yubiKey, free = desk.freeSlots
         if yk.count > 1 { return [Row(id: "slots.two", level: .notice, title: yk.long.title, second: yk.long.second)] }
         guard yk.plugged, !free.isEmpty else { return [] }
-        if yk.loaded.isEmpty {
+        if yk.loaded.isEmpty, !yk.isEmpty {
             let names = free.map(\.slot).formatted(.list(type: .and).locale(Locale(identifier: "en_GB")))
             return [Row(id: "slots.unknown", level: .off, title: "Load the YubiKey to see slot\(free.count == 1 ? "" : "s") \(names)", act: .sheet(.loadYubiKey))]
         }
@@ -86,6 +88,8 @@ struct KeyList: Equatable {
             let title = Self.title(s.name, inSlot: true)
             if s.inAgent {
                 out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) has a key that Agent Sign does not use", act: .add(s.name)))
+            } else if yk.used?.contains(s.name) == true {
+                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) is not empty. Load the YubiKey to see its key.", act: .sheet(.loadYubiKey)))
             } else {
                 needsYkman = yk.hasYkman == false
                 out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) is empty", act: needsYkman ? nil : .sheet(.createOnYubiKey(s.name))))
@@ -122,12 +126,13 @@ struct KeysPage: View {
         let list = KeyList(desk)
         DeskPage("Keys", rows: list.openRows) {
             if list.groups.isEmpty {
-                EmptyPage(symbol: .key, title: "No keys yet", text: "Make a Mac key, or plug in a YubiKey.")
+                EmptyPage(symbol: .key, title: "No keys yet", text: "Make a Mac key, or plug in a YubiKey.", button: "New Mac key…") { sheet = .newMac }
             }
             ForEach(list.groups) { g in
                 DeskGroup(g.title) { DeskRows(g.rows) { $0.id } row: { row($0) } }
             }
-            if let work = desk.keyWork {
+            // An open sheet says it itself.
+            if sheet == nil, let work = desk.keyWork {
                 DeskGroup {
                     HStack(spacing: Theme.Size.leadGap) {
                         ProgressView().controlSize(.small).frame(width: Theme.Size.leadColumn)
@@ -136,18 +141,14 @@ struct KeysPage: View {
                     .padding(Theme.rowPadding)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            } else if let words = desk.keyMessage {
+            } else if desk.keyWork == nil, let words = desk.keyMessage {
                 DeskGroup("Last change") { LastChange(words: words) }
             }
         } action: {
-            Button { sheet = .newMac } label: { Label("New Mac key…", symbol: .add) }.disabled(desk.keyBusy)
+            if !list.groups.isEmpty { Button { sheet = .newMac } label: { Label("New Mac key…", symbol: .add) }.disabled(desk.keyBusy) }
         }
         .sheet(item: $sheet) { a in
-            KeySheet(action: a, desk: desk, actions: actions) {
-                sheet = nil
-                // The setting allows one try: a cancel counts too.
-                if case .deleteFromYubiKey = a { allowYubiKeyDelete = false }
-            }
+            KeySheet(action: a, desk: desk, actions: actions) { sheet = nil }
         }
     }
 
@@ -169,7 +170,19 @@ struct KeysPage: View {
                 OpenButtons {
                     CopyKeyButton(publicKey: key.publicKey)
                 } destructive: {
-                    removal(key).disabled(desk.keyBusy)
+                    if key.isEnclave {
+                        DangerButton("Delete…") { sheet = .deleteMac(key.name) }.disabled(desk.keyBusy)
+                    } else {
+                        // The key can come back, so this is not red.
+                        Button("Remove from Agent Sign…") { sheet = .removeYubiKey(key.name) }.disabled(desk.keyBusy)
+                    }
+                }
+                if !key.isEnclave, key.slot != nil, allowYubiKeyDelete, desk.yubiKey.noDelete == nil {
+                    OpenButtons {
+                        EmptyView()
+                    } destructive: {
+                        deleteFromYubiKey(key).disabled(desk.keyBusy)
+                    }
                 }
             }
             .rowButton(r.act?.title, isOff: desk.keyBusy) { if let act = r.act { run(act) } }
@@ -185,24 +198,11 @@ struct KeysPage: View {
         }
     }
 
-    @ViewBuilder private func removal(_ k: DeskSnapshot.KeyInfo) -> some View {
-        if k.isEnclave {
-            DangerButton("Delete…") { sheet = .deleteMac(k.name) }
-        } else {
-            let remove = DangerButton("Remove from Agent Sign…") { sheet = .removeYubiKey(k.name) }
-            if allowYubiKeyDelete, k.slot != nil {
-                let delete = DangerButton("Delete from YubiKey…") {
-                    // Finds the YubiKey and checks its key first, so the sheet can name both.
-                    Task { @MainActor in
-                        if let a = await actions.prepareDeleteFromYubiKey(k.name) { sheet = a }
-                    }
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Theme.Space.s) { remove; delete }
-                    VStack(alignment: .trailing, spacing: Theme.Space.s) { remove; delete }
-                }
-            } else {
-                remove
+    private func deleteFromYubiKey(_ k: DeskSnapshot.KeyInfo) -> some View {
+        DangerButton("Delete from YubiKey…") {
+            // Finds the YubiKey and checks its key first, so the sheet can name both.
+            Task { @MainActor in
+                if let a = await actions.prepareDeleteFromYubiKey(k.name) { sheet = a }
             }
         }
     }

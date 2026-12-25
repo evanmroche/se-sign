@@ -31,7 +31,7 @@ struct KeySheet: View {
         case .question:
             question
         case .pin:
-            DeskSheet(action.title(asks: true), action.pinText) { PINForm(action: action, run: { run(pin: $0) }, cancel: close) }
+            DeskSheet(action.title(asks: true)) { PINForm(action: action, run: { run(pin: $0) }, cancel: close) }
         case .running:
             DeskSheet(action.title) {
                 if desk.keyWork == .touch {
@@ -59,8 +59,12 @@ struct KeySheet: View {
             NewMacKeyForm(existing: desk.keys.map(\.name), make: { await actions.createMacKey($0, $1, $2) }, done: { stage = .end($0) }, cancel: close)
         } else if action.isDestructive {
             if desk.keys.count == 1, let last = KeyRules.lastKey(relays: relays) {
-                DeskSheet(words.fact) {
-                    SheetEnd(Words(.notice, action.failed, last), button: "Close", close: close)
+                // Nobody tried anything yet, so this is no bad end.
+                DeskSheet(action.title, last) {
+                    HStack {
+                        Spacer()
+                        Button("Close", action: close).mainButton()
+                    }
                 }
             } else {
                 TypedConfirm(words, rows: rows, isDestructive: !action.needsPIN, field: action.typeLabel, word: action.keyName,
@@ -70,6 +74,13 @@ struct KeySheet: View {
                     return nil
                 }, cancel: close)
                 .modifier(SheetSize())
+            }
+        } else if desk.yubiKey.isEmpty, action.needsPIN {
+            // Before the PIN: no PIN helps here.
+            let slot = KeyNames.yubiKeySlot(named: action.keyName) ?? KeyNames.yubiKeySlots[0]
+            DeskSheet(words.fact, "This YubiKey has no keys yet. Agent Sign cannot make the first one. Run this in Terminal, then come back here:") {
+                CommandRow(DeskKeyRules.firstKeyCommand(slot))
+                SheetButtons("Look again", run: { actions.readYubiKey() }, cancel: close)
             }
         } else if action.needsPIN {
             DeskSheet(words.fact, words.sentence) { PINForm(action: action, run: { run(pin: $0) }, cancel: close) }
@@ -111,7 +122,7 @@ private struct PINForm: View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 FormField("YubiKey PIN", text: $pin, isSecret: true)
-                if case .createOnYubiKey = action { FieldNote("Agent Sign uses the PIN for one try. The YubiKey locks after 3 wrong PINs.") }
+                FieldNote(KeyAction.pinText)
             }
             SheetButtons(action.button, isDestructive: action.isDestructive, isReady: DeskKeyRules.isPlausiblePIN(pin), run: {
                 let now = pin
@@ -138,7 +149,7 @@ struct NewMacKeyForm: View {
     var body: some View {
         DeskSheet("New Mac key") {
             if let why = noTouchID { choice(why) } else {
-                KeyForm(DeskKeyRules.macKinds, note: "Each signature needs Touch ID.", kind: kind, label: label, name: name, make: { k, l in
+                KeyForm(DeskKeyRules.macKinds, kind: kind, label: label, name: name, make: { k, l in
                     (kind, label) = (k, l)
                     let end = await make(k, l, false)
                     return take(end)

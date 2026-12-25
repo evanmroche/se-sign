@@ -37,6 +37,8 @@ public struct DeskCard {
     public var picked: Int?
     /// The end time in the certificate that was signed.
     public var accessUntil: Date?
+    /// The ID of the commit or tag with the signature of this Mac.
+    public var signedID: String?
     public var deniedMinutesAgo: Int?
     public var requestNumber = 1
     /// The other keys that the owner trusts: fingerprint to name.
@@ -705,10 +707,9 @@ public final class DeskKeyManager: @unchecked Sendable {
             return known.map { CardText.trouble($0, relay: relay, .mac).fact } ?? PhoneText.sentence(CutText(ShownText.oneLine(raw)).shown)
         }
 
-        /// For the window. nil: there is no relay.
+        /// For the window. nil: every relay has the keys, or there is none.
         var words: String? {
             var out: [String] = []
-            if !synced.isEmpty { out.append("Sent to \(PhoneText.list(synced.sorted())).") }
             let away = failed.keys.filter { held[$0] == nil }.sorted()
             if !away.isEmpty { out.append("Not sent to \(PhoneText.list(away)). Agent Sign tries again every 30 seconds.") }
             out += held.keys.sorted().compactMap(problem)
@@ -812,8 +813,7 @@ public final class DeskKeyManager: @unchecked Sendable {
     /// that cannot be read says nothing, and stops nothing here.
     private func refuseEmptyYubiKey(_ serial: String, wanted: KeyNames.YubiKeySlot = KeyNames.yubiKeySlots[0]) throws {
         guard agentYubiKeys().isEmpty, KeyNames.yubiKeySlots.allSatisfy({ yubiKeySlotState($0.slot, serial) == .empty }) else { return }
-        let make = "ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS \(wanted.slot) yk.pem"
-            + " && ykman piv certificates generate --subject \"\(DeskKeyRules.certificateSubject(wanted))\" \(wanted.slot) yk.pem"
+        let make = DeskKeyRules.firstKeyCommand(wanted)
         throw Refusal("The YubiKey has no keys at all, so the ssh-agent cannot load it, and Agent Sign cannot check the PIN. Make its first key by hand: \(make)",
                       Words(.notice, "This YubiKey has no keys yet, so Agent Sign cannot check its PIN. The PIN was not used. Make the first key in Terminal, then try again:", command: make))
     }
@@ -915,7 +915,7 @@ public final class DeskKeyManager: @unchecked Sendable {
             return keys.filter { $0.name != name }
         }
         return Outcome(ok: true, message: "Removed \(name) from Agent Sign. The key stays on the YubiKey.",
-                       words: Words(.ok, "Removed \(name)", "The key stays on the YubiKey."), sync: await sync())
+                       words: Words(.ok, "Removed \(name)"), sync: await sync())
     }
 
     /// Adds a key that the agent shows for a YubiKey slot and keys.json lacks.
@@ -941,7 +941,7 @@ public final class DeskKeyManager: @unchecked Sendable {
         guard YubiKeyManager.usbDeviceCount() <= 1 else { throw Refusal("More than one YubiKey is plugged in.", Words(.notice, CardText.Keys.twoYubiKeys)) }
         if let serial = try? yubiKeySerial() { try refuseEmptyYubiKey(serial) }
         try checkPIN(pin)
-        return Outcome(ok: true, message: "Loaded the YubiKey into the ssh-agent.", words: Words(.ok, "The YubiKey is loaded", "It signs with a touch."), sync: SyncReport())
+        return Outcome(ok: true, message: "Loaded the YubiKey into the ssh-agent.", words: Words(.ok, "The YubiKey is loaded"), sync: SyncReport())
     }
 
     /// Makes a key in an empty YubiKey slot, loads it into the agent, and adds it. Only with
@@ -955,7 +955,7 @@ public final class DeskKeyManager: @unchecked Sendable {
         let serial = try yubiKeySerial()
         // What needs no PIN comes first, so a full slot costs no try.
         if case .occupied(let why) = yubiKeySlotState(slot.slot, serial) {
-            throw Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot))
+            throw Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot), canTryAgain: false)
         }
         try refuseEmptyYubiKey(serial, wanted: slot)
         // A wrong PIN must fail before any ykman write: ykman's first PIN use is the certificate
@@ -996,7 +996,7 @@ public final class DeskKeyManager: @unchecked Sendable {
     }
 
     /// Deletes a key from the YubiKey and from Agent Sign. Only with the setting "Allow deleting
-    /// keys from the YubiKey" on (`allowed`); the caller turns the setting off after each try.
+    /// keys from the YubiKey" on (`allowed`); the caller turns the setting off after a delete.
     ///
     /// Before any PIN use or change: exactly one YubiKey (by serial, and `serial` when the owner
     /// confirmed one), and its slot holds the same key as keys.json. Then the PIN is checked once.
@@ -1023,7 +1023,7 @@ public final class DeskKeyManager: @unchecked Sendable {
             return now.filter { $0.name != name }
         }
         var ok = true
-        var message: String, words = Words(.ok, "Deleted \(name)", "The slot is empty.")
+        var message: String, words = Words(.ok, "Deleted \(name)")
         do {
             let gone = try yubiKeyDelete(target, key.blob, pin)
             store.log(.deletedKey, name)
@@ -1838,9 +1838,9 @@ public final class DeskSigner: @unchecked Sendable {
     }
 
     private func entry(_ r: SignRequest, _ v: Review, seen: Seen, relay: Relay, _ result: HistoryEntry.Result, granted: Int? = nil,
-                       reason: String? = nil) -> HistoryEntry {
+                       reason: String? = nil, signedID: String? = nil) -> HistoryEntry {
         HistoryEntry(date: Date(), v, request: r, relay: relay, result: result, asked: seen.first, granted: granted,
-                     reason: reason.map { ShownText.oneLine($0) }, words: .mac)
+                     reason: reason.map { ShownText.oneLine($0) }, signedID: signedID, words: .mac)
     }
 
     private func save(_ e: HistoryEntry) {
@@ -1943,8 +1943,8 @@ public final class DeskSigner: @unchecked Sendable {
         guard fresh.id == r.id else { return .done(DeskEvent("\(relay.name) \(r.id): fetch failed (another request came back)", .failed)) }
         var review = review(fresh, seen: seen, relay: relay)
         let tag = "\(relay.name) \(review.kindLabel.lowercased()) \"\(review.title)\""
-        func note(_ result: HistoryEntry.Result, granted: Int? = nil, reason: String? = nil) -> HistoryEntry {
-            entry(fresh, review, seen: seen, relay: relay, result, granted: granted, reason: reason)
+        func note(_ result: HistoryEntry.Result, granted: Int? = nil, reason: String? = nil, signedID: String? = nil) -> HistoryEntry {
+            entry(fresh, review, seen: seen, relay: relay, result, granted: granted, reason: reason, signedID: signedID)
         }
         if case .finished = review.status {
             return .done(DeskEvent("\(tag): not pending", .ended), note(Self.result(ended: fresh.result ?? fresh.state)))
@@ -1987,7 +1987,8 @@ public final class DeskSigner: @unchecked Sendable {
             switch end {
             case .signed(let sig, let more, let seconds):
                 let until = seconds == nil ? nil : SSHCertificate.end(of: sig)
-                func show(_ p: RequestPhase) { self.show(job, review, p, picked: seconds, until: until) }
+                let id = GitObjectID.of(fresh, signature: sig)
+                func show(_ p: RequestPhase) { self.show(job, review, p, picked: seconds, until: until, signedID: id) }
                 show(.sending(.approve))
                 switch await deliver(job, approve: true, signature: sig, unsent: { poke in
                     self.show(job, review, .notConfirmed(timeOver: false), picked: seconds) { if $0 == .checkAgain { poke.poke() } }
@@ -1999,7 +2000,7 @@ public final class DeskSigner: @unchecked Sendable {
                         try? store.updateData { $0.access = OpenAccess.adding(a, to: $0.access, now: Date()) }
                     }
                     show(.approved)
-                    return .done(DeskEvent("\(tag): \(now.state)\(more)", .approved), note(.approved, granted: seconds))
+                    return .done(DeskEvent("\(tag): \(now.state)\(more)", .approved), note(.approved, granted: seconds, signedID: id))
                 case .done(let now):
                     let why = now.result ?? now.state
                     show(RequestPhase(endOf: now, sent: .approve) ?? .notConfirmed(timeOver: true))
@@ -2206,11 +2207,12 @@ public final class DeskSigner: @unchecked Sendable {
         return c
     }
 
-    private func show(_ job: Job, _ review: Review, _ phase: RequestPhase, picked: Int? = nil, until: Date? = nil,
+    private func show(_ job: Job, _ review: Review, _ phase: RequestPhase, picked: Int? = nil, until: Date? = nil, signedID: String? = nil,
                       press: @escaping (CardModel.Button.Action) -> Void = { _ in }) {
         var c = card(job, review, phase)
         c.picked = picked
         c.accessUntil = until
+        c.signedID = signedID
         approver.show(c, press: press)
     }
 

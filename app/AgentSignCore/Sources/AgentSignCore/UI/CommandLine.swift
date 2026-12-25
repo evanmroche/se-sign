@@ -16,8 +16,10 @@ public struct CommandRow: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            Text(verbatim: Self.drawn(command, longest: size.isAccessibilitySize ? 12 : 28))
+        // In large text the command needs the whole width.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: Theme.Space.s))
+        layout {
+            Text(verbatim: Self.drawn(command, longest: size.isAccessibilitySize ? 12 : Self.longest))
                 .accessibilityLabel(Text(verbatim: command))
                 .textRole(.value, mono: true)
                 .accessibilityTextContentType(.sourceCode)
@@ -30,6 +32,13 @@ public struct CommandRow: View {
         .background(isInRow ? Theme.surfaceInRow : Theme.cardSurface, in: RoundedRectangle(cornerRadius: Theme.Radius.block, style: .continuous))
         .modifier(ContrastBorder(radius: Theme.Radius.block))
     }
+
+    /// The Mac has room for a whole commit ID on one line, so the line breaks before it.
+    #if os(macOS)
+    private static let longest = 40
+    #else
+    private static let longest = 28
+    #endif
 
     /// A line breaks only at a space, because a break inside of "agent-sign" could be typed as a space. A
     /// word that is too long for a line breaks after a sign. Each hyphen stays a real one, and only marks

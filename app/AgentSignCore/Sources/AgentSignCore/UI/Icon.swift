@@ -41,12 +41,12 @@ public enum Symbols: String, CaseIterable, Sendable {
     case update = "arrow.down.circle"
     case settings = "gearshape"
 
-    // The files of a commit.
-    case fileAdded = "plus.square"
-    case fileChanged = "dot.square"
-    case fileDeleted = "minus.square"
-    case fileExecutable = "play.square"
-    case fileLink = "link"
+    // What a commit does to a file.
+    case addedFile = "plus.square"
+    case changedFile = "dot.square"
+    case deletedFile = "minus.square"
+    case executable = "play.square"
+    case link
     case submodule = "shippingbox"
 
     // Results.

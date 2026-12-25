@@ -49,19 +49,6 @@ public struct RequestCard: View {
     }
 }
 
-/// Gives the first view the room that there is, and the second one the height that the first wants.
-private struct WantedHeight: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews[0].sizeThatFits(proposal)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
-        let wanted = subviews[0].sizeThatFits(.init(width: bounds.width, height: nil)).height
-        subviews[1].place(at: bounds.origin, proposal: .init(width: 0, height: wanted))
-    }
-}
-
 /// The card in the notification: one request at a time.
 public struct NotificationCard: View {
     @ObservedObject private var cards: NotificationCards

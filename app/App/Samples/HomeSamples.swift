@@ -14,10 +14,10 @@ final class HomeSamples: SampleSet {
         Sample(id) { NavigationStack { HomePage(home: H.home { $0.waiting = H.requests }) }.dynamicTypeSize(size) }
     }
 
-    private func notice(_ id: String, _ words: Words, _ button: String? = nil) -> Sample {
+    private func notice(_ id: String, _ words: Words, _ button: String? = nil, detail: String? = nil) -> Sample {
         Sample(id) {
             NavigationStack { HomePage(home: H.home()) }
-                .sheet(isPresented: .constant(true)) { FitSheet { NoticePage(words: words, button: button, run: {}, close: {}) } }
+                .sheet(isPresented: .constant(true)) { FitSheet { NoticePage(words: words, detail: detail, button: button, run: {}, close: {}) } }
         }
     }
 
@@ -34,6 +34,7 @@ final class HomeSamples: SampleSet {
                 $0.relays = []
                 ($0.trustedHosts, $0.historyEntries) = (0, 0)
             },
+            home("home.install") { $0.keysToInstall = ["login", "git", "ssh-ca"] },
             home("home.unpaired", Self.first(H.unpaired)),
             home("home.pushoff.new") { $0.notices = NoticeSettings(.notAsked) },
             home("home.pushoff.denied") { $0.notices = NoticeSettings(.denied) },
@@ -71,8 +72,8 @@ final class HomeSamples: SampleSet {
                 }
             },
             large("home.ax3.waiting", .accessibility3), large("home.ax5.waiting", .accessibility5),
-            notice("home.notice.good", KeyRules.Replacement(replaced: ["login", "git", "ssh-ca"], failed: []).words),
-            notice("home.notice.bad", CardText.Keys.pushDidNotStart("no valid aps-environment entitlement"), "Try again"),
+            notice("home.notice.good", PhoneText.newKeys, "Show the keys"),
+            notice("home.notice.bad", CardText.Keys.pushDidNotStart, detail: "no valid aps-environment entitlement"),
         ]
     }
 }

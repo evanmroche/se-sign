@@ -90,6 +90,12 @@ final class DeskCardSamples: SampleSet {
             Sample("desk.card.scene.dark") { Scene(isTerminal: true) { DeskSample(commit()).view } },
             sample("refused.revoked", ends: ["ssh refuses it too"]) { DeskSample(Self.revoked(), .refused, left: 50, keyboard: true) },
             sample("refused.noyubikey", ends: ["needs the key yk-git"]) { DeskSample(commit(), .noYubiKey(key: "yk-git"), left: 46, keyboard: true) },
+            sample("desk.sample.ask", ends: ["it signs nothing"]) {
+                let (request, review) = DeskSampleRequest.make(now: Sample.now)
+                var s = DeskSample(review, left: 55, keyboard: true)
+                (s.card.request, s.card.relay) = (request, DeskSampleRequest.relay.name)
+                return s
+            },
             sample("desk.sample", ends: ["Nothing was signed"]) {
                 let (request, review) = DeskSampleRequest.make(now: Sample.now)
                 var s = DeskSample(review, .ended(.sample))

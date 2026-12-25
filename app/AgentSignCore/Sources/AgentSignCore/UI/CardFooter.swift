@@ -84,6 +84,8 @@ public struct CardFooter<Extra: View>: View {
     private let extra: Extra
     private let press: (CardModel.Button.Action) -> Void
     private let openLink: () -> Void
+    /// Buttons that stand after those of the model. Only the demo has some.
+    private var others: [AnyView] = []
 
     public init(_ footer: CardModel.Footer, isSmall: Bool = false, focused: CardControl? = nil, note: String? = nil,
                 press: @escaping (CardModel.Button.Action) -> Void, openLink: @escaping () -> Void, @ViewBuilder extra: () -> Extra) {
@@ -94,6 +96,12 @@ public struct CardFooter<Extra: View>: View {
         self.press = press
         self.openLink = openLink
         self.extra = extra()
+    }
+
+    func with(_ others: [AnyView]) -> Self {
+        var f = self
+        f.others = others
+        return f
     }
 
     public var body: some View {
@@ -165,7 +173,7 @@ public struct CardFooter<Extra: View>: View {
                 }
             }
             extra
-            if !footer.buttons.isEmpty {
+            if !footer.buttons.isEmpty || !others.isEmpty {
                 buttons.padding(.top, footer.result == nil ? Theme.Size.buttonGap : Theme.Space.m)
             }
         }
@@ -231,7 +239,7 @@ public struct CardFooter<Extra: View>: View {
     private func row(symbols: Bool) -> some View {
         #if os(iOS)
         // Deny has a fixed width beside Approve, so Approve has room for its text.
-        let narrow = footer.buttons.last?.action == .approve
+        let narrow = footer.buttons.last?.action == .approve || (!footer.buttons.isEmpty && !others.isEmpty)
         #else
         let narrow = false
         #endif
@@ -240,12 +248,14 @@ public struct CardFooter<Extra: View>: View {
             ForEach(footer.buttons, id: \.identifier) { b in
                 one(b, symbol: symbols).modifier(DenyWidth(isOn: narrow && b.action == .deny))
             }
+            ForEach(others.indices, id: \.self) { others[$0] }
         }
     }
 
     private var stacked: some View {
         VStack(spacing: Theme.Space.s) {
             ForEach(footer.buttons, id: \.identifier) { one($0, symbol: false) }
+            ForEach(others.indices, id: \.self) { others[$0] }
         }
     }
 

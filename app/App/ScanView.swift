@@ -52,6 +52,7 @@ struct ScanView: View {
 /// The scanner, dark in both looks. The panel under the camera is opaque, so its text never depends on
 /// what the camera sees.
 struct ScanPage<Camera: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
     let isDenied: Bool
     let problem: String?
     @ViewBuilder let camera: Camera
@@ -61,9 +62,20 @@ struct ScanPage<Camera: View>: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if isDenied { denied } else { view }
-                panel
+            GeometryReader { g in
+                VStack(spacing: 0) {
+                    if size.isAccessibilitySize {
+                        // The camera keeps half of the screen, and the words scroll.
+                        if !isDenied { view.frame(height: g.size.height / 2) }
+                        ScrollView {
+                            if isDenied { denied }
+                            panel
+                        }
+                    } else {
+                        if isDenied { denied } else { view }
+                        panel
+                    }
+                }
             }
             .background(Theme.cardPage)
             .navigationTitle("Scan the code")
@@ -93,7 +105,7 @@ struct ScanPage<Camera: View>: View {
         VStack(spacing: Theme.Space.s) {
             Icon(.camera, .empty, color: Theme.Ink.secondary).padding(.bottom, Theme.Space.s)
             NameText("The camera is off").textRole(.status).accessibilityAddTraits(.isHeader)
-            NameText("Agent Sign may not use it. Turn it on, or paste the link.").textRole(.value, color: Theme.Ink.secondary)
+            NameText("Turn it on, or paste the link.").textRole(.value, color: Theme.Ink.secondary)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, Theme.Space.xl)
@@ -108,7 +120,7 @@ struct ScanPage<Camera: View>: View {
                     pasteButton
                 }
             } else {
-                VStack(spacing: Theme.Space.xs) {
+                VStack(alignment: large ? .leading : .center, spacing: Theme.Space.xs) {
                     if let problem {
                         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                             Icon(.notice, .text)
@@ -116,9 +128,10 @@ struct ScanPage<Camera: View>: View {
                         }
                         .textRole(.noticeTitle, color: Theme.Ink.warning)
                     }
-                    NameText("Point the camera at the code on the screen of your server.").textRole(.row)
+                    if problem == nil || !large { NameText("Point the camera at the code on your server’s screen.").textRole(.row) }
                 }
-                .multilineTextAlignment(.center)
+                .multilineTextAlignment(large ? .leading : .center)
+                .frame(maxWidth: .infinity, alignment: large ? .leading : .center)
                 pasteButton
             }
         }
@@ -126,6 +139,8 @@ struct ScanPage<Camera: View>: View {
         .frame(maxWidth: .infinity)
         .background(Theme.cardPage)
     }
+
+    private var large: Bool { size.isAccessibilitySize }
 
     private var pasteButton: some View { SheetButton("Paste a link instead", .neutral, action: paste) }
 }

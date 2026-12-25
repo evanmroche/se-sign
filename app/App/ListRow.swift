@@ -25,21 +25,28 @@ struct ListRow: View {
     var opens = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
-            leadView
-            VStack(alignment: .leading, spacing: 1) {
-                NameText(title).textRole(.row, color: isAction ? Theme.Ink.link : nil).fontWeight(isStrong ? .semibold : nil)
-                if let second { NameText(second).textRole(.note) }
-                if size.isAccessibilitySize, let trailing { trailingText(trailing) }
+        HStack(spacing: Theme.Size.leadGap) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
+                leadView
+                words
+                if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             if opens {
+                // In the middle, as the system draws it.
                 Icon(.opensPage, .accessory, color: Color(uiColor: .tertiaryLabel))
             }
         }
         .contentShape(Rectangle())
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            NameText(title).textRole(.row, color: isAction ? Theme.Ink.link : nil).fontWeight(isStrong ? .semibold : nil)
+            if let second { NameText(second).textRole(.note) }
+            if size.isAccessibilitySize, let trailing { trailingText(trailing) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     private var isAction: Bool { if case .action = lead { return true } else { return false } }

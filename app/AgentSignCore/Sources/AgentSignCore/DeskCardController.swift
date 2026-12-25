@@ -156,6 +156,7 @@ final class DeskCardController: ObservableObject {
         s.deniedMinutesAgo = card.deniedMinutesAgo
         s.requestNumber = card.requestNumber
         s.accessUntil = card.accessUntil
+        s.signedID = card.signedID
         s.voiceOver = NSWorkspace.shared.isVoiceOverEnabled
         // The end of access is a time of day, so it needs no new card each second.
         s.now = Date(timeIntervalSince1970: (s.now.timeIntervalSince1970 / 60).rounded(.down) * 60)

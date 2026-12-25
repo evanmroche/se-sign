@@ -77,18 +77,18 @@ final class DeskPagesTests: XCTestCase {
             "# This Mac, Touch ID", "ok SSH login key, work / mac-login-work",
             "danger Git signing key, x / mac-git-x. Does not work: Touch ID was set up again. [Replace…]",
             "# This Mac, Touch ID or login password", "ok SSH login key / mac-login",
-            "# This Mac, login password", "ok Git signing key / mac-git. Anyone who knows the password can use it.",
+            "# This Mac, login password", "ok Git signing key / mac-git",
         ])
     }
 
     func testTheYubiKeyAndItsSlots() {
         let git = [key("yk-git")]
-        XCTAssertEqual(list(git), ["# YubiKey, not plugged in", "off YubiKey git key / yk-git. Plug in the YubiKey to use it."])
+        XCTAssertEqual(list(git), ["# YubiKey, not plugged in", "off YubiKey git key / yk-git"])
         XCTAssertEqual(list(git, .init(count: 1)), [
-            "# YubiKey, not loaded", "off YubiKey git key / yk-git. The first request asks for the PIN.", "off Load the YubiKey to see slots 9a and 9d [Load…]",
+            "# YubiKey, not loaded", "off YubiKey git key / yk-git", "off Load the YubiKey to see slots 9a and 9d [Load…]",
         ])
         XCTAssertEqual(list(git, .init(count: 1, loaded: ["yk-git", "yk-ca"], hasYkman: true)), [
-            "# YubiKey, plugged in", "ok YubiKey git key / yk-git, touch", "off SSH login key / Slot 9a is empty [Make key…]",
+            "# YubiKey, plugged in", "ok YubiKey git key / yk-git", "off SSH login key / Slot 9a is empty [Make key…]",
             "off SSH access key / Slot 9d has a key that Agent Sign does not use [Add]",
         ])
         XCTAssertEqual(list(git, .init(count: 1, loaded: ["yk-login"], hasYkman: false)), [
@@ -138,7 +138,18 @@ final class DeskPagesTests: XCTestCase {
         XCTAssertEqual(store.keys, [])
     }
 
-    func testADeleteFromTheYubiKeyHasOneTry() async throws {
+    func testAYubiKeyWithAKeyThatNobodySees() {
+        XCTAssertEqual(list([key("yk-git")], .init(count: 1, loaded: ["yk-git"], hasYkman: true, used: ["yk-git", "yk-ca"])), [
+            "# YubiKey, plugged in", "ok YubiKey git key / yk-git", "off SSH login key / Slot 9a is empty [Make key…]",
+            "off SSH access key / Slot 9d is not empty. Load the YubiKey to see its key. [Load…]",
+        ])
+        // With no key at all, a PIN loads nothing.
+        XCTAssertEqual(list([], .init(count: 1, hasYkman: true, used: [])).filter { $0.contains("Load") }, [])
+        XCTAssertEqual(list([], .init(count: 1, hasYkman: true, used: [])).filter { $0.contains("[Make key…]") }.count, 3)
+        XCTAssertEqual(list([key("yk-git")], .init(count: 2)).dropFirst().first, "notice Two YubiKeys are plugged in / Leave only one in to make or delete keys.", "over the keys")
+    }
+
+    func testAFailedDeleteKeepsThePermission() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let key = DeskSettings.allowYubiKeyDeleteKey, old = UserDefaults.standard.object(forKey: key)
@@ -150,8 +161,7 @@ final class DeskPagesTests: XCTestCase {
         let state = DeskState(store: DeskStore(dir: dir))
         let end = await state.model.actions.perform(.deleteFromYubiKey("yk-git", serial: "1", fingerprint: "SHA256:x"), "yk-git", "123456")
         XCTAssertFalse(end.isGood)
-        XCTAssertEqual(end.next, .nothing)
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "nothing was deleted, so the owner can try again")
     }
 
     // MARK: Trusted hosts
@@ -163,7 +173,8 @@ final class DeskPagesTests: XCTestCase {
         var s = DeskSnapshot(hosts: [host("b", "web", 1), host("a", "web", nil), host("c", "Db", 0, relay: "vm"), host("d", "backup", 12)])
         let all = DeskHost.all(s)
         XCTAssertEqual(all.map(\.name), ["backup", "Db", "web"])
-        XCTAssertEqual(all.map { $0.second(time) }, ["Trusted 3 Jan 2027", "Trusted today, on a request from vm", "2 keys"])
+        XCTAssertEqual(all.map(\.second), [nil, nil, "2 keys"])
+        XCTAssertEqual(all[1].keys.map { DeskHost.trusted($0, time) }, ["Trusted today, on a request from vm"])
         XCTAssertEqual(all[2].keys.map { DeskHost.trusted($0, time) }, ["Trusted before this version", "Trusted yesterday"])
 
         // A login that showed another key for the name.

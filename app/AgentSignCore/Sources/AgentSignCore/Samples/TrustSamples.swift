@@ -13,7 +13,7 @@ final class DeskTrustSamples: SampleSet {
         }
         return [
             sample("desk.sheet.trust", key(knownAs: ["db-02"]), ends: ["known_hosts has this key"]),
-            sample("desk.sheet.trust.claim", key(), ends: ["can change these", "Trust this key"]),
+            sample("desk.sheet.trust.claim", key(), ends: ["Reported details", "Trust this key"]),
             sample("desk.sheet.trust.near", key(), typed: "web-0l", ends: ["Check each letter"]),
             sample("desk.sheet.trust.second", key(), typed: "WEB-01", pasted: SampleRequest.fingerprint(5), ends: ["second key for it", "It is the same key"]),
             sample("desk.sheet.trust.ended", key(), ended: true, typed: "db-02", ends: ["You can still trust this key"]),

@@ -151,10 +151,9 @@ struct StateRow: View {
 /// `Reported details` between the groups, on the bare page and beside its rule.
 struct ClaimsSection: View {
     let claims: [ClaimRow]
-    let relay: String
 
     var body: some View {
-        BareSection { ClaimGroup(claims, relay: relay, isOpen: { _ in true }) }
+        BareSection { ReportedDetails(claims) }
     }
 }
 

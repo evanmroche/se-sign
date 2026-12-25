@@ -230,8 +230,8 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   self-signed certificate in the slot. It works only on an empty slot. When the slot has a key
   or a certificate, or the check fails, the desk refuses. Touch the YubiKey when it blinks.
 - **Delete from YubiKey…**: shows only when the setting **Allow deleting keys from the
-  YubiKey** is on. The setting is off by default. It turns itself off after each delete, also
-  after a failed or canceled one, when the window closes, and when the desk starts. A YubiKey
+  YubiKey** is on. The setting is off by default. It turns itself off after a
+  delete, when the window closes, and when the desk starts. A failed or canceled try keeps it on. A YubiKey
   before firmware 5.7 cannot delete a key: the desk deletes the certificate, and the key stays
   in the slot, hidden from the ssh-agent.
 - Before a delete from the YubiKey, the desk checks which key it deletes:
@@ -308,13 +308,13 @@ agent-sign-desk key sync                                # send the key set to ev
 runs it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
 - **Icon**: a dot shows that a request waits. A "!" shows that a relay or a key needs help. The icon is
-  faint before the first pairing. Its tooltip says the same in words.
-- **Menu**: the status and the name of this Mac, then the requests that wait, open SSH access, the
-  relays, and the YubiKey. **Show request** gives the card the keyboard. **Keys** copies a public key.
-  **Latest requests** shows the last 10.
+  faint before the first pairing. A small sign shows that an update is ready to install. Its tooltip says the same in words.
+- **Menu**: the status, and only what needs you: the requests that wait, a relay or a key that needs
+  help with its next step, and **Install update** when one is ready. **Show request** gives the card the
+  keyboard. Everything else is in the window.
 - **First start**: with no key and no relay, the window opens once with the setup. It makes a key only
-  when you click **Make Mac keys**, and it adds the keys of a YubiKey only when you click. You can skip the
-  steps. **Set up…** in the menu opens them again until a relay is paired.
+  when you click **Make Mac keys**, and it adds the keys of a YubiKey only when you click. You can skip each
+  step. **Set up…** in the menu and on **Overview** opens them again while a key or a relay is missing.
 - **Window**: a sidebar with **Overview**, **History**, **Relays**, **Keys**, **Trusted hosts**, and
   **Updates** (Command-1 to Command-6). **Overview** shows the status, the requests that wait, open SSH
   access, and the latest requests. **History** keeps the last 500 entries, and **Export…** saves them as
@@ -344,8 +344,11 @@ source. There are no release downloads.
 
 - The desk checks 60 seconds after it starts, then every 6 hours. After a failed check it tries again
   after 5 minutes, then twice as long each time, up to 6 hours.
-- **Install updates automatically** is off by default. Turn it on under **Updates** in the window. When it is
-  off, the desk checks and shows what is behind, but installs nothing by itself.
+- **Check for updates automatically** is on by default. When it is off, only a click contacts the source.
+- **Install updates automatically** is off by default. Both switches are in the settings, under **General**.
+- The desk builds its own next version in advance, at a low priority. It does this on power, or with more
+  than 30% battery, and it does not start while a request waits. The click then only replaces the app. "The prepared
+  version of the desk" in [../docs/design.md](../docs/design.md) has the rules.
 - **Check now** works with the setting on or off. **Update everything** shows when a part is behind. It
   updates every part, the relays first.
 - When the desk restarts itself, an open window comes back on the page **Updates**.
@@ -365,6 +368,7 @@ These files are in `~/.config/agent-sign/desk/`:
 | `update-requests` | What the command line asked. The desk takes it and removes it. |
 | `update-script` | It exists only while a script of an update runs |
 | `iphone/` | A built iPhone app that waits |
+| `staged.json` | The prepared version of the desk: its folder, its commit, and its hash |
 | `phone-delivery.json` | How the iPhone gets a new version |
 | `upload-key.sealed`, `upload-key.wrap` | The sealed upload key. Only this Mac can open it. |
 
@@ -372,7 +376,8 @@ These files are in `~/.config/agent-sign/desk/`:
 
 1. It builds the commit from a clean extract (`git archive`), not from your working tree.
 2. It checks the bundle ID, the commit in the app, and the code signature. It starts the new app
-   once with `list` in an empty folder.
+   once with `list` in an empty folder. Directly before the swap, it checks that the bundle did not
+   change after its build.
 3. It waits until no request is at work, no card is open, and no key change runs. It keeps a
    finished build for the next try.
 4. It swaps the app, writes the new commit to `source.json`, and restarts the LaunchAgent. When it

@@ -112,12 +112,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         switch action {
         case .showRequest: model.actions.showRequest()
         case .open(let place): open(place)
-        case .copy(let text): DeskPasteboard.copy(text)
         case .updateAll: model.actions.updateAll()
-        case .checkUpdates:
-            open(.updates)
-            // The page says why, when this Mac cannot check.
-            if model.snapshot.fleet.canUpdate, !model.snapshot.fleet.busy { model.actions.check() }
+        case .tryAgain: model.actions.tryAgain()
+        case .showFile(let path): NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         case .settings: openSettings()
         case .quit: DeskQuit.quit(waiting: model.snapshot.waiting.count)
         }
@@ -138,7 +135,6 @@ final class MenuDrawer: NSObject {
 
     /// Changes only the items that differ, so an open menu keeps its selection while the time runs.
     func draw(_ rows: [MenuRow], in menu: NSMenu) {
-        // An item with no action, such as "No keys", is off.
         menu.autoenablesItems = false
         let old = menu.items.map { ($0.representedObject as? Box)?.row }
         if old.count == rows.count, zip(old, rows).allSatisfy({ was, now in was.map { Self.sameKind($0, now) } ?? false }) {
@@ -153,7 +149,6 @@ final class MenuDrawer: NSObject {
             let i: NSMenuItem
             switch row {
             case .separator: i = .separator()
-            case .header(let title): i = .sectionHeader(title: title)
             case .item(let new):
                 i = NSMenuItem(title: new.title, action: nil, keyEquivalent: new.key)
                 fill(i, new)
@@ -166,53 +161,46 @@ final class MenuDrawer: NSObject {
     private static func sameKind(_ a: MenuRow, _ b: MenuRow) -> Bool {
         switch (a, b) {
         // An item that does something else is a new item, so a click never does what the old one said.
-        case (.item(let a), .item(let b)): return a.action == b.action && a.key == b.key && (a.submenu == nil) == (b.submenu == nil)
+        case (.item(let a), .item(let b)): return a.action == b.action && a.key == b.key
         default: return a == b
         }
     }
 
     private func fill(_ i: NSMenuItem, _ row: MenuRow.Item) {
         i.title = row.title
-        let font = NSFont.menuFont(ofSize: 0)
-        i.attributedTitle = row.bold ? NSAttributedString(string: row.title, attributes: [.font: NSFont.boldSystemFont(ofSize: font.pointSize)]) : nil
-        if #available(macOS 14.4, *) {
-            i.subtitle = row.second
-        } else if let second = row.second {
-            let text = NSMutableAttributedString(string: row.title + "\n", attributes: [.font: font])
-            text.append(NSAttributedString(string: second, attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                                                                        .foregroundColor: NSColor.secondaryLabelColor]))
-            i.attributedTitle = text
+        let font = NSFont.menuFont(ofSize: 0), text = NSMutableAttributedString()
+        if let mark = row.mark {
+            // In the text and not in `image`: a picture would give every item an empty column.
+            let a = NSTextAttachment(), picture = Self.image(mark)
+            a.image = picture
+            a.bounds = NSRect(x: 0, y: (font.capHeight - picture.size.height) / 2, width: picture.size.width, height: picture.size.height)
+            text.append(NSAttributedString(attachment: a))
+            text.append(NSAttributedString(string: " "))
         }
-        i.badge = row.trailing.map { NSMenuItemBadge(string: $0) }
-        i.image = row.mark.map(Self.image)
-        #if compiler(>=6.4)
-        // From macOS 27 on, a menu hides most pictures. These carry a state.
-        if #available(macOS 27, *), row.mark != nil { i.preferredImageVisibility = .visible }
-        #endif
-        i.toolTip = row.help
-        i.action = row.action == nil ? nil : #selector(clicked(_:))
+        text.append(NSAttributedString(string: row.title, attributes: [.font: row.isState ? NSFont.boldSystemFont(ofSize: font.pointSize) : font]))
+        if let second = row.second {
+            text.append(NSAttributedString(string: "\n" + second, attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        i.attributedTitle = text
+        i.setAccessibilityLabel([row.title, row.second].compactMap { $0 }.joined(separator: ", "))
+        i.action = #selector(clicked(_:))
         i.target = self
-        i.isEnabled = row.action != nil || row.submenu != nil
-        if let rows = row.submenu {
-            let m = i.submenu ?? NSMenu(title: row.title)
-            draw(rows, in: m)
-            i.submenu = m
-        }
     }
 
     @objc private func clicked(_ i: NSMenuItem) {
-        guard case .item(let row)? = (i.representedObject as? Box)?.row, let action = row.action else { return }
-        act(action)
+        guard case .item(let row)? = (i.representedObject as? Box)?.row else { return }
+        act(row.action)
     }
 
     /// The mark of the window, in the look that the menu has when it draws.
-    private static func image(_ mark: MenuRow.Mark) -> NSImage {
-        let size = NSSize(width: Theme.Size.leadColumn, height: Theme.Space.l)
+    private static func image(_ mark: StatusMark.Level) -> NSImage {
+        // Not higher than the text, or a second line has no room.
+        let size = NSSize(width: Theme.Space.m, height: Theme.Space.m)
         let image = NSImage(size: size, flipped: false) { _ in
             MainActor.assumeIsolated {
                 guard let context = NSGraphicsContext.current?.cgContext else { return false }
                 let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                let view = MenuMark(mark: mark).frame(width: size.width, height: size.height).environment(\.colorScheme, dark ? .dark : .light)
+                let view = StatusMark(mark, in: .menu).frame(width: size.width, height: size.height).environment(\.colorScheme, dark ? .dark : .light)
                 ImageRenderer(content: view).render { _, draw in draw(context) }
                 return true
             }
@@ -223,42 +211,30 @@ final class MenuDrawer: NSObject {
     }
 }
 
-private struct MenuMark: View {
-    let mark: MenuRow.Mark
-
-    var body: some View {
-        switch mark {
-        case .status(let level): StatusMark(level, in: .menu)
-        case .result(let result):
-            Icon(CardText.symbol(result), .menu, color: color(CardText.tone(result)))
-        }
-    }
-
-    private func color(_ tone: Tone) -> Color {
-        switch tone {
-        case .ok: return Theme.Dot.ok
-        case .notice: return Theme.Dot.warning
-        case .danger: return Theme.Dot.danger
-        case .plain, .gray, .busy: return Theme.Dot.idle
-        }
-    }
-}
-
 /// Every way to quit by hand: the menu, the settings, and Command-Q. A restart for an update does not ask.
 @MainActor
 public enum DeskQuit {
     static func alert() -> NSAlert {
         let a = NSAlert()
         a.messageText = "A request waits. Quit anyway?"
+        a.informativeText = "Requests then go to your other devices only."
+        // A button "Cancel" takes only Escape by itself. Return must not quit.
+        a.addButton(withTitle: "Cancel").keyEquivalent = "\r"
         a.addButton(withTitle: "Quit")
-        a.addButton(withTitle: "Cancel")
         return a
     }
 
     public static func quit(waiting: Int) {
         if waiting > 0 {
             NSApp.activate()
-            guard alert().runModal() == .alertFirstButtonReturn else { return }
+            // Escape is Cancel too, but a button has only one key.
+            let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+                guard e.keyCode == 53 else { return e }
+                NSApp.stopModal(withCode: .alertFirstButtonReturn)
+                return nil
+            }
+            defer { escape.map(NSEvent.removeMonitor) }
+            guard alert().runModal() == .alertSecondButtonReturn else { return }
         }
         NSApp.terminate(nil)
     }

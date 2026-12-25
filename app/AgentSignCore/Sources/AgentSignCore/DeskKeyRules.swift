@@ -53,6 +53,13 @@ public enum DeskKeyRules {
                       Words(.notice, touchIDProblem(errorCode)))
     }
 
+    /// Makes the first key of a YubiKey in Terminal. Agent Sign cannot do that: with no key in any slot,
+    /// the ssh-agent cannot load the YubiKey, so nothing checks the PIN before the change.
+    public static func firstKeyCommand(_ slot: KeyNames.YubiKeySlot) -> String {
+        "ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS \(slot.slot) yk.pem"
+            + " && ykman piv certificates generate --subject \"\(certificateSubject(slot))\" \(slot.slot) yk.pem"
+    }
+
     /// Why Touch ID cannot be used, and what to do. `errorCode`: as above.
     public static func touchIDProblem(_ errorCode: Int?) -> String {
         switch errorCode {

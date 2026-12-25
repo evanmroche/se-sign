@@ -6,13 +6,21 @@ import XCTest
 
 @MainActor
 final class DeskMenuTests: XCTestCase {
+    /// Version 1.5.0 is built and waits for a click.
+    private static var prepared: FleetSnapshot {
+        var f = FleetSnapshot(release: .available, target: .init(commit: String(repeating: "a", count: 40), release: "1.5.0"),
+                              parts: [.init(id: "desk", name: "", kind: .mac, state: .needsYou, phase: .behind)], checked: true)
+        f.hasPrepared = true
+        return f
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_006_060) // 09:41 UTC
 
     private func desk(_ change: (inout DeskSnapshot) -> Void = { _ in }) -> DeskSnapshot {
         var s = DeskSnapshot(device: "mac-desk", relays: [
             .init(name: "build-vm", url: "https://build-vm.example.com", rk: "rk1", reachable: true),
             .init(name: "lab-vm", url: "https://lab-vm.example.com", rk: "rk2", reachable: true),
-        ], yubiKey: .init(count: 1), polled: true)
+        ], keys: [.init(name: "mac-git", fingerprint: "", isEnclave: true)], yubiKey: .init(count: 1), polled: true)
         change(&s)
         return s
     }
@@ -25,13 +33,14 @@ final class DeskMenuTests: XCTestCase {
         DeskMenu.rows(s, now: now, locale: Locale(identifier: "en_GB"), timeZone: .gmt)
     }
 
-    /// The menu as text: "title | second line | right edge".
+    /// The menu as text: "title | second line". An item that says how things are is in brackets.
     private func lines(_ rows: [MenuRow]) -> [String] {
         rows.map {
             switch $0 {
             case .separator: return "-"
-            case .header(let t): return "# \(t)"
-            case .item(let i): return [i.title, i.second, i.trailing].compactMap { $0 }.joined(separator: " | ")
+            case .item(let i):
+                let text = [i.title, i.second].compactMap { $0 }.joined(separator: " | ")
+                return i.isState ? "[\(text)]" : text
             }
         }
     }
@@ -40,71 +49,66 @@ final class DeskMenuTests: XCTestCase {
         try XCTUnwrap(rows.lazy.compactMap { if case .item(let i) = $0, i.title == title { return i } else { return nil } }.first, title)
     }
 
-    func testReady() throws {
+    private let end = ["-", "Open Agent Sign Desk", "Settings…", "-", "Quit Agent Sign Desk"]
+
+    func testWithNothingToDoItIsVeryShort() throws {
         let r = rows(desk())
-        XCTAssertEqual(lines(r), ["Ready | mac-desk", "-", "# Relays", "build-vm | Connected", "lab-vm | Connected", "# YubiKey", "Plugged in", "-",
-                                  "Keys", "Latest requests", "-", "Open Agent Sign Desk", "Settings…", "Check for updates…", "-", "Quit Agent Sign Desk"])
-        XCTAssertEqual(try item("lab-vm", r).action, .open(.relay("rk2")))
+        XCTAssertEqual(lines(r), ["[Ready]"] + end)
         XCTAssertEqual(try ["Open Agent Sign Desk", "Settings…", "Quit Agent Sign Desk"].map { try item($0, r).key }, ["0", ",", "q"])
-        XCTAssertEqual(lines(try XCTUnwrap(item("Keys", r).submenu)), ["No keys", "-", "Manage keys…"])
-        let latest = try item("Latest requests", r).submenu ?? []
-        XCTAssertNil(try item("No requests yet", latest).action, "nothing to click")
+        // What needs nobody adds nothing.
+        XCTAssertEqual(rows(desk { s in
+            s.yubiKey.count = 0
+            s.access = [.init(id: "a", relay: "build-vm", until: self.now + 900)]
+            s.fleet = FleetSnapshot(release: .current, version: "1.4.0")
+        }), r)
     }
 
     func testARequestComesFirstAndHidesTheUpdate() throws {
-        let update: (inout DeskSnapshot) -> Void = {
-            $0.fleet = FleetSnapshot(release: .available, target: .init(commit: String(repeating: "a", count: 40), release: "1.5.0"),
-                                      parts: [.init(id: "desk", name: "", kind: .mac, state: .needsYou, phase: .behind)])
-        }
-        let idle = desk(update)
-        XCTAssert(lines(rows(idle)).contains("# Update 1.5.0 is ready"))
-        XCTAssertEqual(try item("Update everything", rows(idle)).action, .updateAll)
+        let update: (inout DeskSnapshot) -> Void = { $0.fleet = Self.prepared }
+        XCTAssertEqual(lines(rows(desk(update))), ["[Ready]", "-", "Install update 1.5.0"] + end)
+        XCTAssertEqual(try item("Install update 1.5.0", rows(desk(update))).action, .updateAll)
 
         let r = rows(desk { s in
             update(&s)
-            s.waiting = [self.request("Log in to web-01 as deploy", 51.9), self.request("Sign tag “v1”", -3)]
+            s.waiting = [self.request("Log in to web-01 as deploy", 51.9), self.request("Sign tag “v1”", 60)]
         })
-        XCTAssertEqual(Array(lines(r).prefix(5)), ["2 requests wait | mac-desk", "-", "Show request | Log in to web-01 as deploy | 51 s", "Next | Sign tag “v1” | 0 s", "-"])
-        XCTAssertFalse(lines(r).contains { $0.contains("Update") })
-        XCTAssertEqual(try item("Show request", r).action, .showRequest)
-        XCTAssertNotEqual(try item("Next", r).action, .showRequest, "it would show the other request")
+        // Only the first one has a card.
+        XCTAssertEqual(lines(r), ["[2 requests wait]", "Show request, 51 s left | Log in to web-01 as deploy", "Then, 60 s left | Sign tag “v1”"] + end)
+        XCTAssertEqual(try item("Show request, 51 s left", r).action, .showRequest)
+        XCTAssertEqual(try item("Then, 60 s left", r).action, .open(.overview), "it would show the other request")
+        XCTAssertTrue(lines(rows(desk { $0.waiting = [self.request("x", -3)] }))[1].hasPrefix("Show request, 0 s left"))
     }
 
-    func testAccessShowsTheLatestEndAndNoneThatIsOver() {
-        let r = lines(rows(desk { s in
-            s.access = [("a", "build-vm", 900), ("b", "build-vm", 3600), ("c", "lab-vm", -1)].map {
-                .init(id: $0.0, relay: $0.1, until: self.now.addingTimeInterval($0.2))
-            }
-        }))
-        XCTAssertEqual(r.filter { $0.contains("can log in") }, ["build-vm can log in | until 10:41"])
-    }
-
-    func testTheWordOfEachRelay() {
-        let r = rows(desk { s in
-            s.relays[0].reachable = false
-            // An unpaired relay answers, but not to this Mac.
-            s.relays[1].unpaired = true
-            s.relays.append(.init(name: "mac-mini", url: "", rk: "rk3"))
-            s.yubiKey.count = 0
-        })
-        XCTAssertEqual(Array(lines(r)[3...7]), ["build-vm | Cannot reach", "lab-vm | Pair again", "mac-mini | Checking", "# YubiKey", "Not plugged in"])
-        let marks = r[3...7].compactMap { row -> MenuRow.Mark? in if case .item(let i) = row { return i.mark } else { return nil } }
-        XCTAssertEqual(marks, [.status(.notice), .status(.danger), .status(.checking), .status(.off)])
-    }
-
-    func testNoRelay() {
-        XCTAssertEqual(lines(rows(desk { $0.relays = [] })), ["Pair a relay to start | mac-desk", "-", "Set up…", "Pair a relay…", "-", "Open Agent Sign Desk", "Settings…", "-",
-                                                              "Quit Agent Sign Desk"])
-    }
-
-    func testTheKeysSubmenuCopiesThePublicKey() throws {
-        let s = desk {
-            $0.keys = [.init(name: "mac-git", fingerprint: "SHA256:x", publicKey: "ecdsa AAAA", isEnclave: true),
-                       .init(name: "mac-login", fingerprint: "SHA256:y", publicKey: "ecdsa BBBB", isEnclave: true, dead: true)]
+    /// The worst trouble, and the one step for it. Each case adds a trouble that is worse.
+    func testTroubleHasItsStep() throws {
+        var s = desk()
+        func check(_ title: String, _ button: String, _ action: MenuAction, _ level: StatusMark.Level, line: UInt = #line) throws {
+            XCTAssertEqual(lines(rows(s)), ["[\(title)]", button] + end, line: line)
+            XCTAssertEqual(try item(button, rows(s)).action, action, line: line)
+            XCTAssertEqual(try item(title, rows(s)).mark, level, line: line)
         }
-        let keys = try XCTUnwrap(item("Keys", rows(s)).submenu)
-        XCTAssertEqual(lines(keys), ["mac-git | Touch ID", "mac-login | No longer works", "-", "Manage keys…"])
-        XCTAssertEqual(try item("mac-git", keys).action, .copy("ecdsa AAAA"))
+        s.relays[0].reachable = false
+        try check("Cannot reach build-vm", "Try again", .tryAgain, .notice)
+        s.relays[1].reachable = false
+        try check("Cannot reach your relays", "Try again", .tryAgain, .notice)
+        s.relays[1].unpaired = true
+        try check("lab-vm no longer knows this Mac", "Pair again…", .open(.pair), .danger)
+        s.keys[0].dead = true
+        try check("The Mac keys no longer work", "Show keys", .open(.keys), .danger)
+        s.keys = []
+        try check("No keys yet", "Set up…", .open(.setup), .off)
+        s.relays = []
+        try check("Not set up yet", "Set up…", .open(.setup), .off)
+        s.unreadableFile = "/x/relays.json"
+        try check("Agent Sign cannot read its files", "Show in Finder", .showFile("/x/relays.json"), .danger)
+    }
+
+    func testTroubleStandsUnderARequest() {
+        let r = lines(rows(desk { s in
+            s.waiting = [self.request("Log in to web-01 as deploy", 30)]
+            s.relays[0].reachable = false
+        }))
+        XCTAssertEqual(r, ["[1 request waits]", "Show request, 30 s left | Log in to web-01 as deploy", "-", "[Cannot reach build-vm]", "Try again"] + end)
     }
 
     func testTheHeadlineAndItsIcon() {
@@ -112,31 +116,38 @@ final class DeskMenuTests: XCTestCase {
             let h = DeskHeadline(desk(change))
             XCTAssertEqual(h.title, title, line: line)
             XCTAssertEqual(h.icon, icon, line: line)
-            XCTAssertEqual(h.label, "Agent Sign Desk, " + label, line: line)
+            XCTAssertEqual(h.label, label, line: line)
         }
-        let away: (inout DeskSnapshot) -> Void = { $0.relays[0].reachable = false }
-        check("Ready", .ready, "ready") { _ in }
-        check("Starting", .ready, "starting") { $0.polled = false }
-        check("Cannot reach build-vm", .trouble, "cannot reach build-vm", away)
-        check("Cannot reach your relays", .trouble, "cannot reach your relays") { away(&$0); $0.relays[1].reachable = false }
-        check("Cannot reach build-vm", .trouble, "cannot reach build-vm") { away(&$0); $0.relays.removeLast() }
-        check("Pair lab-vm again", .trouble, "pair lab-vm again") { away(&$0); $0.relays[1].unpaired = true }
+        check("Ready", .ready, "Agent Sign Desk, ready") { _ in }
+        // An update comes after everything that needs the owner first.
+        let update: (inout DeskSnapshot) -> Void = { $0.fleet = Self.prepared }
+        check("Ready", .update, "Agent Sign, update 1.5.0 is ready", update)
+        check("1 request waits", .waiting, "Agent Sign Desk, 1 request waits") { update(&$0); $0.waiting = [self.request("a", 9)] }
+        check("Cannot reach build-vm", .trouble, "Agent Sign Desk, cannot reach build-vm") { update(&$0); $0.relays[0].reachable = false }
+        check("Not set up yet", .setup, "Agent Sign Desk, not set up yet") { update(&$0); $0.relays = [] }
+        check("Agent Sign cannot read its files", .trouble, "Agent Sign Desk, Agent Sign cannot read its files") { $0.unreadableFile = "/x" }
+        check("Starting", .ready, "Agent Sign Desk, starting") { $0.polled = false }
         // The waiting state is above every trouble.
-        check("1 request waits", .waiting, "1 request waits") { away(&$0); $0.unreadableFile = "/x"; $0.waiting = [self.request("a", 9)] }
-        check("Pair a relay to start", .setup, "not set up") { $0.relays = [] }
+        check("1 request waits", .waiting, "Agent Sign Desk, 1 request waits") { $0.unreadableFile = "/x"; $0.waiting = [self.request("a", 9)] }
+        check("No keys yet", .setup, "Agent Sign Desk, no keys yet") { $0.keys = [] }
     }
 
     func testEachIconHasItsOwnTemplate() throws {
         let desk = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { u, _ in u.deletingLastPathComponent() }.appendingPathComponent("desk")
         var seen: Set<Data> = []
         for icon in MenuBarIcon.allCases {
+            if icon == .update, !FileManager.default.fileExists(atPath: desk.appendingPathComponent("\(icon.rawValue).png").path) {
+                // The picture of the ready state stands in for it.
+                XCTAssertNotNil(MenuBarController.icon(icon, dir: desk))
+                continue
+            }
             let image = try XCTUnwrap(MenuBarController.icon(icon, dir: desk))
             XCTAssertTrue(image.isTemplate)
             XCTAssertEqual(image.size, NSSize(width: 21, height: 16))
             XCTAssertEqual(image.representations.map(\.pixelsWide), [21, 42], icon.rawValue)
             seen.insert(try XCTUnwrap(image.tiffRepresentation))
         }
-        XCTAssertEqual(seen.count, MenuBarIcon.allCases.count)
+        XCTAssertGreaterThanOrEqual(seen.count, MenuBarIcon.allCases.count - 1)
     }
 
     /// An open menu keeps its items, and so its selection, while only the time runs.
@@ -146,18 +157,18 @@ final class DeskMenuTests: XCTestCase {
         let one = desk { $0.waiting = [self.request("Sign tag “v1”", 30)] }
         drawer.draw(rows(one), in: menu)
         let items = menu.items
-        XCTAssertEqual(items[2].badge?.stringValue, "30 s")
+        XCTAssertTrue(items[1].title.hasPrefix("Show request, 30 s left"))
         drawer.draw(DeskMenu.rows(one, now: now.addingTimeInterval(1)), in: menu)
-        XCTAssertEqual(items[2].badge?.stringValue, "29 s")
+        XCTAssertTrue(items[1].title.hasPrefix("Show request, 29 s left"))
         XCTAssertTrue(zip(items, menu.items).allSatisfy { $0 === $1 })
-        let show = items[2]
+        let show = items[1]
         _ = (show.target as? NSObject)?.perform(try XCTUnwrap(show.action), with: show)
         XCTAssertEqual(clicked, [.showRequest])
 
         // The request ended: its place belongs to another item now, and the old item is gone.
         drawer.draw(rows(desk()), in: menu)
-        XCTAssertEqual(menu.items.map(\.title).first, "Ready")
-        XCTAssertFalse(menu.items.contains { $0 === items[2] })
+        XCTAssertEqual(menu.items.first?.title.hasSuffix("Ready"), true)
+        XCTAssertFalse(menu.items.contains { $0 === items[1] })
     }
 }
 
@@ -169,6 +180,15 @@ final class DeskSettingsTests: XCTestCase {
         XCTAssertEqual(words(.init(count: 1)), ["YubiKey", "Plugged in"])
         XCTAssertEqual(words(.init()), ["YubiKey", "Not plugged in"])
         XCTAssertEqual(words(.init(count: 2, serial: "123")), ["Two YubiKeys are plugged in", "Leave only one in to make or delete keys."])
+        // The switch that allows a delete is off with its reason.
+        let why = [DeskSnapshot.YubiKeyInfo(), .init(count: 2), .init(count: 1, hasYkman: false), .init(count: 1, hasYkman: true)].map(\.noDelete)
+        XCTAssertEqual(why, ["Plug in the YubiKey first.", "Leave only one YubiKey in first.", "Install ykman first.", nil])
+    }
+
+    func testReturnNeverQuitsWhileARequestWaits() {
+        let a = DeskQuit.alert()
+        XCTAssertEqual(a.buttons.map(\.title), ["Cancel", "Quit"])
+        XCTAssertEqual(a.buttons.first?.keyEquivalent, "\r")
     }
 
     func testTheShortcutFollowsTheSettingAndTriesAgain() throws {

@@ -3,29 +3,12 @@ import Foundation
 /// Which program asked for a request, for a person who knows nothing about processes. All of it is
 /// from the names of the programs, and a program can give itself any name, so it is a claim.
 public struct Origin: Equatable, Codable, Sendable {
-    public enum Main: Equatable, Sendable {
-        /// `agent`: the usual name of a coding agent that we know.
-        case program(Claim, agent: String?)
-        /// Only shells and helpers. `inShell`: at least one of them is a shell.
-        case person(inShell: Bool)
-        case notKnown
-    }
-
-    public var kind: RequestKind
     /// The first one started the others.
     public var programs: [Claim]
-    public var relay: String
 
-    public init(_ programs: [Claim], for kind: RequestKind, relay: String) {
-        self.programs = programs
-        self.kind = kind
-        self.relay = relay
-    }
+    public init(_ programs: [Claim]) { self.programs = programs }
 
     // MARK: Names
-
-    /// The most characters of a name on one row.
-    static let maxName = 24
 
     /// The usual names of the coding agents. The name of the program must be one of these exactly.
     private static let agents = ["claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "cursor-agent": "Cursor", "aider": "Aider",
@@ -57,64 +40,20 @@ public struct Origin: Equatable, Codable, Sendable {
         return others[n].map(Part.other)
     }
 
-    /// Cut in the middle: a name often ends in what tells it from another one.
-    static func short(_ name: String) -> String {
-        guard name.count > maxName else { return name }
-        let half = (maxName - 1) / 2
-        return "\(name.prefix(maxName - 1 - half))…\(name.suffix(half))"
-    }
-
     // MARK: The program that asked
 
-    /// A coding agent anywhere, else the first program that is no shell and no helper.
-    public static func of(_ programs: [Claim]) -> Main {
-        if programs.isEmpty { return .notKnown }
-        let parts = programs.map { ($0, part($0.text)) }
-        for case (let p, .agent(let name)?) in parts { return .program(p, agent: name) }
-        if let p = parts.first(where: { $0.1 == nil })?.0 { return .program(p, agent: nil) }
-        return .person(inShell: parts.contains { $0.1 == .shell })
+    /// The program that the card names. `isAgent`: a coding agent that we know, with its usual name.
+    public struct Main: Equatable, Sendable {
+        public var name: String
+        public var isAgent: Bool
     }
 
-    public var main: Main { Self.of(programs) }
-
-    /// "Claude Code". `whole`: a long name is not cut.
-    public func name(whole: Bool) -> String {
-        switch main {
-        case .program(let p, let agent): return agent ?? (whole ? p.text : Self.short(p.text))
-        case .person(let inShell): return inShell ? "A person or script in a shell" : "A person or script"
-        case .notKnown: return "Not known"
-        }
+    /// A coding agent anywhere, else the first program that is no shell and no helper. Nil: neither.
+    public var main: Main? {
+        let parts = programs.map { ($0, Self.part($0.text)) }
+        for case (_, .agent(let name)?) in parts { return Main(name: name, isAgent: true) }
+        return parts.first { $0.1 == nil }.map { Main(name: $0.0.text, isAgent: false) }
     }
-
-    /// "used git to make this commit".
-    public var did: String {
-        let parts = programs.map { Self.part($0.text) }
-        let git = parts.contains(.git) || parts.contains(.gitHelper)
-        switch kind {
-        case _ where programs.isEmpty: return "\(relay) did not say which program asked."
-        case .commit: return git ? "used git to make this commit" : "asked to sign this commit"
-        case .tag: return git ? "used git to make this tag" : "asked to sign this tag"
-        case .login: return parts.contains(.ssh) ? "used ssh to log in" : "asked to log in"
-        case .access: return "asked for SSH access"
-        case .unknown: return "sent this request"
-        }
-    }
-
-    /// True when a row does not show the whole name.
-    var isCut: Bool { name(whole: false) != name(whole: true) }
-
-    /// For VoiceOver, after "Reported:".
-    var spoken: String {
-        let name = name(whole: true)
-        switch main {
-        case .program: return "started by \(name), which \(did)."
-        case .person: return "started by \(name.prefix(1).lowercased() + name.dropFirst()), which \(did)."
-        case .notKnown: return did
-        }
-    }
-
-    /// For a copy and an export: "Claude Code (claude, bash, git, agent-sign-git)".
-    var text: String { programs.isEmpty ? name(whole: true) : "\(name(whole: true)) (\(programs.map(\.text).joined(separator: ", ")))" }
 
     // MARK: The steps
 

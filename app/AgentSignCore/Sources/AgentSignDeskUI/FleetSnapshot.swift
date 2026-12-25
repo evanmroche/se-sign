@@ -22,6 +22,11 @@ public struct FleetSnapshot: Equatable {
     public var otherDevices: [OtherDevice]
     /// They can be true beside any release phase.
     public var notes: Set<FleetNote>
+    /// "Check for updates automatically".
+    public var checksByItself = true
+    /// This Mac's next version is built and waits for a click, or it is being built for that.
+    public var hasPrepared = false
+    public var isPreparing = false
     /// A check or an install runs on this Mac.
     public var busy: Bool
     /// The update began: automatic updates are on, the owner clicked, or a part works.
@@ -58,6 +63,14 @@ public struct FleetSnapshot: Equatable {
         self.rawProblem = rawProblem
         self.newerRelay = newerRelay
         self.phone = phone
+    }
+
+    /// The version that one click installs now, for example "1.4.0". nil: there is none, it still gets ready, or
+    /// the update starts by itself.
+    public var readyUpdate: String? {
+        guard let target, checked, canUpdate, !started, release != .refused, release != .rewritten, parts.contains(where: { $0.phase == .behind }),
+              hasPrepared || parts.contains(where: { $0.kind == .mac && $0.state == .current }) else { return nil }
+        return target.release
     }
 
     public var canUpdate: Bool { release != .unavailable && release != .noSigners }
@@ -192,6 +205,8 @@ public struct PartSnapshot: Equatable, Identifiable {
     public var unpaired = false
     public var lastAnswer: Date?
     public var trouble: String?
+    /// Since when it does not answer well.
+    public var troubleSince: Date?
     /// The engine's own text, for the details only. It can hold words of a relay: never build a
     /// title, a button, or a command from it.
     public var rawReason: String

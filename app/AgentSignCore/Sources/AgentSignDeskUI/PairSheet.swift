@@ -49,7 +49,7 @@ struct PairSheet: View {
                         CommandRow("sudo agent-sign pair")
                     }
                 }
-                FormField("Pairing link. It works for 10 minutes.", text: $text, mono: true).disabled(isPairing)
+                FormField("Pairing link", text: $text, mono: true).disabled(isPairing)
                     .onChange(of: text) { hasError = false }
                 form
             }
@@ -94,7 +94,7 @@ private struct PairedEnd: View {
 
     var body: some View {
         let name = paired.relay.name
-        SheetEnd(Words(.ok, "\(name) is paired", isFirst ? "One thing is left: your servers must accept the new keys." : "Requests from it now come to this Mac."), close: close) {
+        SheetEnd(Words(.ok, "\(name) is paired", isFirst ? "One thing is left: your servers must accept the new keys." : nil), close: close) {
             if paired.notice != nil {
                 FieldNote(CardText.trouble(.relayIsNewer, relay: name, .mac).fact)
             }

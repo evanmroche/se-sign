@@ -9,6 +9,7 @@ extension AppModel {
 
     /// A tap on a banner, or a link on the notification card.
     func open(rid: String, rk: String, page: Store.Page) {
+        endDemo()
         guard let relay = Store.relay(rk: rk) else { return sayNotPaired() }
         if page == .unexpected { return path = [.unexpected(.request(rk: rk, rid: rid))] }
         show(RequestController(relay: relay, requestID: rid), page)
@@ -18,6 +19,7 @@ extension AppModel {
 
     /// A card never replaces the open one. It waits for it.
     private func show(_ c: RequestController, _ page: Store.Page) {
+        demoWasStopped = false
         c.canClose = true
         c.onFinished = { [weak self, weak c] in
             if let c { self?.finished(c) }
@@ -80,6 +82,7 @@ extension AppModel {
     // MARK: Pairing
 
     func openLink(_ url: URL) {
+        endDemo()
         do {
             let link = try PairingLink(url.absoluteString)
             // These two only wait for a link, and this is one.
@@ -105,7 +108,7 @@ extension AppModel {
             let done = try await engine.pair(link, transport: Keys.publicPoint(.transport))
             screens.show(.banners(done.relay, done.offer))
             // The setup has a last screen of its own.
-            if Store.setup?.isOpen != true { screens.show(.paired(done.relay, isFirst: engine.relays.count == 1)) }
+            if Store.setup?.isOpen != true { screens.show(.paired(done.relay)) }
             screens.close(AppSheet.pair(link).id)
             return nil
         } catch {

