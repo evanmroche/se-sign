@@ -37,7 +37,7 @@ struct HomeView: View {
             .sheet(item: Binding(get: { model.screens.sheet }, set: { if $0 == nil { model.closeSheet() } }),
                    onDismiss: { model.screens.closed() }) { s in
                 switch s {
-                case .card(let c, _): CardSheet(controller: c)
+                case .card(let c, let page): RequestSheet(controller: c, page: page)
                 case .pair(let link): PairSheet(link: link).presentationDetents([.medium, .large])
                 case .banners(let relay, let offer): BannerSheet(relay: relay, offer: offer).presentationDetents([.medium, .large])
                 case .newKey: NewKeySheet()
@@ -77,7 +77,7 @@ struct HomeView: View {
     private func statusHeader(_ home: HomeSnapshot) -> some View {
         let status = home.status
         return HStack(alignment: .top, spacing: 14) {
-            AppTile(size: 44)
+            AgentSignTile(size: 44)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     if let mark = StatusMark.Level(status.tone) { StatusMark(mark, in: .title) }
@@ -306,7 +306,7 @@ struct PairSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                AppTile(size: 40)
+                AgentSignTile(size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Pair a relay").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     Text(link.name).font(.headline)
@@ -384,30 +384,5 @@ struct BannerSheet: View {
     private func answer(_ on: Bool) {
         model.closeSheet()
         Task { await model.setBanners(on, rk: relay.rk) }
-    }
-}
-
-/// The request card in a sheet that opens exactly as tall as the card, so Approve and Deny
-/// always show. It can still be dragged to full height.
-struct CardSheet: View {
-    @ObservedObject var controller: ApprovalController
-    @State private var height: CGFloat = 0
-    @State private var detent: PresentationDetent = .medium
-
-    var body: some View {
-        ScrollView {
-            ApprovalCard(model: controller) { h in
-                // The card's own padding leaves room for the drag indicator, so no extra space.
-                let fit = ceil(h)
-                guard abs(fit - height) > 1 else { return }
-                height = fit
-                // A sheet that the owner dragged to full height stays there.
-                if detent != .large { detent = .height(fit) }
-            }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents(height > 0 ? [.height(height), .large] : [.medium, .large], selection: $detent)
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Theme.background)
     }
 }

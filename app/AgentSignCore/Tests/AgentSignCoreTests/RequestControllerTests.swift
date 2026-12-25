@@ -189,6 +189,32 @@ final class RequestControllerTests: XCTestCase {
         c.card.footer.result.map { [$0.words.fact, $0.words.sentence].compactMap { $0 }.joined(separator: " | ") }
     }
 
+    // MARK: Under another sheet
+
+    func testACardUnderASheetDoesNotClose() async {
+        let c = await world.ready()
+        var closed = false
+        c.onFinished = { closed = true }
+        c.isCovered = true
+        world.reply = .success(world.ended("failed", "approved on mac-desk"))
+        await world.pass(8)
+        XCTAssertEqual(c.phase, .elsewhere(.approve, on: "mac-desk"))
+        XCTAssertFalse(closed)
+        c.isCovered = false
+        await world.pass(0.4)
+        XCTAssertTrue(closed)
+    }
+
+    func testTheButtonsWaitAgainAfterASheet() async {
+        let c = await world.ready()
+        XCTAssertEqual(c.phase, .ready)
+        c.isCovered = true
+        c.isCovered = false
+        XCTAssertEqual(c.phase, .notReady)
+        await world.pass(1.4)
+        XCTAssertEqual(c.phase, .ready)
+    }
+
     // MARK: The table
 
     enum Step { case approve, deny }
