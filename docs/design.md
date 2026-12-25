@@ -399,28 +399,35 @@ A pairing code stays usable after a `409`, and nothing changes.
 The app keeps two kinds of text apart. What the device checked or set itself stands on the card. What a
 program on the relay can change stands apart from it, under `Reported details`: the programs that led to the
 request, the command, the folder, the repo's remote, the host in the command, and the names of other
-devices. Under them the card says `A program on <relay> can change these.` This is so in the history and the
-help too. A reported detail can raise the risk level. It never lowers the level, and it never removes a
+devices. This is so in the history and the help too. A reported detail can raise the risk level. It never lowers the level, and it never removes a
 warning.
 
-The row **From** says who asks: `<user> on <relay>`, and `Signed with the key of <relay>` under it. It stands
+The row **From** says who asks: `<user> on <relay>`. The details add `Signed with the key of <relay>`. It stands
 with what the device checked, for two reasons. The device verified the signature of the relay over the
 answer. And the relay reads the user from the kernel (`SO_PEERCRED`), so the program that asks cannot change
 it. A relay that someone took over can still send another user. The user stands there only as a plain name:
 `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, at most 32 characters, with a `$` at the end or not. With any other
 name, the row has the relay alone, and the name is a reported detail.
 
-**Started by** says which program asked, and under it what the program did, for example `Claude Code` and
-`used git to make this commit`. The app picks the program from `chain`, which can have up to 32 names:
+The row **Agent** names the coding agent that asked. The app looks for one that it knows, anywhere in `chain`,
+which can have up to 32 names, and shows its usual name, for example `Claude Code`. Without a known agent, the
+row is **Program**, with the first program that is not a shell, `git`, `ssh`, a helper of Agent Sign, or a part
+of the system such as `sshd`, `sudo` or `tmux`. With none of these there is no row. The folder of the request
+stands under the name, but not when the row **Repo** says it already. The details have the row **Steps** with
+every program, the first one first. A program can choose its own name, so all of this is a reported detail.
 
-1. A coding agent that the app knows, anywhere in the chain. It gets its usual name.
-2. Else the first program that is not a shell, `git`, `ssh`, a helper of Agent Sign, or a part of the system
-   such as `sshd`, `sudo` or `tmux`. It shows with its own name.
-3. Else `A person or script in a shell`.
-4. With no chain, `Not known`.
+For a login, the row **Command** has the command that runs on the server. The app reads it from the command line
+of `ssh`. The relay sends that line with spaces between the arguments, so the app reads it only when there is
+one way to do so:
 
-The details have the row **Steps** with every program, the first one first. A program can choose its own name,
-so all of this is a reported detail.
+- The first word is `ssh`, and every option before the command is one that `ssh` has.
+- No option changes what runs: `-N`, `-s`, `-W`, `-O`, `-Q`, `-G`, `-V`, and `-o` with a command in it.
+- An `-o` has the form `name=value`, and its name is not one whose value can hold a space.
+- The user in the command line, if there is one, is the user in the signed login.
+- The relay did not cut the line at its limit.
+
+In all other cases there is no row, and the details have the whole line as **ssh command**. The row takes nothing
+away and raises no level. A line break in it shows as `↵`, because the shell reads it as the end of a command.
 
 The same code (`AgentSignCore`) runs the checks in the service extension (banner text), the content
 extension (card), the app (its request list), and the desk.
@@ -482,8 +489,8 @@ These warn:
 | **Unusual SSH service** | The service is not `ssh-connection` |
 
 A login with plain `publickey` does not name the host key in the signed data. This is normal for OpenSSH
-before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the card shows a
-gray **Host check** row and no warning.
+before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the details
+have a **Host check** row, and there is no warning.
 
 "Trusting a host key" says how the owner names a host.
 
@@ -505,15 +512,14 @@ gray **Host check** row and no warning.
    are fine. A U+FE0E or U+FE0F with no emoji before it is not refused, but it gets a warning row.
 
 The card says `Sign this commit` or `Sign this tag`. The subject or the tag name follows in quotes, so it
-cannot pass as a text of Agent Sign. The rows stand under `What you sign`. A gray line under them says that the
-agent chose the text, and that the device checked the file list against the hash. Without a list, it says why the
-card cannot show which files changed.
+cannot pass as a text of Agent Sign. The rows stand under `What you sign`.
 
 - **Commit:** the **Message**, the **Changes**, and the **Author**. **Parent** shows for a first commit and for a
   merge. The details show the parents, the tree and the committer in full, and the **Signed hash**: the SHA-512
   that the key signs.
 - **Changes** has the number of files and the first 5 paths, each with what happened to it, for example `Added`
-  or `Now executable`. **Show all** opens the rest. A long path loses its middle, never its end, and the details
+  or `Now executable`. Without a checked list it says `Not shown`, or `Not shown: too many changes`. **Show all**
+  opens the rest. A long path loses its middle, never its end, and the details
   show it in full.
 - **Tag:** the **Message**, the full object ID in **Points to**, and **Tagger**.
 - The message folds after 6 lines. With details on, or after **Show all**, all of it shows.
