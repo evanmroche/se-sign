@@ -240,12 +240,12 @@ public enum CardText {
         }
     }
 
-    /// "2 min", "15 min", "1 h".
+    /// "15 min", "1 h".
     public static func time(_ seconds: Int) -> String {
         seconds < 3600 ? "\(seconds / 60) min" : "\(seconds / 3600) h"
     }
 
-    /// "2 minutes", "1 hour", for VoiceOver.
+    /// "15 minutes", "1 hour", for VoiceOver.
     public static func spokenTime(_ seconds: Int) -> String {
         let (n, unit) = seconds < 3600 ? (seconds / 60, "minute") : (seconds / 3600, "hour")
         return "\(n) \(unit)\(n == 1 ? "" : "s")"
@@ -327,7 +327,7 @@ public enum CardText {
         case .git(let f)?: return [f.tag == nil ? "Sign this commit" : "Sign this tag"]
         case .access?:
             guard let s = v.time(picked: picked) else { return ["Let \(v.relayName) log in", "to your servers"] }
-            return ["Let \(v.relayName) log in", "to your servers for \(s < 15 * 60 ? spokenTime(s) : time(s))"]
+            return ["Let \(v.relayName) log in", "to your servers for \(time(s))"]
         case nil: return v.kind == .login ? ["Log in to a server"] : nil
         }
     }
@@ -630,7 +630,7 @@ public enum CardText {
     }
 
     /// The words after "Approved". `until`: the end time that was signed, as text.
-    static func approved(_ v: Review?, relay: String, time s: Int?, until: String?) -> Words {
+    static func approved(_ v: Review?, relay: String, until: String?) -> Words {
         switch v?.facts {
         case .login(let f)?:
             switch f.host {
@@ -640,15 +640,13 @@ public enum CardText {
             }
         case .git(let f)?: return Words(.ok, "Approved", f.tag == nil ? "The commit is signed." : "The tag is signed.")
         case .access?:
-            let effect = "New logins until then. Open sessions can stay longer."
-            if s == SSHCertCheck.oneTime { return Words(.ok, "Approved for 2 minutes", effect) }
-            return Words(.ok, until.map { "Approved until \($0)" } ?? "Approved", effect)
+            return Words(.ok, until.map { "Approved until \($0)" } ?? "Approved", "New logins until then. Open sessions can stay longer.")
         case nil: return Words(.ok, "Approved")
         }
     }
 
     /// The result line of a phase. Nil for a phase that shows the time and the buttons only.
-    static func result(_ p: RequestPhase, _ v: Review?, relay: String, timeLeft: Int, picked: Int?, until: String?,
+    static func result(_ p: RequestPhase, _ v: Review?, relay: String, timeLeft: Int, until: String?,
                        _ w: DeviceWords) -> Words? {
         let left = Self.timeLeft(timeLeft)
         switch p {
@@ -664,7 +662,7 @@ public enum CardText {
         case .waitingForOwner(.yubiKey): return Words(.plain, "Touch the YubiKey", left)
         case .sending(.approve): return Words(.busy, "Sending the signature")
         case .sending(.deny): return Words(.busy, "Sending your Deny")
-        case .approved: return approved(v, relay: relay, time: v?.time(picked: picked), until: until)
+        case .approved: return approved(v, relay: relay, until: until)
         case .denied: return Words(.gray, "Denied. Nothing was signed.")
         case .denyNotSent:
             let on = v?.claims.plainOthers.map { " on \($0)" } ?? ""

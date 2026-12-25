@@ -14,8 +14,8 @@ does not work with parts from the commit `eb6cf25` or earlier. The steps are in
 
 - `timeout_seconds` in the relay's config must be from 10 to 70.
 - A build needs Go 1.26.12. An older Go, from 1.21, can download it.
-- A **One time** approval gives a session of 15 minutes at most. `ONCE_MAX=900` in `session-cap.conf` and
-  `unlock.conf` sets this.
+- The Mac offers the same times for SSH access as the iPhone: 15 minutes, 1 hour, 4 hours, and 8 hours.
+  `ONCE_MAX` has no effect now. Remove it from `session-cap.conf` and `unlock.conf`.
 
 ### Security
 
@@ -35,8 +35,8 @@ does not work with parts from the commit `eb6cf25` or earlier. The steps are in
   text. It also warns about a host name that is already trusted with another key.
 - **Git card:** stricter rules for commits and tags. The card warns about extra headers, long
   subjects, and hidden characters, and shows the full object ID of a tag.
-- **Session cap:** it keeps only the first connection of a **One time** certificate. It finds logins on
-  dual-stack listeners and after a slow login. It reports a problem instead of a silent fallback.
+- **Session cap:** it finds logins on dual-stack listeners and after a slow login. It gives 15 minutes to
+  a certificate with a key ID that it cannot read. It reports a problem instead of a silent fallback.
 - **Desk:** a Mac key needs Touch ID, unless you add `--allow-password`. The desk stops after 2
   failed PIN tries in a row, over all requests. It respects `@revoked` in `known_hosts`.
 - **Updaters:** a release needs the release subject and a key that no later commit revoked. The

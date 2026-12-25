@@ -35,10 +35,9 @@ root. With the normal file, a session could add a key of its own and log in late
 1. The agent (or you) runs `agent-sign-unlock` on the relay machine.
 2. It makes an ephemeral Ed25519 key in `$XDG_RUNTIME_DIR` and runs `agent-sign cert`. The phone shows
    the request. You pick a time (15 minutes to 8 hours) and approve with Face ID. With `yk-ca`, Agent
-   Sign Desk shows the request, and you can also pick **One time**.
+   Sign Desk shows the request, with the same times.
 3. The phone signs an OpenSSH user certificate for the key with its `ssh-ca` key. The principal
-   is `agent-sign-<relay name>`. The key ID is `agent-sign <relay name> req=<id> until=<unix>`, with
-   ` once` after it for **One time**.
+   is `agent-sign-<relay name>`. The key ID is `agent-sign <relay name> req=<id> until=<unix>`.
    The relay checks the certificate before it hands it over.
 4. `agent-sign-unlock` opens a master connection with that key only (`IdentityAgent=none`), then
    deletes the key. `ControlPersist` is set to the window. Where a systemd user manager runs,
@@ -59,24 +58,12 @@ window.
 | Connection from the relay machine | Ends |
 |-----------------------------------|------|
 | With a certificate for a chosen time | At the certificate's end time |
-| The first one with a **One time** certificate | `ONCE_MAX` after it started (15 minutes by default) |
-| A later one with the same **One time** certificate | At the next run of the cap, within a minute |
+| With a certificate of the pinned CA, but a key ID that the cap cannot read (often a wrong `RELAY_NAME`) | After 15 minutes |
 | With the per-login key, when `LOGIN_FP_FILE` is set | After `LOGIN_MAX` (15 minutes by default) |
 | Any other | After `MAX_AGE` (4h05m by default) |
 | Every one | After `HARD_MAX`, 8h05m at most |
 
 The cap ends the SSH connection. A command that runs without a terminal can go on after that.
-
-### One time
-
-A **One time** certificate allows new logins for 2 minutes, because sshd has no single-use rule. The
-cap makes it one connection. `agent-sign-unlock` opens that connection as a master, so many
-`ssh server` commands can use it. The master closes 60 seconds after its last session ends, and at
-`ONCE_MAX` at the latest.
-
-`ONCE_MAX` is in `session-cap.conf` on the server and in `unlock.conf` on the relay machine. Keep
-both values the same. The shorter one ends the session. For longer work, pick a time window on the
-card.
 
 ## On the server
 

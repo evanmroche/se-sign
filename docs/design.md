@@ -973,7 +973,7 @@ perhaps a file signature or a login with its own key. Each one is a key name plu
 
 A `login` approval authorizes one SSH login. An
 `ssh-ca` approval authorizes SSH logins for a time the owner picks on the card (15 minutes,
-1 hour, 4 hours, or 8 hours, and 2 minutes on the desk). The phone signs an OpenSSH user certificate
+1 hour, 4 hours, or 8 hours). The phone signs an OpenSSH user certificate
 once, with Face ID, and **the server enforces the end time**. The VM cannot extend it. A session with root rights on
 the server can give itself lasting access, as after any root login.
 
@@ -999,11 +999,10 @@ of these are true:
 - It is a user certificate for the key in `data`. The paired key with that name signed it, and the
   signature verifies.
 - It names one principal: `agent-sign-<relay name>`.
-- Its key ID is `agent-sign <relay name> req=<this request> until=<valid before>`. A 2-minute
-  certificate has ` once` after that.
+- Its key ID is `agent-sign <relay name> req=<this request> until=<valid before>`, with nothing
+  after it.
 - It is valid now. It started at most 10 minutes ago.
-- It ends at most 8 hours 5 minutes from now. A 2-minute certificate ends at most 3 minutes from
-  now.
+- It ends at most 8 hours 5 minutes from now.
 - Its only extension is `permit-pty`, and it has no critical options.
 
 Otherwise `answer` gets `400`, and the request stays pending. The text is `bad certificate`, or one
@@ -1023,7 +1022,7 @@ The relay sends only the public key. The phone fills every other field itself
 | nonce | 32 random bytes |
 | serial | 8 random bytes |
 | certificate type | 1 (user) |
-| key ID | `agent-sign <relay name> req=<request id> until=<valid_before>`, and ` once` for a 2-minute certificate |
+| key ID | `agent-sign <relay name> req=<request id> until=<valid_before>` |
 | principals | one: `agent-sign-<relay name>`, from the phone's pinned pairing |
 | valid after | now minus 150 seconds, for a clock that runs a little ahead |
 | valid before | now plus the chosen time |
@@ -1054,24 +1053,9 @@ fingerprint there, so a comparison on that machine proves nothing.
   session cap (`contrib/host/agent-sign-session-cap`) ends each connection at its certificate's
   `until=` time. It reads that time from sshd's `Accepted publickey` log line for the connection's
   client port. It trusts the time only when the line's CA fingerprint is a pinned CA key (`ssh-ca`,
-  `yk-ca`). Connections without such a line keep the 4h05m cap (`MAX_AGE`). No connection outlives
-  8h05m.
+  `yk-ca`). Connections without such a line keep the 4h05m cap (`MAX_AGE`). A certificate of a pinned
+  CA with a key ID that the cap cannot read gets 15 minutes. No connection outlives 8h05m.
 - The cap ends the SSH connection. A command that runs without a terminal can go on after that.
-
-### Access for 2 minutes
-
-The desk's card for `yk-ca` offers **2 min** first. That certificate ends 2 minutes after it is made, and
-its key ID ends in ` once`. The session cap reads this mark.
-
-- sshd has no single-use rule. So the certificate itself allows new logins for 2 minutes, and more
-  than one. The card says `for 2 minutes`, never "one time".
-- The server's session cap makes it one connection. Only the first connection with that `req=` ID
-  stays. The cap ends each later one at its next run, which is within a minute.
-- The first connection ends `ONCE_MAX` after it started, 15 minutes by default.
-- The unlock helper closes its master 60 seconds after the last session ends, and at `ONCE_MAX` at
-  the latest. `ONCE_MAX` is in `session-cap.conf` and in `unlock.conf`. Keep both values the same.
-- On a server without the session cap, only the unlock helper on the relay machine ends the
-  connection. sshd checks a certificate only at login.
 
 ### The client
 
@@ -1150,7 +1134,7 @@ device that holds the requested key.
 - **Approve** signs once. When the signature fails, the card comes back, says why, and needs a new
   **Approve**. After **Approve**, a small panel names the request until its end.
 - For `yk-ca` the desk builds the certificate as the phone does (table above), for the time picked
-  on the card. The ssh-agent signs its bytes with the 9d key. See "Access for 2 minutes".
+  on the card. The ssh-agent signs its bytes with the 9d key.
 
 ## Picking the signer by presence
 

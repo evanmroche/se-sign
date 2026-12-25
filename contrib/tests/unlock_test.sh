@@ -13,7 +13,7 @@ stub systemd-run <<J
 echo "\$*" >>"$T/timers"
 J
 printf '#!/bin/sh\nexit 0\n' | stub systemctl
-# The phone. DUR is the picked time, WAIT the delay, ONCE=once a one-time certificate.
+# The phone. DUR is the picked time, WAIT the delay, AFTER text at the end of the key ID.
 stub agent-sign <<J
 #!/bin/bash
 echo asked >>"$T/asked"
@@ -21,7 +21,7 @@ while [ \$# -gt 0 ]; do case "\$1" in -in) in=\$2 ;; -out) out=\$2 ;; esac; shif
 sleep "\${WAIT:-0}"
 [ -z "\${DENY:-}" ] || { echo "agent-sign: certificate refused or timed out" >&2; exit 1; }
 until=\$((\$(date +%s) + \${DUR:-900}))
-ssh-keygen -q -s "$T/ca" -I "agent-sign build-vm req=r\$\$ until=\$until\${ONCE:+ once}" -n agent-sign-build-vm \
+ssh-keygen -q -s "$T/ca" -I "agent-sign build-vm req=r\$\$ until=\$until\${AFTER:-}" -n agent-sign-build-vm \
   -V "-60s:+\${DUR:-900}s" -O clear -O permit-pty "\$in"
 [ "\$out" = "\${in%.pub}-cert.pub" ]
 J
@@ -64,6 +64,15 @@ eq "no connection" "$(logins)" 0
 has "with no master, ssh fails without a prompt" "$(on_server true)" "Permission denied"
 asked >/dev/null
 
+echo "== a key ID with more text after the end time"
+out=$(AFTER=" more" unlock); rc=$?
+eq "exit status" "$rc" 1
+has "says why" "$out" "the certificate has no usable end time"
+eq "no connection" "$(logins)" 0
+eq "no master" "$(masters)" 0
+eq "the key is gone" "$(find /tmp -maxdepth 1 -name 'agent-sign-unlock.*' -user "$me" | wc -l)" 0
+asked >/dev/null
+
 echo "== two unlocks at once"
 DUR=28800 WAIT=2 unlock >"$T/one" & a=$!
 sleep 0.5
@@ -96,17 +105,17 @@ eq "no second login" "$(($(logins) - before))" 1
 if [ -e "$T/timers" ]; then bad "a lock timer started for the other window"; else ok "no lock timer"; fi
 has "lock closes the master" "$(lock)" "^Locked"
 
-echo "== the one-time flow: one master, many sessions, and the server's cap"
+echo "== one master, many sessions, and the server's cap"
 copy "$contrib/host/agent-sign-session-cap"
 printf '#!/bin/sh\ncat "%s"\n' "$T/sshd.log" | stub journalctl
 echo "$CA_FP" >"$T/ca.fp"
 printf '%s\n' SRC=127.0.0.1 RELAY_NAME=build-vm "CA_FP_FILE=$T/ca.fp" "USER=$me" "PORT=$port" >"$T/cap.conf"
 before=$(logins)
 rm -f "$T/timers"
-out=$(ONCE=1 DUR=120 unlock); rc=$?
+out=$(DUR=900 unlock); rc=$?
 eq "exit status" "$rc" 0
-has "says how long" "$out" "^Unlocked for one session"
-has "the timer is ONCE_MAX, 900 s by default" "$(cat "$T/timers")" "--on-active=900s"
+has "says how long" "$out" "^Unlocked until"
+has "the timer ends with the certificate" "$(cat "$T/timers")" "--on-active=(900|89[0-9])s"
 for i in 1 2 3; do eq "session $i" "$(on_server echo "s$i")" "s$i"; done
 (on_server 'sleep 2; echo long' >"$T/long") & c=$!
 eq "a session beside another" "$(on_server echo beside)" beside

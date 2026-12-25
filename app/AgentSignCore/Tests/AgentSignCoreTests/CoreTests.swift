@@ -533,8 +533,7 @@ final class CertificateTests: XCTestCase {
         XCTAssertEqual(ok.durations, [900, 3600, 14400, 28800])
         XCTAssertEqual(ok.title, "SSH access for build-vm")
         XCTAssertEqual(Review.durationLabel(900), "15 min")
-        XCTAssertEqual(SSHCertCheck(keyName: "yk-ca").durations.first, SSHCertCheck.oneTime)
-        XCTAssertEqual(Review.durationLabel(SSHCertCheck.oneTime), "One time")
+        for name in ["yk-ca", "mac-ssh-ca", "ssh-ca-work"] { XCTAssertEqual(SSHCertCheck(keyName: name).durations, ok.durations, name) }
         if case .refused = review(Data("junk".utf8)).status {} else { XCTFail("junk was not refused") }
         // A certificate must never be certified again.
         let (cert, _) = try! build(subject: subjectEd25519())

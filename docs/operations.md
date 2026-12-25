@@ -697,7 +697,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | `no flock` | Install the package `util-linux` |
 | `ssh server` fails at once | There is no open window. Run `agent-sign-unlock`. |
 | `Permission denied (publickey)` after an approval | The `cert-authority` line is wrong: the key, `principals=`, or `from=`. Or the server's clock is wrong. |
-| A session ends early | A session from an approval for 2 minutes ends at `ONCE_MAX`. Pick a longer time for longer work, or raise the value in both files. |
+| A session ends after 15 minutes, but you picked a longer time | The cap cannot read the end time in the certificate. Set `RELAY_NAME` in `session-cap.conf` to the relay's name. |
 | `no Accepted line found` in the cap's output | Check `SSHD_UNIT`, sshd's `LogLevel` (`INFO` or higher), and the journal. Only `MAX_AGE` applies until then. |
 | `ca.fp has no CA fingerprint` | Pin the fingerprint again. See `contrib/README.md`. |
 

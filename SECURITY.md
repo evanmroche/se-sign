@@ -47,10 +47,9 @@ the steps.
 - **Root on the server ends the time limit.** A session with root rights, or full sudo, can stop the
   session cap or give itself lasting access. Use a target user with fewer rights where you can.
   After a root window, check `authorized_keys`, cron, and systemd units.
-- **Access for 2 minutes is not a single login.** sshd has no single-use rule. The certificate itself
-  allows new logins for 2 minutes. The session cap on the server keeps only the first connection, and ends
-  it after 15 minutes by default. It runs every minute, so another connection can live until its
-  next run. The cap ends the SSH connection. A command that runs without a terminal can go on.
+- **The session cap has limits.** sshd checks a certificate only at login, so an open session can outlive
+  it. The cap runs every minute, so a connection can live until its next run. The cap ends the SSH
+  connection. A command that runs without a terminal can go on.
 - **A git card shows the commit, not the diff.** Before approving a commit that changes something
   sensitive (an access policy, for example), read the diff on a trusted screen.
 - **A release subject is special.** Approve a commit that starts with `Agent Sign release: ` only when

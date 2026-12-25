@@ -74,10 +74,9 @@ public struct Review: Equatable {
         return .other(text)
     }
 
-    /// "One time", "15 min", "1 h", "4 h", "8 h".
+    /// "15 min", "1 h", "4 h", "8 h".
     public static func durationLabel(_ seconds: Int) -> String {
-        if seconds == SSHCertCheck.oneTime { return "One time" }
-        return seconds < 3600 ? "\(seconds / 60) min" : "\(seconds / 3600) h"
+        seconds < 3600 ? "\(seconds / 60) min" : "\(seconds / 3600) h"
     }
 
     public init(method: String, status: Status, kindLabel: String, icon: String, verb: String, title: String,

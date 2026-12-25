@@ -27,7 +27,6 @@ public struct TimePicker: View {
                     .accessibilityLabel(Text(verbatim: t.spoken))
                     .accessibilityAddTraits(t.isPicked ? .isSelected : [])
                     .accessibilityIdentifier("card.time.\(t.seconds)")
-                    .layoutValue(key: SharedRow.Share.self, value: t.seconds == SSHCertCheck.oneTime ? Theme.Size.firstTimeShare : 1)
             }
         }
         #if os(iOS)
@@ -48,34 +47,29 @@ public struct TimePicker: View {
     }
 }
 
-/// A row of views that share its width. The share does not depend on what is in them, so nothing
+/// A row of views with the same width. The width does not depend on what is in them, so nothing
 /// moves when one of them turns bold.
 struct SharedRow: Layout {
-    struct Share: LayoutValueKey { static let defaultValue: CGFloat = 1 }
     let gap: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        // Wide enough for each text in its own share.
-        let one = subviews.map { $0.sizeThatFits(.unspecified).width / $0[Share.self] }.max() ?? 0
-        let ideal = one * subviews.map { $0[Share.self] }.reduce(0, +) + gap * CGFloat(max(0, subviews.count - 1))
+        // Wide enough for the widest text in each place.
+        let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let ideal = widest * CGFloat(subviews.count) + gaps(subviews)
         let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: ideal, height: 0)).width
-        let height = zip(subviews, widths(width, subviews)).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0
-        return CGSize(width: width, height: height)
+        let one = share(width, subviews)
+        return CGSize(width: width, height: subviews.map { $0.sizeThatFits(.init(width: one, height: nil)).height }.max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        for (view, width) in zip(subviews, widths(bounds.width, subviews)) {
-            view.place(at: CGPoint(x: x, y: bounds.minY), proposal: .init(width: width, height: bounds.height))
-            x += width + gap
+        let one = share(bounds.width, subviews)
+        for (i, view) in subviews.enumerated() {
+            view.place(at: CGPoint(x: bounds.minX + CGFloat(i) * (one + gap), y: bounds.minY), proposal: .init(width: one, height: bounds.height))
         }
     }
 
-    private func widths(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat] {
-        let shares = subviews.map { $0[Share.self] }
-        let free = max(0, width - gap * CGFloat(max(0, subviews.count - 1)))
-        return shares.map { free * $0 / max(shares.reduce(0, +), 1) }
-    }
+    private func gaps(_ subviews: Subviews) -> CGFloat { gap * CGFloat(max(0, subviews.count - 1)) }
+    private func share(_ width: CGFloat, _ subviews: Subviews) -> CGFloat { max(0, width - gaps(subviews)) / CGFloat(max(1, subviews.count)) }
 }
 
 /// What the picked time means: the facts, or for a long time the notice with its switch. All forms

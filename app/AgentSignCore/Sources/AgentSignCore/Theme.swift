@@ -153,8 +153,6 @@ public enum Theme {
         public static let groupHeaderGap: CGFloat = 6
         public static let buttonGap: CGFloat = 10
         public static let timeButtonGap: CGFloat = 8
-        /// On the Mac "2 min" is wider than the other times: it is the one to pick.
-        public static let firstTimeShare: CGFloat = 1.45
         /// The least height of the part of the card that scrolls. With less room, everything
         /// between the header and the footer scrolls.
         public static let cardMiddle: CGFloat = 88

@@ -133,7 +133,7 @@ final class DeskCardControllerTests: XCTestCase {
 
     private func commit() -> Review { DeskSampleRequest.make().review }
 
-    /// 5 times on one card, as `yk-ca` gives them.
+    /// 4 times on one card, as `yk-ca` gives them.
     private func access() -> Review {
         var v = Review(method: "yk-ca", status: .approvable, kindLabel: "", icon: "", verb: "", title: "", rows: [], body: [], unknownHostKey: nil, relayName: "vm")
         v.kind = .access
@@ -235,8 +235,8 @@ final class DeskCardControllerTests: XCTestCase {
 
     func testAClickOnATimeHoldsApproveForASecond() {
         let c = make(access())
-        XCTAssertEqual(c.model.times.first { $0.isPicked }?.seconds, SSHCertCheck.oneTime)
-        click(c) { c.actions.pick(900) }
+        XCTAssertEqual(c.model.times.first { $0.isPicked }?.seconds, 900)
+        click(c) { c.actions.pick(3600) }
         XCTAssertFalse(c.model.approve!.isReady)
         XCTAssertTrue(c.model.footer.buttons.first { $0.action == .deny }!.isReady)
         wait(c, 0.9)
@@ -245,7 +245,7 @@ final class DeskCardControllerTests: XCTestCase {
         wait(c, 0.1)
         click(c) { c.press(.approve) }
         XCTAssertEqual(answers, [.approved])
-        XCTAssertEqual(c.picked, 900)
+        XCTAssertEqual(c.picked, 3600)
     }
 
     func testAClickOnTheEmptyCardTakesTheKeyboard() {
@@ -365,14 +365,14 @@ final class DeskCardControllerTests: XCTestCase {
         let c = make(access(), keyboard: true)
         c.key(.right)
         XCTAssertEqual(c.focus, .button(.deny), "not in the times")
-        while c.focus != .time(SSHCertCheck.oneTime) { c.key(.tab(back: false)) }
+        while c.focus != .time(900) { c.key(.tab(back: false)) }
         c.key(.left)
-        XCTAssertEqual(c.focus, .time(SSHCertCheck.oneTime))
-        c.key(.right)
         XCTAssertEqual(c.focus, .time(900))
+        c.key(.right)
+        XCTAssertEqual(c.focus, .time(3600))
         XCTAssertNil(c.picked, "only Space picks")
         c.key(.space)
-        XCTAssertEqual(c.picked, 900)
+        XCTAssertEqual(c.picked, 3600)
     }
 
     func testShowRequest() {
