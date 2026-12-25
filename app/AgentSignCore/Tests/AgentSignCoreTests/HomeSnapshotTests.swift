@@ -347,11 +347,12 @@ final class HomeSnapshotTests: XCTestCase {
             return RelayPageModel(h.relays[0], in: h)
         }
         var p = page { $0.relay.device = "phone" }
-        XCTAssertEqual(p.connection, StateLine(.ok, "Connected", "Last answer 2 s ago"))
+        XCTAssertEqual(p.connection, StateLine(.ok, "Connected", "Last answer 2\u{00A0}s ago"))
         XCTAssertEqual(p.keyList, StateLine(.ok, "Key list", "Up to date"))
         XCTAssertEqual(p.banners, StateLine(.ok, "Banners", "On, sent by vm"))
         XCTAssertNil(p.version)
         XCTAssertNil(p.footer)
+        XCTAssertEqual(p.facts[0].value, "vm.example.com")
         XCTAssertEqual(p.facts.map(\.label), ["Address", "Relay ID", "This iPhone is", "Paired"])
         p = page { $0.fault = Self.away }
         XCTAssertEqual(p.connection.text, "Last answer 07:59. The address did not answer. Is Tailscale or the VPN on?")
@@ -365,7 +366,7 @@ final class HomeSnapshotTests: XCTestCase {
 
         let banners: [(BannerState, String, RelayPageModel.BannerAction?)] = [
             (.off, "Off", .turnOn), (.notAsked, "Off", .turnOn), (.notPossible, "Not possible", nil),
-            (.noAddress, "Agent Sign sends it again.", .sendAddress), (.failing, "Requests still show in this app.", nil),
+            (.noAddress, "Agent Sign sends it again.", .sendAddress), (.failing, "Requests still show in this app.", .askToTurnOff),
         ]
         for (state, text, action) in banners {
             p = page { $0.banners = state }
@@ -394,16 +395,20 @@ final class HomeSnapshotTests: XCTestCase {
     func testTheKeyPage() {
         let h = Self.ready { $0.keys.signing = [Entry(key: .login)] }
         var p = KeyPageModel(h.keys.signing[0], publicKey: "line", fingerprint: "SHA256:x", home: h)
-        XCTAssertEqual(p.state, StateLine(.ok, "Works", "Face ID, only on this iPhone"))
+        XCTAssertEqual(p.state, StateLine(.ok, "Works"))
         XCTAssertFalse(p.protection.contains { $0.isBad })
         XCTAssertNotNil(p.deleteRefusal, "the last key")
         p = KeyPageModel(Entry(key: .git, protection: KeyProtection(inEnclave: false, canBeCopied: true, canSync: true, needs: .nothing)), publicKey: nil, fingerprint: nil, home: h)
         XCTAssertEqual(p.state.title, "Not protected")
+        XCTAssertNotNil(p.state.text)
+        XCTAssertTrue(p.canReplace)
         XCTAssertEqual(p.protection.filter(\.isBad).map(\.value), ["Not in the Secure Enclave", "Yes", "Nothing", "Can sync"])
         p = KeyPageModel(Entry(key: .git, isDead: true), publicKey: nil, fingerprint: nil, home: h)
         XCTAssertTrue(p.canReplace)
         p = KeyPageModel(Entry(key: .git, protection: nil), publicKey: nil, fingerprint: nil, home: h)
         XCTAssertEqual(p.state.title, "Missing")
+        XCTAssertTrue(p.canMake)
+        XCTAssertFalse(p.canReplace)
         XCTAssertEqual(p.protection.map(\.label), ["Name"])
     }
 

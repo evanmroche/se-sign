@@ -49,6 +49,9 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         public var unknownHostKey: String?
         /// How many requests this line stands for. Nil: one.
         public var count: Int?
+
+        /// The act in the history. After an approval of SSH access, the time is the main fact.
+        public var done: String { kind == .access ? granted.map { "Let \(relay) log in for \(CardText.time($0))" } ?? act : act }
     }
 
     public enum Content: Codable, Equatable, Sendable {
@@ -204,7 +207,7 @@ public extension CardText {
         case .request(let r):
             let key = withKey && r.result == .approved ? " with \(r.key)" : ""
             let more = r.count.map { ", \($0) requests in a minute" } ?? ""
-            return (r.act, "\(result(r.result))\(key), \(r.relay)\(more)")
+            return (r.done, "\(result(r.result))\(key), \(r.relay)\(more)")
         }
     }
 }

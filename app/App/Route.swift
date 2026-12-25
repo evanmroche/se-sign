@@ -10,18 +10,19 @@ enum Route: Hashable {
     case hosts
     /// A trusted host, by its name (`HostsModel.Row.id`).
     case host(String)
-    case renameHost(String)
     case history
     /// An entry of the history.
     case entry(UUID)
     /// The history of one relay, by its rk.
     case requests(String)
     case unexpected(Unexpected)
-    case settings, deviceName, versions, serverSetup
+    case settings, deviceName, versions
+    /// The list of the pages, and one of them.
+    case serverSetup, serverPage(ServerSetup.Topic)
+    /// Why a banner of this relay did not go out, by its rk.
+    case failingBanners(String)
     /// Every relay and its banners.
     case relays
-    /// `Set up a server`, open at one of its pages.
-    case serverSteps(Int)
     /// The keys that the owner puts on the servers and on GitHub, and the steps for one of them, by its raw name.
     case installKeys, installKey(String)
 
@@ -43,7 +44,6 @@ struct RoutePage: View {
         case .key(let name): KeyView(name: name)
         case .hosts: HostsView()
         case .host(let name): HostView(name: name)
-        case .renameHost(let name): RenameHostView(name: name)
         case .history: HistoryView()
         case .entry(let id): EntryView(id: id)
         case .requests(let rk): HistoryView(rk: rk)
@@ -52,8 +52,8 @@ struct RoutePage: View {
         case .deviceName: DeviceNameView()
         case .versions: VersionsView()
         case .serverSetup: ServerSetupView()
-        case .serverSteps(let page):
-            ServerSetupPages(setup: ServerSetup(relay: AppModel.shared.engine.relays.first?.name, accessKey: Keys.sshLine(.sshCA)), shown: page)
+        case .serverPage(let topic): ServerPageView(topic: topic)
+        case .failingBanners(let rk): FailingBannersView(rk: rk)
         case .installKeys: InstallKeysView()
         case .installKey(let name): InstallKeyView(name: name)
         case .relays: RelaysView()

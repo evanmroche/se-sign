@@ -40,7 +40,7 @@ public struct KeyInstall: Equatable, Identifiable {
             gitHub = URL(string: "https://github.com/settings/ssh/new")
         case .sshCA?:
             let from = relay ?? "your server"
-            let trust = ServerSetup(relay: relay, accessKey: line).pages[2].steps[0].commands[0].line
+            let trust = ServerSetup.trustLine(relay: relay, key: line)
             place = "Only for access without asking each time"
             why = "\(from) can then log in to another server for a time that you pick. Normal logins do not need this key."
             steps = [

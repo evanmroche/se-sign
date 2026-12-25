@@ -42,12 +42,10 @@ import SwiftUI
 /// The content of the sheet "Trust this host key", on both devices. On the iPhone the sheet around it
 /// has the title and Cancel, and scrolls. On the Mac everything is here. It never approves a request.
 public struct TrustForm: View {
-    @FocusState private var focus: Field?
     @State private var name: String
     @State private var pasted: String
     @State private var compares: Bool
     @State private var problem: String?
-    private enum Field { case name, pasted }
 
     private let key: HostKeyToTrust
     private let requestEnded: Bool
@@ -87,7 +85,7 @@ public struct TrustForm: View {
             }
             FactGroup(rows)
             VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-                field(Texts.field, $name, .name, mono: false)
+                FormField(Texts.field, text: $name, startsFocused: Self.isMac, isPlain: true, identifier: "trust.name")
                 underName
             }
             comparison
@@ -95,7 +93,7 @@ public struct TrustForm: View {
             buttons
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { focus = .name }
+        .onSubmit(submit)
         .onChange(of: name) { problem = nil }
     }
 
@@ -118,38 +116,21 @@ public struct TrustForm: View {
     @ViewBuilder private var comparison: some View {
         if compares {
             VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-                field(Texts.compareField, $pasted, .pasted, mono: true)
+                FormField(Texts.compareField, text: $pasted, mono: true, startsFocused: pasted.isEmpty, isPlain: true, identifier: "trust.fingerprint")
                 if let same = Texts.compare(pasted, with: key.fingerprint) { NoteLine(same) }
             }
         } else {
-            CardLink(text: Texts.compareLink, identifier: "trust.compare") {
-                compares = true
-                focus = .pasted
-            }
+            CardLink(text: Texts.compareLink, identifier: "trust.compare") { compares = true }
         }
     }
 
-    private func field(_ label: String, _ text: Binding<String>, _ me: Field, mono: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-        return VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-            NameText(label).textRole(.note).accessibilityHidden(true)
-            TextField("", text: text)
-                .textFieldStyle(.plain)
-                .textRole(.row, mono: mono)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .keyboardType(.asciiCapable)
-                #endif
-                .focused($focus, equals: me)
-                .onSubmit(submit)
-                .accessibilityLabel(Text(verbatim: label))
-                .accessibilityIdentifier(me == .name ? "trust.name" : "trust.fingerprint")
-                .padding(.horizontal, Theme.Space.s)
-                .frame(minHeight: Theme.Size.timeButton)
-                .background(Theme.cardSurface, in: shape)
-                .overlay(shape.strokeBorder(focus == me ? Theme.Ink.link : Theme.controlBorder, lineWidth: focus == me ? 2 : 1))
-        }
+    /// On the iPhone the keyboard would cover the key that the owner compares first.
+    private static var isMac: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
     }
 
     private var button: CardModel.Button {
@@ -169,7 +150,7 @@ public struct TrustForm: View {
             if button.look == .primary { save.mainButton().disabled(!mayTrust) } else { save.disabled(!mayTrust) }
         }
         #else
-        CardButton(button, identifier: "trust.save", action: submit)
+        SheetButton(button.text, button.look == .neutral ? .neutral : .primary, isReady: button.isReady, action: submit).accessibilityIdentifier("trust.save")
         #endif
     }
 

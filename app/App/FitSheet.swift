@@ -1,30 +1,37 @@
 import AgentSignCore
 import SwiftUI
 
-/// A sheet that opens as tall as its content. With large text it scrolls, and the owner can always drag it
-/// to full height. `title`: in the bar, with the buttons that the content puts there.
-struct FitSheet<Content: View>: View {
-    @State private var height: CGFloat = 0
+/// The frame of every sheet with a form or a card: as tall as its content, up to the full height, where the
+/// owner can always drag it. `title`: for the bar. Nil: no bar. The buttons in the bar come from the content.
+struct SheetFrame<Content: View>: View {
     @State private var bar: CGFloat = 0
     @State private var detent: PresentationDetent = .medium
     /// The content had no room, so full height was not the choice of the owner.
     @State private var isForced = false
     private let title: String?
-    private let content: Content
+    private let height: CGFloat
+    private let limit: CGFloat
+    private let content: (_ bar: CGFloat) -> Content
 
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+    /// `height`: what the content wants. 0: not known yet. `limit`: a higher one opens at full height.
+    /// `content`: gets the height of the bar.
+    init(_ title: String?, height: CGFloat, limit: CGFloat = UIScreen.main.bounds.height * 0.8, @ViewBuilder content: @escaping (_ bar: CGFloat) -> Content) {
         self.title = title
-        self.content = content()
+        self.height = height
+        self.limit = limit
+        self.content = content
     }
 
     var body: some View {
         Group {
             if let title {
-                NavigationStack { page.navigationTitle(title).navigationBarTitleDisplayMode(.inline) }
+                NavigationStack { page.navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline) }
             } else {
                 page
             }
         }
+        // Also for the buttons in the bar.
+        .tint(Theme.Ink.link)
         .presentationDetents(height == 0 ? [.medium, .large] : fits ? [.height(fit), .large] : [.large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.cardPage)
@@ -40,20 +47,38 @@ struct FitSheet<Content: View>: View {
 
     private var fit: CGFloat { height + bar }
     /// A taller sheet than the screen would end over the lower edge.
-    private var fits: Bool { fit < UIScreen.main.bounds.height * 0.8 }
+    private var fits: Bool { fit < limit }
 
     private var page: some View {
-        ScrollView {
-            content
-                .padding(.horizontal, Theme.Space.l)
-                .padding(.top, title == nil ? Theme.Space.xl + Theme.Space.m : Theme.Space.s)
-                .padding(.bottom, Theme.Space.l)
-                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height = $0 }
+        content(bar)
+            .background(Theme.cardPage)
+            .onGeometryChange(for: CGFloat.self) { ceil($0.safeAreaInsets.top) } action: { bar = $0 }
+    }
+}
+
+/// A sheet with a form. With large text it scrolls.
+struct FitSheet<Content: View>: View {
+    @State private var height: CGFloat = 0
+    private let title: String?
+    private let content: Content
+
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        SheetFrame(title, height: height) { _ in
+            ScrollView {
+                content
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.top, title == nil ? Theme.Space.xl + Theme.Space.m : Theme.Space.s)
+                    .padding(.bottom, Theme.Space.l)
+                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDismissesKeyboard(.interactively)
-        .background(Theme.cardPage)
-        .onGeometryChange(for: CGFloat.self) { ceil($0.safeAreaInsets.top) } action: { bar = $0 }
     }
 }
 
@@ -76,9 +101,13 @@ struct NoticePage: View {
                 }
                 .tint(Theme.Ink.link)
             }
-            VStack(spacing: Theme.Space.s) {
-                if let button { SheetButton(button, action: run) }
-                SheetButton("Close", .neutral, action: close)
+            if let button {
+                VStack(spacing: Theme.Space.s) {
+                    SheetButton(button, action: run)
+                    SheetButton("Close", .neutral, action: close)
+                }
+            } else {
+                SheetButton("Done", action: close)
             }
         }
     }

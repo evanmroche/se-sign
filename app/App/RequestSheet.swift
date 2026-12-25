@@ -27,7 +27,7 @@ struct RequestSheet: View {
             openTrust()
         }
         .sheet(item: $key, onDismiss: { controller.isCovered = false }) { k in
-            TrustSheet(key: k, requestEnded: controller.phase.isEnd) { try controller.trustHost(as: $0) }
+            TrustSheet(key: k, requestEnded: controller.phase.isEnd) { try controller.trustHost(as: $0) } close: { key = nil }
         }
     }
 
@@ -41,7 +41,6 @@ struct RequestSheet: View {
 /// `Close`, and a card under it, in a sheet that is as high as both.
 struct CardSheetPage<Card: View>: View {
     @State private var height: CGFloat = 0
-    @State private var detent: PresentationDetent = .medium
     var room: CGFloat = Self.largest
     /// From `Close` to the card. The real card brings its own margin, which is more than enough.
     var gap: CGFloat = -Theme.Space.s
@@ -50,30 +49,19 @@ struct CardSheetPage<Card: View>: View {
     @ViewBuilder let card: (CGFloat, @escaping (CGFloat) -> Void) -> Card
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button("Close", action: close)
-                .textRole(.row, color: Theme.Ink.link)
-                .frame(minHeight: Theme.Size.hitArea)
-                .padding(.top, Theme.Space.m)
-                .padding(.horizontal, Theme.Size.cardPadding)
-                .accessibilityIdentifier("sheet.close")
+        SheetFrame("", height: height, limit: room + 1) { bar in
             card(room - bar, fit)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, gap)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Close", action: close).accessibilityIdentifier("sheet.close") }
+                }
         }
-        .presentationDetents(height > 0 ? [.height(height), .large] : [.medium, .large], selection: $detent)
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Theme.cardPage)
     }
 
-    private var bar: CGFloat { Theme.Size.hitArea + Theme.Space.m + gap }
-
     private func fit(_ card: CGFloat) {
-        let new = ceil(card) + bar
-        guard abs(new - height) > 1 else { return }
-        height = new
-        // A sheet that the owner dragged to full height stays there.
-        if detent != .large { detent = .height(new) }
+        let new = ceil(card) + gap
+        if abs(new - height) > 1 { height = new }
     }
 
     /// The screen without its safe areas and the gap over a sheet of full height.

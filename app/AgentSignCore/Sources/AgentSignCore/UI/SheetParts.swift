@@ -11,9 +11,15 @@ public struct FormField: View {
     private let mono: Bool
     private let isSecret: Bool
     private let prompt: String
+    private let startsFocused: Bool
+    private let isPlain: Bool
+    private let identifier: String
 
     /// `isSecret`: for a PIN. It shows dots. `prompt`: gray in the empty field.
-    public init(_ label: String, text: Binding<String>, mono: Bool = false, isSecret: Bool = false, prompt: String = "") {
+    /// `isPlain`: only letters of ASCII make sense in it.
+    public init(_ label: String, text: Binding<String>, mono: Bool = false, isSecret: Bool = false, prompt: String = "", startsFocused: Bool = false,
+                isPlain: Bool = false, identifier: String = "") {
+        (self.startsFocused, self.isPlain, self.identifier) = (startsFocused, isPlain, identifier)
         self.prompt = prompt
         self.label = label
         _text = text
@@ -31,9 +37,12 @@ public struct FormField: View {
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
+                .keyboardType(isPlain ? .asciiCapable : .default)
                 #endif
                 .focused($isFocused)
+                .onAppear { if startsFocused { isFocused = true } }
                 .accessibilityLabel(Text(verbatim: label))
+                .accessibilityIdentifier(identifier)
                 .padding(.horizontal, Theme.Space.m)
                 .frame(minHeight: Theme.Size.hitArea)
                 .background(Theme.surface, in: shape)

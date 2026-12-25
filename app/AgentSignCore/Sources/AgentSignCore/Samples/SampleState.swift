@@ -292,6 +292,7 @@ public struct SampleState: Equatable {
     home.notice.good iphone no
     home.notice.bad iphone no
     detail.relay iphone no
+    detail.relay.end iphone no
     detail.relay.off iphone no
     detail.relay.remove iphone no
     detail.relay.removing iphone no
@@ -305,6 +306,7 @@ public struct SampleState: Equatable {
     detail.version.required iphone no
     detail.version.norelay iphone no
     detail.key iphone no
+    detail.key.end iphone no
     detail.key.dead iphone no
     detail.key.missing iphone no
     detail.key.unsafe iphone no
@@ -327,6 +329,9 @@ public struct SampleState: Equatable {
     detail.settings.name iphone no
     detail.settings.removeall iphone no
     detail.serversetup iphone no
+    detail.serversetup.relay iphone no
+    detail.serversetup.keys iphone no
+    detail.serversetup.access iphone no
     setup.step1 iphone no
     setup.step1.working iphone no
     setup.step1.failed iphone no
@@ -592,6 +597,7 @@ public struct SampleState: Equatable {
     detail.banners.none iphone no
     detail.banners.noaddress iphone no
     detail.banners.failing iphone no
+    detail.banners.failing.page iphone no
     detail.banners.change iphone no
     detail.banners.service iphone no
     home.nobanners iphone no

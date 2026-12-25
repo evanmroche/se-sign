@@ -65,26 +65,15 @@ struct EntryView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
-    @State private var trusts: HostKeyToTrust?
     let id: UUID
 
     var body: some View {
         if let e = Store.entries.first(where: { $0.id == id }),
            let page = EntryPageModel(e, trusted: Set(Store.hosts.names.keys), time: ListTime(now: Date(), locale: locale, timeZone: timeZone)) {
             EntryPage(page: page, help: .unexpected(.entry(id)), details: CardText.export([e])) {
-                trusts = page.unknownHostKey.map {
-                    HostKeyToTrust(fingerprint: $0, relay: page.relay, claimed: page.claims.first { $0.label == "Host" }?.value, pins: Store.hosts.names)
-                }
-            }
-            .sheet(item: $trusts) { key in
-                FitSheet(CardText.Trust.title) {
-                    TrustForm(key, requestEnded: true) { name in
-                        do { try Store.trust(key.fingerprint, as: name, relay: key.relay) } catch { return "\(error)" }
-                        trusts = nil
-                        model.objectWillChange.send()
-                        return nil
-                    }
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { trusts = nil } } }
+                if let key = page.unknownHostKey {
+                    model.screens.show(.trust(HostKeyToTrust(fingerprint: key, relay: page.relay, claimed: page.claims.first { $0.label == "Host" }?.value,
+                                                             pins: Store.hosts.names)))
                 }
             }
         } else {
@@ -132,7 +121,7 @@ struct EntryPage: View {
             Section {
                 NavigationLink(value: help) { ListRow(lead: .symbol(.unknown), title: CardText.unexpectedLink) }
                 if page.unknownHostKey != nil, let trust {
-                    Button(action: trust) { ListRow(lead: .symbol(.trustedHost), title: CardText.trustLink, opens: true) }
+                    ActionRow(CardText.trustLink, .trustedHost, action: trust)
                 }
                 CopyDetailsRow(details: details)
             }

@@ -34,7 +34,7 @@ struct SetupView: View {
             Task { keyStep = await model.makeMissingKeys(quiet: true).map { .failed($0) } ?? .ready }
         case .openSettings: if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
         case .openNotices: model.perform(.openSettings)
-        case .install: model.path = [.serverSteps(0)]
+        case .install: model.path = [.serverPage(.relay)]
         case .scan: model.screens.show(.scan)
         case .paste: model.screens.show(.paste)
         case .banners:
@@ -427,7 +427,7 @@ struct SetupDonePage: View {
     private var tryIt: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             header("Then try it")
-            Button { open(.serverSteps(1)) } label: {
+            Button { open(.serverPage(.keys)) } label: {
                 ListRow(lead: .symbol(.commit), title: "Sign a test commit on \(relay)", opens: true).padding(Self.padding)
             }
             .buttonStyle(PressStyle())

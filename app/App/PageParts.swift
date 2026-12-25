@@ -7,20 +7,27 @@ import UIKit
 
 /// A list with the look and the title of every page.
 struct PageList<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
     let title: String
     var isInline = false
     @ViewBuilder let content: Content
 
     var body: some View {
-        List { content }
-            .listStyle(.insetGrouped)
-            // A list with no rows would be white.
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .contentMargins(.top, isInline ? Theme.Space.s : nil, for: .scrollContent)
-            .navigationTitle(Text(verbatim: title))
-            .navigationBarTitleDisplayMode(isInline ? .inline : .large)
-            .tint(Theme.Ink.link)
+        // iOS cuts a long title in the largest text, so the page draws it then.
+        let ownTitle = !isInline && size.isAccessibilitySize
+        List {
+            if ownTitle { BareSection { NameText(title).textRole(.pageTitle).accessibilityAddTraits(.isHeader) } }
+            content
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(Theme.Space.xl)
+        // A list with no rows would be white.
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .contentMargins(.top, isInline || ownTitle ? Theme.Space.s : Theme.Space.m, for: .scrollContent)
+        .navigationTitle(Text(verbatim: ownTitle ? "" : title))
+        .navigationBarTitleDisplayMode(isInline || ownTitle ? .inline : .large)
+        .tint(Theme.Ink.link)
     }
 }
 
@@ -178,12 +185,27 @@ struct StepRow: View {
                     if let lead = c.lead { NameText(lead).textRole(.value, color: Theme.Ink.secondary).padding(.top, Theme.Space.s) }
                     CommandRow(c.line, isInRow: true).padding(.top, c.lead == nil ? Theme.Space.s : Theme.Space.xs)
                 }
+                if !step.values.isEmpty { values.padding(.top, Theme.Space.s) }
                 if let button { SheetButton(button, action: action).padding(.top, Theme.Space.s) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, Theme.Space.xs)
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    }
+
+    /// What stands for what in the command.
+    private var values: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            ForEach(step.values) { v in
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: v.example).textRole(.note, mono: true, color: Theme.Ink.primary)
+                        .accessibilityLabel(Text(verbatim: v.example))
+                    NameText(v.meaning).textRole(.note)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 
     /// The first one is filled: start here.

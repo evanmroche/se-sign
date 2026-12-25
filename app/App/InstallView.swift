@@ -64,7 +64,7 @@ struct InstallKeyPage: View {
             }
             Section { ForEach(Array(install.steps.enumerated()), id: \.offset) { step($0.element, $0.offset + 1) } }
             if install.isOptional {
-                Section { NavigationLink(value: Route.serverSteps(2)) { ListRow(lead: .none, title: "All steps for SSH access") } }
+                Section { NavigationLink(value: Route.serverPage(.access)) { ListRow(lead: .none, title: "All steps for SSH access") } }
             }
             BareSection { buttons }
         }

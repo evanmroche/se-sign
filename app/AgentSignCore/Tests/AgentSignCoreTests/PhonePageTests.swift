@@ -59,6 +59,19 @@ final class PhonePageTests: XCTestCase {
         }
     }
 
+    /// The time is the main fact of an access, and only an approval has one.
+    func testAnAccessSaysItsTime() {
+        for (granted, act) in [(3600, "Let build-vm log in for 1 h"), (nil, "An act")] as [(Int?, String)] {
+            var e = Self.entry(granted == nil ? .denied : .approved, .access)
+            if case .request(var r) = e.content {
+                r.granted = granted
+                e.content = .request(r)
+            }
+            XCTAssertEqual(CardText.history(e).title, act)
+            XCTAssertEqual(EntryPageModel(e, time: Self.time)?.act, act)
+        }
+    }
+
     // MARK: Did not expect this?
 
     func testTheSteps() {
@@ -107,8 +120,14 @@ final class PhonePageTests: XCTestCase {
         let setup = ServerSetup()
         XCTAssertEqual(setup.pages.count, 3)
         let commands = setup.pages.flatMap(\.steps).flatMap(\.commands).map(\.line)
-        XCTAssertGreaterThan(commands.count, 15)
+        XCTAssertEqual(ServerSetup.Topic.allCases.map { setup.page($0).topic }, [.relay, .keys, .access])
+        for p in setup.pages { XCTAssertLessThanOrEqual(p.steps.count, 4, "a page is short") }
         for c in commands { XCTAssertTrue(guides.contains(c), c) }
+        for s in setup.pages.flatMap(\.steps) {
+            for v in s.values { XCTAssertTrue(s.commands.contains { $0.line.contains(v.example) }, "\(v.example) is in no command of its step") }
+        }
+        for s in RelayPageModel.failingHelp("vm").flatMap(\.commands) { XCTAssertTrue(guides.contains(s.line), s.line) }
+        XCTAssertTrue(setup.page(.relay).steps.flatMap(\.commands).contains { $0.line.hasSuffix(" qrencode") }, "without it, there is no code to scan")
 
         XCTAssertTrue(guides.contains(UnexpectedHelp.whoAsked))
         XCTAssertTrue(guides.contains(UnexpectedHelp.endSession))
@@ -117,7 +136,7 @@ final class PhonePageTests: XCTestCase {
     }
 
     func testTheServerSetupUsesTheOwnersKey() {
-        let line = ServerSetup(relay: "lab-vm", accessKey: "ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca").pages[2].steps[0].commands[0].line
+        let line = ServerSetup(relay: "lab-vm", accessKey: "ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca").page(.access).steps[0].commands[0].line
         XCTAssertTrue(line.hasPrefix("cert-authority,principals=\"agent-sign-lab-vm\","))
         XCTAssertTrue(line.hasSuffix(" ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca"))
         // An iPhone from a store may have no Mac beside it.
@@ -126,15 +145,28 @@ final class PhonePageTests: XCTestCase {
     }
 
     #if canImport(SwiftUI)
-    /// What is drawn is the command, and breaks only at its spaces.
+    /// The lines are the command: with each break a space or nothing, it is the same again.
     func testACommandIsDrawnAsItIs() {
         for c in ServerSetup().pages.flatMap(\.steps).flatMap(\.commands).map(\.line) {
-            for longest in [12, 28] {
-                let drawn = CommandRow.drawn(c, longest: longest)
-                XCTAssertEqual(String(drawn.unicodeScalars.filter { $0 != "\u{2060}" && $0 != "\u{200B}" }), c)
+            for longest in [8, 12, 28, 34] {
+                let lines = CommandRow.drawn(c, longest: longest).components(separatedBy: "\n")
+                XCTAssertTrue(lines.allSatisfy { $0.count <= longest && !$0.isEmpty }, c)
+                XCTAssertEqual(lines.joined().replacingOccurrences(of: " ", with: ""), c.replacingOccurrences(of: " ", with: ""))
             }
         }
-        XCTAssertEqual(CommandRow.drawn("-u a-b", longest: 12), "-\u{2060}u a\u{2060}-\u{2060}b")
+    }
+
+    func testWhereACommandBreaks() {
+        func lines(_ c: String, _ n: Int) -> [String] { CommandRow.drawn(c, longest: n).components(separatedBy: "\n") }
+        let check = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+        XCTAssertEqual(lines(check, 33), ["ssh-keygen -lf", "/etc/ssh/ssh_host_ed25519_key.pub"])
+        XCTAssertEqual(lines(check, 28), ["ssh-keygen -lf /etc/ssh/", "ssh_host_ed25519_key.pub"], "never inside of a name")
+        XCTAssertEqual(lines("sudo journalctl -u agent-sign -n 50", 24), ["sudo journalctl -u", "agent-sign -n 50"])
+        XCTAssertEqual(lines("scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:", 26), ["scp -r relay/dist/", "agent-sign-*-linux-amd64", "build-vm:"])
+        XCTAssertEqual(lines("a-long-name,another-one", 15), ["a-long-name,", "another-one"])
+        XCTAssertEqual(lines("principals=\"agent-sign-build-vm\",x", 28), ["principals=", "\"agent-sign-build-vm\",x"])
+        XCTAssertEqual(lines("ssh_host_ed25519_key.pub", 14), ["ssh_host_", "ed25519_", "key.pub"])
+        XCTAssertEqual(lines("x AAAABBBBCC", 4), ["x", "AAAA", "BBBB", "CC"])
     }
     #endif
 }

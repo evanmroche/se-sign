@@ -7,13 +7,12 @@ final class RequestSamples: SampleSet {
     override var samples: [Sample] {
         func trust(_ id: String, pins: [String] = [], typed: String? = nil, pasted: String? = nil, ended: Bool = false, ends: [String] = []) -> Sample {
             Sample(id, ends: ends) {
-                OverHome { TrustSheet(key: SampleController.hostKey(pins: pins), requestEnded: ended, typed: typed, pasted: pasted) { _ in } }
+                OverHome { TrustSheet(key: SampleController.hostKey(pins: pins), requestEnded: ended, typed: typed, pasted: pasted, trust: { _ in }, close: {}) }
             }
         }
         return [
             Sample("card.sheet", ends: ["Approve commit", "home screen"]) { OverHome { RequestSheet(controller: SampleController.make(.commit)) } },
-            // The room on a screen of 375 x 667.
-            Sample("card.sheet.small", ends: ["Approve login"]) { OverHome { RequestSheet(controller: SampleController.make(.unknownHost), room: 635) } },
+            Sample("card.sheet.small", ends: ["Approve login"]) { SmallScreen { RequestSheet(controller: SampleController.make(.unknownHost), room: $0) } },
             Sample("refused.unpaired", ends: ["Open Agent Sign"]) {
                 NoRequestCard(isLocked: false) {}
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
@@ -37,13 +36,37 @@ final class RequestSamples: SampleSet {
     }
 }
 
+/// The home screen while a request waits.
+private struct WaitingHome: View {
+    var body: some View { NavigationStack { HomePage(home: SampleHome.home { $0.waiting = [SampleHome.requests[1]] }) }.tint(Theme.Ink.link) }
+}
+
 private struct OverHome<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @StateObject private var model = AppModel()
 
+    var body: some View { WaitingHome().sheet(isPresented: .constant(true)) { content().environmentObject(model) } }
+}
+
+/// A screen of 375 x 667 points, the smallest one of iOS 17, with a sheet of full height. `content` gets the
+/// height that the sheet has there.
+private struct SmallScreen<Content: View>: View {
+    @ViewBuilder let content: (CGFloat) -> Content
+    @StateObject private var model = AppModel()
+    /// The status bar is 20 high, and iOS leaves a gap under it.
+    private let room: CGFloat = 667 - 20 - Theme.Space.m
+
     var body: some View {
-        NavigationStack { HomePage(home: SampleHome.home()) }.tint(Theme.Ink.link)
-            .sheet(isPresented: .constant(true)) { content().environmentObject(model) }
+        ZStack(alignment: .bottom) {
+            WaitingHome().overlay(Color.black.opacity(0.2))
+            content(room).environmentObject(model)
+                .frame(height: room)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        }
+        .frame(width: 375, height: 667)
+        .clipped()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.Fill.neutral)
     }
 }
 #endif

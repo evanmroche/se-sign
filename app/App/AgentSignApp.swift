@@ -57,7 +57,7 @@ struct RootView: View {
     }
 
     private func page(_ n: AppNotice) -> some View {
-        FitSheet {
+        FitSheet(n.title) {
             NoticePage(words: n.words, detail: n.detail, button: n.button?.title, run: {
                 close()
                 if let b = n.button { model.perform(b.action) }
@@ -101,6 +101,9 @@ struct RootView: View {
         case .newKey: NewKeySheet()
         case .deleteKey(let k): DeleteKeySheet(key: k)
         case .replaceKeys(let only): ReplaceKeysSheet(only: only)
+        case .renameHost(let name): RenameHostSheet(name: name)
+        case .removeHost(let name): RemoveHostSheet(name: name)
+        case .trust(let key): TrustSheet(key: key, requestEnded: false, trust: { try model.trust(key, as: $0) }, close: close)
         }
     }
 }
