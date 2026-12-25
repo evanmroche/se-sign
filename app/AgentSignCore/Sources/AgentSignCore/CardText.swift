@@ -283,6 +283,12 @@ public enum CardText {
         }
     }
 
+    /// "a", "a and b", "a, b and c".
+    static func list(_ names: [String]) -> String {
+        guard names.count > 1, let last = names.last else { return names.first ?? "" }
+        return "\(names.dropLast().joined(separator: ", ")) and \(last)"
+    }
+
     public static func moreWaiting(_ n: Int) -> String { "\(n) more waiting" }
     public static func manyRequests(_ n: Int, relay: String) -> String { "\(ordinal(n)) request from \(relay) in 5 min" }
     public static let readWarning = "Read the warning first"
@@ -458,7 +464,7 @@ public enum CardText {
     static func short(_ who: String) -> String { CutText(who, max: CutText.subjectMax).shown }
 
     /// The text with a full stop.
-    private static func sentence(_ s: String) -> String { s.hasSuffix(".") || s.hasSuffix(":") ? s : s + "." }
+    static func sentence(_ s: String) -> String { s.hasSuffix(".") || s.hasSuffix(":") ? s : s + "." }
 
     /// The switch at the end of a danger.
     public static func danger(_ d: Danger) -> String {
