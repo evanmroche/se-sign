@@ -215,13 +215,18 @@ relay at once (`POST /v1/keys`), so you do not pair again.
 
 - **New Mac key…**: choose SSH login or Git signing, and type an optional label. The name is
   `mac-login`, `mac-git`, or with a label, for example `mac-git-oss`. A name that exists is
-  refused.
+  refused. When Touch ID cannot be used, the sheet says why, and you can choose a key that the login
+  password guards.
+- **Replace…** (a Mac key that stopped working after Touch ID was set up again): makes a new key with
+  the same name. Install its public key where you used the old one.
+- **Copy public key** is in the open row of each key.
 - **Delete…** (a Mac key): the Secure Enclave key is destroyed. This cannot be undone.
 - **Remove from Agent Sign…** (a YubiKey key): Agent Sign stops using the key. The key stays on the
   YubiKey, and **Add** brings it back.
 - **Add** (a YubiKey slot): registers a key that the ssh-agent shows for 9a, 9c, or 9d, when
   Agent Sign does not have it.
-- **Create on YubiKey…** (a YubiKey slot): makes a P-256 key (PIN once, touch always) and a
+- **Load…** (a YubiKey that the ssh-agent does not hold): asks for the PIN, and loads the YubiKey.
+- **Make key…** (a YubiKey slot): makes a P-256 key (PIN once, touch always) and a
   self-signed certificate in the slot. It works only on an empty slot. When the slot has a key
   or a certificate, or the check fails, the desk refuses. Touch the YubiKey when it blinks.
 - **Delete from YubiKey…**: shows only when the setting **Allow deleting keys from the
@@ -235,7 +240,7 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   - The slot must hold the key that Agent Sign holds under that name (the same public key as in
     `keys.json`). For another key, for example on a backup YubiKey, the desk refuses. It never
     deletes a slot that Agent Sign does not hold.
-  - The dialog (and the command line) shows the serial and the key fingerprint
+  - The sheet (and the command line) shows the serial and the key fingerprint
     (`SHA256:...`). Every ykman call goes to that YubiKey only (`ykman --device SERIAL`).
 - A delete from or create on the YubiKey uses one PIN try at most. The desk checks the PIN
   once, before any ykman write: it loads the YubiKey into the ssh-agent with the PIN. After a
@@ -244,8 +249,9 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   shows no YubiKey keys. To load them again, run `yk-load`, or
   `ssh-add -s /usr/local/lib/libykcs11.dylib`.
 - A YubiKey with no keys at all cannot load into the agent, so the desk cannot check the PIN
-  and refuses to create. Make its first key by hand with ykman, then make the others in the
-  window. For example, for `yk-git` in slot 9c (9a is `yk-login`, and 9d is `yk-ca`):
+  and refuses to create. It finds this out before it uses the PIN, and shows the command for the first
+  key. Make that key by hand with ykman, then make the others in the window. For example, for `yk-git`
+  in slot 9c (9a is `yk-login`, and 9d is `yk-ca`):
 
   ```bash
   ykman piv keys generate --algorithm ECCP256 --pin-policy ONCE --touch-policy ALWAYS 9c yk.pem
@@ -255,9 +261,8 @@ relay at once (`POST /v1/keys`), so you do not pair again.
 
   Then use **Add** for the slot.
 
-Each delete or remove has two steps. First a dialog says what happens. Then you type the key
-name. The button stays off until the name matches exactly. Create on and delete from the
-YubiKey then ask for the YubiKey PIN.
+The sheet of each delete or remove says what happens, and you type the key name in it. The button stays
+off until the name matches exactly. A delete from the YubiKey then asks for the PIN.
 
 - The desk refuses to delete the last key while a relay is paired. Unpair instead.
 - A new Mac key never writes over a key file (`enclave-<name>.key`) that is already there.
@@ -313,10 +318,13 @@ runs it at login. It never shows in the Dock. It lives in the menu bar, like Tai
 - **Window**: a sidebar with **Overview**, **History**, **Relays**, **Keys**, **Trusted hosts**, and
   **Updates** (Command-1 to Command-6). **Overview** shows the status, the requests that wait, open SSH
   access, and the latest requests. **History** keeps the last 500 entries, and **Export…** saves them as
-  text. Closing the window does not quit the desk.
+  text. **Relays** pairs and removes a relay with the same rules as `pair` and `forget`, but it makes no
+  key by itself. **Trusted hosts** renames and removes a host. A row opens and shows its facts. Closing
+  the window does not quit the desk.
 - **Settings** (Command-comma) is a window of its own, with the pages **General** and **YubiKey**.
-- **Always show details**: off, the window and the approval card show names and status only. On,
-  they also show URLs, fingerprints, key sources, every row of a request, and the commit message. The approval card has the same switch. A row that warns always shows.
+- **Always show details**: off, the approval card shows names and status only. On, it also shows
+  fingerprints, every row of a request, and the commit message. The approval card has the same switch. A
+  row that warns always shows.
 - **Shortcut for "Show request"**: Control-Option-Command-S works in every app. It is off by default, and
   it answers nothing.
 - **Show in menu bar**: off removes the icon. The desk keeps running. To see the window, open
