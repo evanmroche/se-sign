@@ -86,7 +86,7 @@ struct AppleConnect {
         let one = try? JSONDecoder().decode(One.self, from: d)
         let items = one.map { [$0.data] + ($0.included ?? []) } ?? (try? JSONDecoder().decode(Many.self, from: d))?.data ?? []
         func refused(_ why: String?) -> FleetPlan.Outcome {
-            .stopped(.needsYou, "Apple refused the version" + (why.map { ": \($0)" } ?? ""), next: "Look at App Store Connect. Then choose Retry", .refused)
+            .stopped(.needsYou, "Apple refused the version" + (why.map { ": \($0)" } ?? ""), next: "Look at App Store Connect. Then choose Try again", .refused)
         }
         if let s = items.first(where: { $0.type == "buildUploads" })?.attributes?.state, s.state == "FAILED" {
             return refused(s.errors?.first.flatMap { $0.description ?? $0.code })

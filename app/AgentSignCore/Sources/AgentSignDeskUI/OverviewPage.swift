@@ -51,10 +51,10 @@ struct DeskStatus: Equatable {
             self.init(level: .notice, title: "Update this Mac",
                       text: "\(name) runs a newer Agent Sign. This Mac cannot answer its requests until it is updated.", step: .updateAll)
         } else if away.count > 1, away.count == all {
-            self.init(level: .notice, title: "Cannot reach your relays", text: "Is Tailscale on?", step: .tryAgain)
+            self.init(level: .notice, title: "Cannot reach your relays", text: "Is Tailscale or the VPN on?", step: .tryAgain)
         } else if let r = away.first {
             let last = r.lastAnswer.map { "Last answer \(time.moment($0)). " } ?? ""
-            self.init(level: .notice, title: "Cannot reach \(r.name)", text: "\(last)Is Tailscale on, and is \(r.name) awake?", step: .tryAgain)
+            self.init(level: .notice, title: "Cannot reach \(r.name)", text: "\(last)Is Tailscale or the VPN on? Is \(r.name) awake?", step: .tryAgain)
         } else if !desk.polled {
             // Nothing is known yet.
             self.init(level: .checking, title: "Starting")
@@ -204,8 +204,7 @@ private struct StatusPage: View {
                 RowLabel(r.act, [r.relay, r.note].compactMap { $0 }.joined(separator: ", ")) { mark(r) } trailing: {
                     Text(verbatim: "\(left) s").textRole(.note).monospacedDigit()
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: "\(r.act), \([r.relay, r.note].compactMap { $0 }.joined(separator: ", ")), \(left) seconds left"))
+                .speaks("\(r.act), \([r.relay, r.note].compactMap { $0 }.joined(separator: ", ")), \(left) seconds left")
                 if isFirst {
                     Button("Show request") { actions.showRequest() }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
                 }
@@ -230,9 +229,8 @@ private struct StatusPage: View {
                 CommandRow("agent-sign-lock")
             }
         } else {
-            Button("How to stop it…") { showsHelp = true }
-                .buttonStyle(PressStyle())
-                .textRole(.value, color: Theme.Ink.link)
+            Button { showsHelp = true } label: { Text("How to stop it…").textRole(.value, color: Theme.Ink.link).contentShape(HitArea()) }
+                .buttonStyle(DimStyle())
         }
     }
 }

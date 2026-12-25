@@ -13,7 +13,7 @@ public struct HistoryPageModel {
     public let groups: [Group]
     public let entries: [HistoryEntry]
 
-    public static let empty = Words(.plain, "No requests yet", "Requests show here after you answer them, or when they expire.")
+    public static let empty = Words(.plain, "No requests yet")
     public static let oldTitle = "Before this version"
 
     /// `rk`: only the requests of this relay.

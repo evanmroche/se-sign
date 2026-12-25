@@ -590,8 +590,6 @@ public struct SampleState: Equatable {
     sheet.banners.direct iphone no
     sheet.banners.none iphone no
     sheet.banners.direct.ax3 iphone no
-    sheet.banners.direct.switch iphone no
-    sheet.banners.gateway iphone no
     detail.banners.on iphone no
     detail.banners.off iphone no
     detail.banners.none iphone no
@@ -599,7 +597,6 @@ public struct SampleState: Equatable {
     detail.banners.failing iphone no
     detail.banners.failing.page iphone no
     detail.banners.change iphone no
-    detail.banners.service iphone no
     home.nobanners iphone no
     settings.phone.testflight mac no
     settings.phone.ask mac no

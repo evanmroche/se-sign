@@ -112,10 +112,10 @@ final class DeskWindowTests: XCTestCase {
 
     func testTheLastAnswer() {
         func text(_ last: Date?) -> String? { status { $0.relays[0].reachable = false; $0.relays[0].lastAnswer = last }.text }
-        XCTAssertEqual(text(now - 29 * 60), "Last answer 09:12. Is Tailscale on, and is build-vm awake?")
-        XCTAssertEqual(text(now - 86_400), "Last answer yesterday, 09:41. Is Tailscale on, and is build-vm awake?")
-        XCTAssertEqual(text(now - 3 * 86_400), "Last answer 12 Jan 2027, 09:41. Is Tailscale on, and is build-vm awake?")
-        XCTAssertEqual(text(nil), "Is Tailscale on, and is build-vm awake?")
+        XCTAssertEqual(text(now - 29 * 60), "Last answer 09:12. Is Tailscale or the VPN on? Is build-vm awake?")
+        XCTAssertEqual(text(now - 86_400), "Last answer yesterday, 09:41. Is Tailscale or the VPN on? Is build-vm awake?")
+        XCTAssertEqual(text(now - 3 * 86_400), "Last answer 12 Jan 2027, 09:41. Is Tailscale or the VPN on? Is build-vm awake?")
+        XCTAssertEqual(text(nil), "Is Tailscale or the VPN on? Is build-vm awake?")
     }
 
     // MARK: Going to a place

@@ -579,7 +579,7 @@ enum FleetPlan {
         }
         if s.crashed, !p.forced {
             (p.stopped, p.nextTry, p.failed) = (true, nil, now)
-            say(&p, .failed, .wentBack, "This version crashed at launch, so the desk put the old one back", next: "Wait for the next release, or choose Retry")
+            say(&p, .failed, .wentBack, "This version crashed at launch, so the desk put the old one back", next: "Wait for the next release, or choose Try again")
             return nil
         }
         guard may else {
@@ -593,7 +593,7 @@ enum FleetPlan {
         // Never over a build that this Mac's owner made by hand, without a word.
         if s.standing == .unknown, p.kind != .desk, !p.forced {
             say(&p, .needsYou, p.version.isEmpty ? .unknown : .ownBuild, p.version.isEmpty ? "The version of \(p.name) is not known" : "\(p.name) has a development build",
-                next: "To replace it with \(t.release), choose Retry")
+                next: "To replace it with \(t.release), choose Try again")
             return nil
         }
         guard due(p, now) else { return nil }
@@ -652,7 +652,7 @@ enum FleetPlan {
                 let late = up.ready.map { now.timeIntervalSince($0) > day } ?? false
                 if up.unknown == true {
                     say(&p, .waiting, .sent, late ? "The iPhone does not have \(up.release) yet" : "\(up.release) was sent to Apple",
-                        next: "When TestFlight shows it, tap Update, and open Agent Sign once. If Apple refused it, choose Retry")
+                        next: "When TestFlight shows it, tap Update, and open Agent Sign once. If Apple refused it, choose Try again")
                     return nil
                 }
                 say(&p, .waiting, .inTestFlight, late ? "The iPhone does not have \(up.release) yet" : "\(up.release) is in TestFlight",
@@ -799,7 +799,7 @@ enum FleetPlan {
                 say(&p, .waiting, .queued, "Apple did not finish its check, so the desk builds the app again")
             } else if let sent = p.upload?.sent, now.timeIntervalSince(sent) > day {
                 p.stopped = true
-                fail(&p, "Apple did not finish its check in 24 hours", next: "Look at the build in App Store Connect. Then choose Retry", .timeout, now: now)
+                fail(&p, "Apple did not finish its check in 24 hours", next: "Look at the build in App Store Connect. Then choose Try again", .timeout, now: now)
             } else {
                 say(&p, .updating, .appleChecks, progress(.appleChecks))
             }

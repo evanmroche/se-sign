@@ -124,15 +124,15 @@ struct PhoneDelivery: Codable, Equatable {
     /// The end of `build.sh upload` that did not work.
     static func upload(_ code: Int32, _ why: String) -> FleetPlan.Outcome {
         switch code {
-        case 40: return .stopped(.needsYou, "The upload has no consent or no key: \(why)", next: "Add the upload key again. Then choose Retry", .noKey)
-        case 41: return .stopped(.needsYou, "Apple refused the upload key", next: "Make a new key in App Store Connect, and add it here. Then choose Retry", .badKey)
+        case 40: return .stopped(.needsYou, "The upload has no consent or no key: \(why)", next: "Add the upload key again. Then choose Try again", .noKey)
+        case 41: return .stopped(.needsYou, "Apple refused the upload key", next: "Make a new key in App Store Connect, and add it here. Then choose Try again", .badKey)
         case 42: return .taken
         case 43:
             return .stopped(.needsYou, "Apple refused the version: \(why)",
                             next: "Look at App Store Connect. If this version is in the App Store already, make a new patch release", .refused)
         // -1: it ran out of time, so nobody knows its end. The same file tells: 42 then means sent.
         case 44, -1: return .waiting("Cannot reach Apple", .noAnswer)
-        case 45: return .stopped(.needsYou, "An agreement waits for you", next: "Accept it in App Store Connect. Then choose Retry", .agreement)
+        case 45: return .stopped(.needsYou, "An agreement waits for you", next: "Accept it in App Store Connect. Then choose Try again", .agreement)
         default: return .failed("The upload failed: \(why)", next: logNext)
         }
     }

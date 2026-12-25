@@ -79,7 +79,7 @@ final class WindowSamples: SampleSet {
                 s.relays[0].reachable = false
                 s.relays[0].lastAnswer = Sample.now.addingTimeInterval(-29 * 60)
             },
-            page("desk.alloffline", ends: ["Is Tailscale on?"]) { s in
+            page("desk.alloffline", ends: ["the VPN on?"]) { s in
                 for i in s.relays.indices { s.relays[i].reachable = false }
             },
             page("desk.unpaired", ends: ["knows this Mac."]) { s in

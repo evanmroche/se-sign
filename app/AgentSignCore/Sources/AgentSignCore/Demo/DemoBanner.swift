@@ -10,7 +10,7 @@ public enum DemoBanner {
     public static let delay: TimeInterval = 5
 
     public static let title = "Demo: \(DemoExample.login.title)"
-    public static let body = "Touch and hold to see it. Nothing is signed."
+    public static let body = "Press and hold to see it. Nothing is signed."
     /// In place of the body, when iOS hides the previews.
     public static let hidden = "Demo"
 
