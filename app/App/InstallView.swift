@@ -8,7 +8,6 @@ struct InstallKeysView: View {
 }
 
 struct InstallKeysPage: View {
-    static let why = "Now install your new keys. Until then, logins fail."
     let keys: [KeyInstall]
 
     var body: some View {

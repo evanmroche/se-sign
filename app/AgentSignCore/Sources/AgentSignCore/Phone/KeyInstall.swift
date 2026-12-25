@@ -21,6 +21,11 @@ public struct KeyInstall: Equatable, Identifiable {
     /// The access key helps only an owner who wants it.
     public var isOptional: Bool { key.kind == .sshCA }
 
+    /// What does not work before the owner installs these keys.
+    static func untilThen(_ keys: [PhoneKey]) -> String {
+        keys.allSatisfy { $0.kind == .git } ? "Until then, GitHub shows your commits as Unverified." : "Until then, logins fail."
+    }
+
     /// `line`: the public key, as `ssh` writes it. `relay`: the name of a paired relay.
     public init(_ key: PhoneKey, line: String, relay: String?, isDone: Bool = false) {
         self.key = key
@@ -63,5 +68,13 @@ public struct KeyInstall: Equatable, Identifiable {
 public extension [KeyInstall] {
     /// The main button of the last setup screen: the first key that is not installed. The optional one
     /// never is.
-    var next: KeyInstall? { first { !$0.isDone && !$0.isOptional } }
+    var next: KeyInstall? { open.first }
+
+    /// The line over the list of the last setup screen. Nil: no key is left.
+    var left: String? {
+        guard !open.isEmpty else { return nil }
+        return "Now install your new \(open.count == 1 ? "key" : "keys"). " + KeyInstall.untilThen(open.map(\.key))
+    }
+
+    private var open: [KeyInstall] { filter { !$0.isDone && !$0.isOptional } }
 }

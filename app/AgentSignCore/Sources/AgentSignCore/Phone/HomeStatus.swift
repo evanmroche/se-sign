@@ -195,8 +195,8 @@ extension HomeSnapshot {
             return HomeStatus("home.firstrequest", .notice, "Waiting for the first request", relays.count > 1 ? "\(r.relay.name) never sent one." : nil,
                               button("Connect your agent", .connectAgent))
         }
-        if installText != nil {
-            return HomeStatus("home.install", .notice, "Install the keys", "Until then, logins fail.", button("Install the keys", .installKeys))
+        if !openInstalls.isEmpty {
+            return HomeStatus("home.install", .notice, "Install the keys", KeyInstall.untilThen(openInstalls), button("Install the keys", .installKeys))
         }
         if !relays.contains(where: { $0.banners.isWanted }) {
             let none = relays.allSatisfy { $0.banners == .notPossible }

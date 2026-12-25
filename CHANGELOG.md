@@ -38,8 +38,8 @@ does not work with parts from the commit `eb6cf25` or earlier. The steps are in
 
 ### The iPhone app
 
-- **A setup in three steps:** make the keys, connect your server, and choose banners. You can skip each step and
-  open the setup again.
+- **A setup in four steps:** make the keys, connect your server, choose banners, and connect your agent. You can
+  skip each step and open the setup again.
 - **Install the keys** shows how to put each key on your servers and on GitHub.
 - **Banners are your choice,** for each relay. Apple sees only a fixed text, not the name of the relay.
 - **A demo** shows sample requests with no server. It signs nothing.
@@ -53,7 +53,7 @@ does not work with parts from the commit `eb6cf25` or earlier. The steps are in
 
 - **A new window** with the pages Overview, History, Relays, Keys, Trusted hosts, and Updates. The settings have
   a window of their own.
-- **A setup in three steps.** It makes or adds a key only when you click.
+- **A setup in four steps.** It makes or adds a key only when you click.
 - **A shorter menu.** It shows only what needs you. The icon shows a waiting request, a problem, or an update that
   is ready.
 - **You decide each time.** A card with no answer no longer denies the request. When the YubiKey is out, the card

@@ -38,7 +38,9 @@ first approval wins. The command prints `agent-sign: signed by <name>`.
 ## Build
 
 Any computer with git and Go can build the relay, also the server itself. You need Go 1.26.12. An older Go,
-from 1.21, downloads that version by itself. On Debian 13, `sudo apt install git golang-go` is enough.
+from 1.21, downloads that version by itself. On Debian 13, Ubuntu 24.04, or newer,
+`sudo apt install git golang-go` is enough. The Go of an older system is too old. There, install Go from
+[go.dev/dl](https://go.dev/dl/).
 
 From the root of the source:
 
@@ -55,11 +57,13 @@ binaries, the units, the updater, `install.sh`, `VERSION`, and `SHA256SUMS`.
 ## Install on a Linux server
 
 The server needs systemd. The clients use `git`, `ssh-add`, and `ssh-keygen`. `qrencode` is optional: with it,
-`agent-sign pair` shows a code that the iPhone can scan. On Debian or Ubuntu:
+`agent-sign pair` shows a code that the iPhone can scan. On Debian 13, Ubuntu 24.04, or newer:
 
 ```sh
 sudo apt install git golang-go openssh-client curl qrencode     # golang-go only to build here
 ```
+
+On an older system, leave out `golang-go`, and install Go from [go.dev/dl](https://go.dev/dl/).
 
 Find these four values before you start:
 

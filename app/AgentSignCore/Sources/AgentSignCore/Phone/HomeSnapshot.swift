@@ -300,10 +300,15 @@ public struct HomeSnapshot: Equatable {
 
     /// Under the row that opens the steps. Nil: every key is where it belongs, so there is no row.
     public var installText: String? {
-        // The SSH access key is a choice.
-        let n = keys.signing.filter { $0.state == .works && $0.key.kind != .sshCA && keysToInstall.contains($0.key.raw) }.count
-        guard keyReading == .done, n > 0 else { return nil }
+        let n = openInstalls.count
+        guard n > 0 else { return nil }
         return n == 1 ? "1 key is not installed yet" : "\(n) keys are not installed yet"
+    }
+
+    /// The keys that the owner still installs. The SSH access key is a choice.
+    var openInstalls: [PhoneKey] {
+        guard keyReading == .done else { return [] }
+        return keys.signing.filter { $0.state == .works && $0.key.kind != .sshCA && keysToInstall.contains($0.key.raw) }.map(\.key)
     }
 
     /// `New key…` is the last row only when no key has trouble.

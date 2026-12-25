@@ -371,7 +371,7 @@ struct SetupDonePage: View {
         let next = keys.next
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                PairedHeader(relay: relay, text: !isConnected ? "Now connect your agent. Without that, no request comes." : next == nil ? nil : InstallKeysPage.why, role: .pageTitle)
+                PairedHeader(relay: relay, text: !isConnected ? "Now connect your agent. Without that, no request comes." : keys.left, role: .pageTitle)
                     .padding(.horizontal, Theme.Space.xs)
                 if !isConnected { agent }
                 if !keys.isEmpty { list }

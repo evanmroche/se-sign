@@ -56,4 +56,13 @@ final class KeyInstallTests: XCTestCase {
         XCTAssertEqual([try install("login", isDone: true), try install("git"), access].next?.id, "git")
         XCTAssertNil([try install("login", isDone: true), try install("git", isDone: true), access].next, "the access key is a choice")
     }
+
+    /// Logins work when only the key for commits is left.
+    func testTheLineOverTheKeysThatAreLeft() throws {
+        let access = try install("ssh-ca")
+        XCTAssertEqual([try install("login"), try install("git"), access].left, "Now install your new keys. Until then, logins fail.")
+        XCTAssertEqual([try install("login", isDone: true), try install("git"), access].left,
+                       "Now install your new key. Until then, GitHub shows your commits as Unverified.")
+        XCTAssertNil([try install("login", isDone: true), try install("git", isDone: true), access].left)
+    }
 }

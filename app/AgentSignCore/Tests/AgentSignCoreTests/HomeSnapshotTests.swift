@@ -255,6 +255,14 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertNil(Self.ready { ($0.keysToInstall, $0.keyReading) = (["login"], .failed) }.installText)
     }
 
+    /// Logins work when only the key for commits is left.
+    func testTheStatusSaysWhatDoesNotWorkYet() {
+        func text(_ keys: [String]) -> String? { Self.ready { $0.keysToInstall = keys }.status.text }
+        XCTAssertEqual(text(["login", "git"]), "Until then, logins fail.")
+        XCTAssertEqual(text(["login"]), "Until then, logins fail.")
+        XCTAssertEqual(text(["git", "ssh-ca"]), "Until then, GitHub shows your commits as Unverified.")
+    }
+
     func testASetupWithNoRelayHasNoLastScreen() {
         func setup(_ skipped: Set<SetupStep>, relays: [RelayState]) -> SetupModel? {
             Self.ready { ($0.setupState, $0.relays) = (SetupState(isOpen: true, skipped: skipped), relays) }.setup
