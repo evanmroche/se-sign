@@ -598,7 +598,7 @@ final class KeyTagTests: XCTestCase {
         XCTAssertEqual(PhoneKey.sshCA.comment, "iphone-agent-sign-ca")
         XCTAssertEqual(PhoneKey(name: "git-oss")?.comment, "iphone-agent-sign-git-oss")
         XCTAssertEqual(PhoneKey.login.label, "SSH login key")
-        XCTAssertEqual(PhoneKey(name: "ssh-ca-lab")?.label, "SSH access key (certificates) · lab")
+        XCTAssertEqual(PhoneKey(name: "ssh-ca-lab")?.label, "SSH access key, lab")
         XCTAssertEqual(PhoneKey(name: "ssh-ca-lab")?.kind, .sshCA)
         XCTAssertNil(PhoneKey.transport.name)
         XCTAssertNil(PhoneKey.transport.kind)
@@ -631,23 +631,26 @@ final class KeyRulesTests: XCTestCase {
 
     func testNewName() {
         XCTAssertEqual(KeyRules.newName(kind: .login, label: "", existing: []), .ok("login"))
-        XCTAssertEqual(KeyRules.newName(kind: .login, label: "", existing: ["login"]), .exists("login"))
+        XCTAssertEqual(KeyRules.newName(kind: .login, label: "", existing: ["login"]), .needsLabel("login"))
+        XCTAssertEqual(KeyRules.newName(kind: .login, label: "work", existing: ["login-work"]), .exists("login-work"))
+        XCTAssertEqual(KeyRules.newName(kind: .login, label: " ключ ", existing: []), .badCharacters)
         XCTAssertEqual(KeyRules.newName(kind: .git, label: "Work Laptop!", existing: ["login"]), .ok("git-work-laptop"))
         XCTAssertEqual(KeyRules.newName(kind: .sshCA, label: "lab", existing: []), .ok("ssh-ca-lab"))
-        XCTAssertNil(KeyRules.newName(kind: .login, label: String(repeating: "a", count: 40), existing: []).name)
+        XCTAssertEqual(KeyRules.newName(kind: .login, label: String(repeating: "a", count: 40), existing: []), .tooLong)
         let full = (0..<KeyRules.maxKeys).map { "login-\($0)" }
-        XCTAssertNil(KeyRules.newName(kind: .git, label: "x", existing: full).name)
+        XCTAssertEqual(KeyRules.newName(kind: .git, label: "x", existing: full), .full)
     }
 
     func testDeleteRefusal() {
         let work = PhoneKey(name: "login-work")!
-        XCTAssertNotNil(KeyRules.deleteRefusal(.transport, signing: ["login", "git"], pairedRelays: 0))
-        XCTAssertNil(KeyRules.deleteRefusal(.git, signing: ["login", "git"], pairedRelays: 2))
-        XCTAssertNotNil(KeyRules.deleteRefusal(work, signing: ["login"], pairedRelays: 0), "a key that does not exist")
+        XCTAssertNotNil(KeyRules.deleteRefusal(.transport, signing: ["login", "git"], relays: []))
+        XCTAssertNil(KeyRules.deleteRefusal(.git, signing: ["login", "git"], relays: ["a", "b"]))
+        XCTAssertNotNil(KeyRules.deleteRefusal(work, signing: ["login"], relays: []), "a key that does not exist")
         // The last signing key goes only when no relay is paired.
-        XCTAssertNotNil(KeyRules.deleteRefusal(.login, signing: ["login"], pairedRelays: 1))
-        XCTAssertTrue(KeyRules.deleteRefusal(.login, signing: ["login"], pairedRelays: 1)!.contains("Unpair"))
-        XCTAssertNil(KeyRules.deleteRefusal(.login, signing: ["login"], pairedRelays: 0))
+        XCTAssertEqual(KeyRules.deleteRefusal(.login, signing: ["login"], relays: ["build-vm"]),
+                       "This is your last key, and build-vm needs at least one. Remove the relay first, or make another key.")
+        XCTAssertNotNil(KeyRules.deleteRefusal(.login, signing: ["login"], relays: ["a", "b"]))
+        XCTAssertNil(KeyRules.deleteRefusal(.login, signing: ["login"], relays: []))
     }
 
     func testFirstKeysAreNotOfferedAfterADelete() {

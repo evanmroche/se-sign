@@ -21,11 +21,7 @@ extension RequestController {
 
     /// Pins the unknown host key under a name the owner chose, then runs the checks again.
     public func trust(as name: String) {
-        guard let fp = review?.unknownHostKey, !name.isEmpty else { return }
-        var pins = Store.hostPins
-        pins[fp] = name
-        Store.hostPins = pins
-        recheck()
+        try? trustHost(as: name)
     }
 }
 

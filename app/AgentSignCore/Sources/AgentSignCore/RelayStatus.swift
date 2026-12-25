@@ -62,7 +62,7 @@ public struct ReleaseVersion: Equatable, Codable, Sendable {
 /// What a relay says about itself, its updater, and its devices (design: "API"). It is for
 /// display and planning only. All times are Unix seconds. A field that is missing or has another
 /// form becomes empty, so a relay of another release can always be shown.
-public struct RelayStatus: Decodable, Sendable {
+public struct RelayStatus: Decodable, Sendable, Equatable {
     public struct Update: Decodable, Sendable, Equatable {
         /// "off", "on", or "local" (the desk installs this relay). A newer relay may send others.
         public var mode: String
@@ -134,6 +134,12 @@ public struct RelayStatus: Decodable, Sendable {
         public var state: String
 
         enum CodingKeys: String, CodingKey { case mode, topic, state }
+
+        public init(mode: String, topic: String? = nil, state: String) {
+            self.mode = mode
+            self.topic = topic
+            self.state = state
+        }
 
         public init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)

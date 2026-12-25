@@ -21,4 +21,13 @@ public enum Biometry {
         guard let kept, let now else { return false }
         return kept != now
     }
+
+    /// Why iOS makes no key with Face ID now. Nil: another reason, which the creation then gives.
+    public static func obstacle(_ e: LAError.Code?) -> Words? {
+        switch e {
+        case .passcodeNotSet?: return Words(.notice, "Set a passcode on this iPhone first.", "iOS needs one to protect the keys.")
+        case .biometryNotEnrolled?: return Words(.notice, "Set up Face ID first.")
+        default: return nil
+        }
+    }
 }

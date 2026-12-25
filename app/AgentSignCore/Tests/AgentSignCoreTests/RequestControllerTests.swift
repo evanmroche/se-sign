@@ -64,6 +64,8 @@ final class RequestControllerTests: XCTestCase {
         func deniedMinutesAgo(_ review: Review, now: Date) -> Int? { nil }
         func denied(_ review: Review, at now: Date) { denials.append(review) }
         func log(_ entry: HistoryEntry) { entries.append(entry) }
+        var approvals: [(id: String, until: Date?)] = []
+        func approved(_ r: SignRequest, _ review: Review, relay: Relay, accessUntil: Date?) { approvals.append((r.id, accessUntil)) }
 
         /// Lets the time pass, and everything that is due run.
         func pass(_ s: TimeInterval) async {
@@ -827,6 +829,42 @@ final class RequestControllerTests: XCTestCase {
             XCTAssertEqual(c.card.footer.result?.words.fact.hasPrefix("Approved until "), true)
             guard case .request(let r)? = world.entries.first?.content else { return XCTFail() }
             XCTAssertEqual(r.granted, 15 * 60)
+            XCTAssertEqual(world.approvals.map(\.until), [Date(timeIntervalSince1970: 1_900)])
         }
+    }
+
+    /// Only a confirmed approval of this device counts as one.
+    func testWhatCountsAsApproved() async {
+        world.answerReply = .success(world.ended("approved"))
+        var c = await world.ready()
+        c.approve()
+        await world.attempts[0].finish(.success(signature), world)
+        XCTAssertEqual(world.approvals.map(\.id), [CoreTests.requestID])
+        XCTAssertNil(world.approvals[0].until, "a login gives no access")
+        for r in [world.ended("failed", "approved on mac"), world.ended("approved"), world.ended("denied"), world.ended("expired")] {
+            c = await world.ready()
+            world.reply = .success(r)
+            await world.pass(4)
+            XCTAssertTrue(c.phase.isEnd)
+        }
+        XCTAssertEqual(world.approvals.count, 1)
+    }
+
+    /// The real store keeps the access, and that the host named its key.
+    func testTheStoreAfterAnApproval() throws {
+        Store.testDefaults = try XCTUnwrap(MemoryDefaults(suiteName: nil))
+        defer { Store.testDefaults = nil }
+        world.trustHost()
+        let r = world.login(), relay = world.core.relay, fp = world.pins.keys.first!
+        try Store.trust(fp, as: "web-01", relay: "build-vm")
+        let v = Checks.content(r, relay: relay, context: world.checkContext())
+        XCTAssertEqual(v.status, .approvable)
+        XCTAssertNil(Store.hosts.info[fp]?.namedHostKey)
+        let end = Date().addingTimeInterval(900)
+        SharedStore().approved(r, v, relay: relay, accessUntil: nil)
+        XCTAssertEqual(Store.hosts.info[fp]?.namedHostKey, true)
+        XCTAssertEqual(Store.openAccess(), [])
+        SharedStore().approved(r, v, relay: relay, accessUntil: end)
+        XCTAssertEqual(Store.openAccess(), [OpenAccess(id: r.id, relay: "build-vm", rk: relay.rk, key: "login", until: end)])
     }
 }
