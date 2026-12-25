@@ -234,6 +234,8 @@ def check_app(app, package):
             check_signature(path, name, bid, info)
     if main.get("ITSAppUsesNonExemptEncryption") is not False:
         bad("the app does not answer the encryption question (ITSAppUsesNonExemptEncryption)")
+    if not main.get("NSCameraUsageDescription"):
+        bad("the app has no text for the camera (NSCameraUsageDescription)")
     if not main.get("NSLocalNetworkUsageDescription"):
         bad("the app has no text for the local network (NSLocalNetworkUsageDescription)")
     if "UILaunchScreen" not in main:  # Apple refuses an app from the iOS 27 SDK without it (ITMS-90870)

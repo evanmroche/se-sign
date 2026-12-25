@@ -71,6 +71,7 @@ broken "AgentSignService.appex has no good PrivacyInfo" "a broken manifest" garb
 # 3. The settings of the app.
 broken "encryption question" "no answer about encryption" set_key "$app/Info.plist" ITSAppUsesNonExemptEncryption ''
 broken "encryption question" "the other answer about encryption" set_key "$app/Info.plist" ITSAppUsesNonExemptEncryption true
+broken "camera" "no text for the camera" set_key "$app/Info.plist" NSCameraUsageDescription ''
 broken "local network" "no text for the local network" set_key "$app/Info.plist" NSLocalNetworkUsageDescription ''
 # shellcheck disable=SC2016
 broken "has a setting with no value" "a setting that XcodeGen left" set_key "$service/Info.plist" AgentSignKeyPrefix '"${AGENT_SIGN_KEY_PREFIX}"'

@@ -45,7 +45,7 @@ struct RoutePage: View {
         case .settings: Text("Settings")
         case .versions: Text("Versions")
         case .serverSetup: Text("Set up a server")
-        case .relays: Text("Relays")
+        case .relays: BannersPage(home: AppModel.shared.home())
         }
     }
 }

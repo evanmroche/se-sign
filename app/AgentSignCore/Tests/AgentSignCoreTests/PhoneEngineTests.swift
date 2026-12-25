@@ -338,6 +338,21 @@ final class PhoneEngineTests: XCTestCase {
         XCTAssertEqual(tokens(f).count, 3, "the tap counts once")
     }
 
+    /// `Not now`: the relay gets no push address, also not a later one, and the question is over.
+    func testNotNowSendsNoAddress() async throws {
+        let f = try relay("a"), rk = f.relay.rk, e = engine()
+        Store.apnsToken = "aa"
+        XCTAssertEqual(e.banners(rk), .notAsked)
+        await e.setBanners(false, rk: rk)
+        Store.apnsToken = "bb"
+        clock.pass(3600)
+        await e.syncPush()
+        XCTAssertFalse(tokens(f).contains { !$0.isEmpty })
+        XCTAssertEqual(e.banners(rk), .off)
+        // A new start of the app reads the same answer.
+        XCTAssertEqual(engine().banners(rk), .off)
+    }
+
     /// A relay that had the address before there was a question keeps it.
     func testAnOlderPairingStaysOn() async throws {
         let f = try relay("a"), rk = f.relay.rk

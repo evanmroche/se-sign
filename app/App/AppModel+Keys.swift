@@ -3,9 +3,16 @@ import LocalAuthentication
 
 extension AppModel {
     /// Reads the keys again. A keychain that cannot be read now changes nothing on the screen.
-    func reloadKeys() {
-        guard let now = try? Keys.health() else { return }
+    /// `inFront`: the iPhone is unlocked, so a keychain that does not answer is a fault.
+    func reloadKeys(inFront: Bool = false) {
+        guard let now = try? Keys.health() else {
+            if inFront, keyReading == .notYet { keyReading = .failed }
+            return
+        }
+        if keyReading != .done { keyReading = .done }
         if now != keys { keys = now }
+        // Only after the first answer: a keychain that cannot be read is no reason to set up a used iPhone.
+        Store.startSetup(hasKeys: now.transport != nil || !now.signing.isEmpty)
         Store.startKeyStates(now.signing.map(\.key.raw))
     }
 
@@ -13,7 +20,7 @@ extension AppModel {
     func keyObstacle() -> Words? {
         var e: NSError?
         guard !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &e), let e else { return nil }
-        return Biometry.obstacle(LAError.Code(rawValue: e.code))
+        return Biometry.obstacle(LAError.Code(rawValue: e.code), words)
     }
 
     /// Returns why it did not work, or nil.

@@ -9,13 +9,15 @@ public struct FormField: View {
     private let label: String
     @Binding private var text: String
     private let mono: Bool
+    private let prompt: String
     private let isSecret: Bool
 
-    /// `isSecret`: for a PIN. It shows dots.
-    public init(_ label: String, text: Binding<String>, mono: Bool = false, isSecret: Bool = false) {
+    /// `prompt`: an example that shows while the field is empty. `isSecret`: for a PIN. It shows dots.
+    public init(_ label: String, text: Binding<String>, mono: Bool = false, prompt: String = "", isSecret: Bool = false) {
         self.label = label
         _text = text
         self.mono = mono
+        self.prompt = prompt
         self.isSecret = isSecret
     }
 
@@ -45,7 +47,9 @@ public struct FormField: View {
 
 private extension FormField {
     @ViewBuilder var field: some View {
-        if isSecret { SecureField("", text: $text) } else { TextField("", text: $text) }
+        if isSecret { SecureField("", text: $text) } else {
+            TextField("", text: $text, prompt: Text(verbatim: prompt).foregroundColor(Theme.Ink.secondary))
+        }
     }
 }
 

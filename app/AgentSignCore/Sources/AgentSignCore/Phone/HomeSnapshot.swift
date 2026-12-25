@@ -117,8 +117,14 @@ extension RelayTrouble {
 
 /// Everything that the home screen and its pages show, at one moment. Pure, so a sample needs no relay.
 public struct HomeSnapshot: Equatable {
+    /// Did the keychain say which keys there are? Before the first unlock after a restart it cannot, and
+    /// that does not mean that a key is missing.
+    public enum KeyReading: Sendable { case done, notYet, failed }
+
     public var deviceName: String
+    public var words: DeviceWords
     public var keys: PhoneKeys
+    public var keyReading: KeyReading
     public var relays: [RelayState]
     public var waiting: [WaitingRequest]
     /// This device's clock minus the clock of a relay, by rk.
@@ -134,12 +140,14 @@ public struct HomeSnapshot: Equatable {
     public var setupState: SetupState
     public var time: TimeWords
 
-    public init(deviceName: String = "iPhone", keys: PhoneKeys, relays: [RelayState] = [], waiting: [WaitingRequest] = [],
+    public init(deviceName: String = "iPhone", words: DeviceWords = .iPhone, keys: PhoneKeys, keyReading: KeyReading = .done, relays: [RelayState] = [], waiting: [WaitingRequest] = [],
                 clockAhead: [String: TimeInterval] = [:], access: [OpenAccess] = [], accessGiven: Int = 0,
                 notices: NoticeSettings? = NoticeSettings(.allowed), app: AppLife, trustedHosts: Int = 0, historyEntries: Int = 0,
                 setupState: SetupState = SetupState(), time: TimeWords = TimeWords()) {
         self.deviceName = deviceName
+        self.words = words
         self.keys = keys
+        self.keyReading = keyReading
         self.relays = relays
         self.waiting = waiting
         self.clockAhead = clockAhead
@@ -154,7 +162,7 @@ public struct HomeSnapshot: Equatable {
     }
 
     /// Nil: the home screen shows.
-    public var setup: SetupModel? { setupState.isOpen ? SetupModel(setupState, keysReady: keys.isReady, relays: relays) : nil }
+    public var setup: SetupModel? { setupState.isOpen ? SetupModel(setupState, keysReady: keys.isReady || keyReading == .notYet, relays: relays, notices: notices) : nil }
 
     // MARK: Rows
 
@@ -194,14 +202,15 @@ public struct HomeSnapshot: Equatable {
     }
 
     public struct AccessRow: Equatable, Identifiable {
-        public var id: String
+        public var rk, rid: String
         public var title, second, left: String
+        public var id: String { "\(rk) \(rid)" }
     }
 
     public var accessRows: [AccessRow] {
         OpenAccess.open(access, now: time.now).map { a in
             let minutes = max(1, Int((a.until.timeIntervalSince(time.now) / 60).rounded(.up)))
-            return AccessRow(id: "\(a.rk) \(a.id)", title: "\(a.relay) can log in", second: "New logins until \(time.clock(a.until))",
+            return AccessRow(rk: a.rk, rid: a.id, title: "\(a.relay) can log in", second: "New logins until \(time.clock(a.until))",
                              left: minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min")
         }
     }
@@ -256,17 +265,28 @@ public struct HomeSnapshot: Equatable {
         public var tone: Tone
         /// Only for trouble.
         public var text: String?
+        public var symbol: Symbols
     }
 
     public var keyRows: [KeyRow] {
-        keys.rows.map { e in
+        guard keyReading == .done else { return [] }
+        return keys.rows.map { e in
             let trouble = Self.keyTrouble(e.state)
-            return KeyRow(id: e.id, name: e.key.label, tone: trouble == nil ? .ok : .danger, text: trouble)
+            return KeyRow(id: e.id, name: e.key.label, tone: trouble == nil ? .ok : .danger, text: trouble, symbol: Self.symbol(e.key.kind))
+        }
+    }
+
+    public static func symbol(_ k: KeyKind?) -> Symbols {
+        switch k {
+        case .login?: return .login
+        case .git?: return .commit
+        case .sshCA?: return .access
+        case nil: return .key
         }
     }
 
     /// `New key…` is the last row only when no key has trouble.
-    public var canAddKey: Bool { keys.isReady && keyRows.allSatisfy { $0.text == nil } }
+    public var canAddKey: Bool { keys.isReady && keyReading == .done && keyRows.allSatisfy { $0.text == nil } }
 
     static func keyTrouble(_ s: PhoneKeys.Entry.State) -> String? {
         switch s {
