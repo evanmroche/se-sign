@@ -178,7 +178,7 @@ final class DeskWindowTests: XCTestCase {
 
     func testTheTimeLeft() {
         func left(_ s: TimeInterval) -> String { time.left(until: now + s) }
-        XCTAssertEqual([899, 60, 5, 3600, 4 * 3600 - 1, 8 * 3600].map(left), ["14 min", "1 min", "1 min", "1 h", "3 h 59 min", "8 h"])
+        XCTAssertEqual(([899, 60, 5, 3600, 14399, 28800] as [TimeInterval]).map(left), ["14 min", "1 min", "1 min", "1 h", "3 h 59 min", "8 h"])
     }
 
     func testTheDaysOfTheHistory() {
