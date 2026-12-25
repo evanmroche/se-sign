@@ -14,6 +14,10 @@ struct PageList<Content: View>: View {
     var body: some View {
         List { content }
             .listStyle(.insetGrouped)
+            // A list with no rows would be white.
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .contentMargins(.top, isInline ? Theme.Space.s : nil, for: .scrollContent)
             .navigationTitle(Text(verbatim: title))
             .navigationBarTitleDisplayMode(isInline ? .inline : .large)
             .tint(Theme.Ink.link)
@@ -28,8 +32,10 @@ struct ListFooter: View {
     var body: some View { NameText(text).textRole(.note) }
 }
 
-/// Text on the bare page, between the groups.
+/// Text on the bare page, between the groups. The list cuts the round corners of a group also from this row,
+/// so the content stays away from them.
 struct BareRow<Content: View>: View {
+    var insets = EdgeInsets(top: Theme.Space.m, leading: Theme.Space.xs, bottom: Theme.Space.m, trailing: Theme.Space.xs)
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -37,7 +43,18 @@ struct BareRow<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.xs, bottom: 0, trailing: Theme.Space.xs))
+            .listRowInsets(insets)
+    }
+}
+
+/// The same as a group of its own, close to the groups around it.
+struct BareSection<Content: View>: View {
+    var insets: EdgeInsets?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Section { if let insets { BareRow(insets: insets) { content } } else { BareRow { content } } }
+            .listSectionSpacing(Theme.Space.s)
     }
 }
 
@@ -132,12 +149,12 @@ struct StateRow: View {
 }
 
 /// `Reported details` between the groups, on the bare page and beside its rule.
-struct ClaimsRow: View {
+struct ClaimsSection: View {
     let claims: [ClaimRow]
     let relay: String
 
     var body: some View {
-        BareRow { ClaimGroup(claims, relay: relay, isOpen: { _ in true }) }
+        BareSection { ClaimGroup(claims, relay: relay, isOpen: { _ in true }) }
     }
 }
 

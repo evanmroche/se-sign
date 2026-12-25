@@ -1,6 +1,7 @@
 #if DEBUG && targetEnvironment(simulator)
 import AgentSignCore
 import SwiftUI
+import UIKit
 
 /// Invented data for the pages behind the home screen.
 @MainActor
@@ -111,6 +112,27 @@ struct SampleStack<Page: View>: View {
     }
 }
 
+/// Scrolls a long list to its end.
+struct ShowsEnd: ViewModifier {
+    func body(content: Content) -> some View {
+        content.onAppear {
+            Task {
+                for _ in 0..<3 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    for case let w as UIWindowScene in UIApplication.shared.connectedScenes { w.windows.forEach(scroll) }
+                }
+            }
+        }
+    }
+
+    private func scroll(_ v: UIView) {
+        if let s = v as? UICollectionView, s.contentSize.height > s.bounds.height {
+            s.setContentOffset(CGPoint(x: 0, y: s.contentSize.height - s.bounds.height + s.adjustedContentInset.bottom), animated: false)
+        }
+        v.subviews.forEach(scroll)
+    }
+}
+
 /// A sheet over an empty page.
 struct SampleSheet<Content: View>: View {
     @ViewBuilder let content: () -> Content
@@ -130,7 +152,7 @@ final class RelaySamples: SampleSet {
                     FitSheet { NoticePage(words: RelayPageModel.result(.finishOnServer(command: DeviceName.unpairCommand("iPhone")), relay: "build-vm")!, button: nil, run: {}, close: {}) }
                 }
             },
-            page("detail.relay.removing") { RelayPage(page: self.model(), isRemoving: true) { _ in } },
+            page("detail.relay.removing") { RelayPage(page: self.model(), isRemoving: true) { _ in }.modifier(ShowsEnd()) },
             page("detail.banners.change") { RelayPage(page: self.model(), asks: .bannersOff) { _ in } },
         ]
     }
@@ -275,6 +297,7 @@ final class SettingsSamples: SampleSet {
         let links = SettingsPage.Links(privacy: URL(string: "https://example.com/privacy"), support: URL(string: "https://example.com/support"))
         return [
             page("detail.settings") { SettingsPage(page: SettingsModel(PageData.home()), hasDemo: true, links: links) { _ in } },
+            page("detail.about") { SettingsPage(page: SettingsModel(PageData.home()), hasDemo: true, links: links) { _ in }.modifier(ShowsEnd()) },
             page("detail.settings.removeall") { SettingsPage(page: SettingsModel(PageData.home()), hasDemo: true, links: links, asks: true) { _ in } },
             page("detail.settings.name", back: "Settings") { DeviceNamePage(typed: "iPhone") { _ in nil } },
         ]

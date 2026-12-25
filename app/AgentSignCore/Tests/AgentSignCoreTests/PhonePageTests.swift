@@ -124,4 +124,17 @@ final class PhonePageTests: XCTestCase {
         let text = "\(ServerSetup().pages)"
         for word in ["Mac", "cable", "Xcode"] { XCTAssertFalse(text.contains(word), word) }
     }
+
+    #if canImport(SwiftUI)
+    /// What is drawn is the command, and breaks only at its spaces.
+    func testACommandIsDrawnAsItIs() {
+        for c in ServerSetup().pages.flatMap(\.steps).flatMap(\.commands).map(\.line) {
+            for longest in [12, 28] {
+                let drawn = CommandRow.drawn(c, longest: longest)
+                XCTAssertEqual(String(drawn.unicodeScalars.filter { $0 != "\u{2060}" && $0 != "\u{200B}" }), c)
+            }
+        }
+        XCTAssertEqual(CommandRow.drawn("-u a-b", longest: 12), "-\u{2060}u a\u{2060}-\u{2060}b")
+    }
+    #endif
 }

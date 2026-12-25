@@ -73,9 +73,6 @@ final class HomeSamples: SampleSet {
             large("home.ax3.waiting", .accessibility3), large("home.ax5.waiting", .accessibility5),
             notice("home.notice.good", KeyRules.Replacement(replaced: ["login", "git", "ssh-ca"], failed: []).words),
             notice("home.notice.bad", CardText.Keys.pushDidNotStart("no valid aps-environment entitlement"), "Try again"),
-            Sample("sheet.newkey") {
-                NavigationStack { HomePage(home: H.home()) }.sheet(isPresented: .constant(true)) { NewKeySheet().environmentObject(AppModel()) }
-            },
         ]
     }
 }

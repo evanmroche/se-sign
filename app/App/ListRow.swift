@@ -36,7 +36,7 @@ struct ListRow: View {
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             if opens {
-                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())

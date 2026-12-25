@@ -80,8 +80,7 @@ struct HostPage: View {
                 ListFooter(HostPageModel.footer.fact)
             }
             if let command = HostPageModel.footer.command {
-                Section { BareRow { CommandRow(command) }.listRowInsets(EdgeInsets()) }
-                    .listSectionSpacing(Theme.Space.s)
+                BareSection(insets: EdgeInsets()) { CommandRow(command) }
             }
             Section {
                 NavigationLink(value: Route.renameHost(page.name)) { NameText("Rename…").textRole(.row, color: Theme.Ink.link) }

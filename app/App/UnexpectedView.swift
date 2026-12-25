@@ -40,16 +40,14 @@ struct UnexpectedPage: View {
 
     var body: some View {
         PageList(title: "Help", isInline: true) {
-            Section {
-                BareRow {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        NameText(UnexpectedHelp.title).textRole(.act).accessibilityAddTraits(.isHeader)
-                        NameText(help.first).textRole(.value, color: Theme.Ink.secondary)
-                    }
+            BareSection {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    NameText(UnexpectedHelp.title).textRole(.act).accessibilityAddTraits(.isHeader)
+                    NameText(help.first).textRole(.value, color: Theme.Ink.secondary)
                 }
             }
             Section { ForEach(Array(help.steps.enumerated()), id: \.offset) { StepRow(number: $0.offset + 1, step: $0.element) } }
-            if !help.claims.isEmpty { Section { ClaimsRow(claims: help.claims, relay: help.relay) } }
+            if !help.claims.isEmpty { ClaimsSection(claims: help.claims, relay: help.relay) }
             Section {
                 NavigationLink(value: Route.requests(help.rk)) {
                     ListRow(lead: .symbol(.requests), title: "Other requests from \(help.relay)", second: count.text)
@@ -82,12 +80,10 @@ struct ServerSetupPages: View {
         let page = setup.pages[shown]
         ScrollViewReader { scroll in
             PageList(title: "Set up a server", isInline: true) {
-                Section {
-                    BareRow {
-                        VStack(alignment: .leading, spacing: Theme.Space.s) {
-                            NameText(page.title).textRole(.act).accessibilityAddTraits(.isHeader)
-                            NameText(page.text).textRole(.value, color: Theme.Ink.secondary)
-                        }
+                BareSection {
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        NameText(page.title).textRole(.act).accessibilityAddTraits(.isHeader)
+                        NameText(page.text).textRole(.value, color: Theme.Ink.secondary)
                     }
                     .id("top")
                 }

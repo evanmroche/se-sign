@@ -65,12 +65,28 @@ struct EntryView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var timeZone
+    @State private var trusts: HostKeyToTrust?
     let id: UUID
 
     var body: some View {
         if let e = Store.entries.first(where: { $0.id == id }),
            let page = EntryPageModel(e, trusted: Set(Store.hosts.names.keys), time: ListTime(now: Date(), locale: locale, timeZone: timeZone)) {
-            EntryPage(page: page, help: .unexpected(.entry(id)), details: CardText.export([e]))
+            EntryPage(page: page, help: .unexpected(.entry(id)), details: CardText.export([e])) {
+                trusts = page.unknownHostKey.map {
+                    HostKeyToTrust(fingerprint: $0, relay: page.relay, claimed: page.claims.first { $0.label == "Host" }?.value, pins: Store.hosts.names)
+                }
+            }
+            .sheet(item: $trusts) { key in
+                FitSheet(CardText.Trust.title) {
+                    TrustForm(key, requestEnded: true) { name in
+                        do { try Store.trust(key.fingerprint, as: name, relay: key.relay) } catch { return "\(error)" }
+                        trusts = nil
+                        model.objectWillChange.send()
+                        return nil
+                    }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { trusts = nil } } }
+                }
+            }
         } else {
             // The oldest entries go when new ones come.
             EmptyPage(symbol: .history, words: Words(.plain, "This entry is gone"))
@@ -89,7 +105,7 @@ struct EntryPage: View {
 
     var body: some View {
         PageList(title: "Request", isInline: true) {
-            Section { BareRow { NameText(page.act).textRole(.act).accessibilityAddTraits(.isHeader) } }
+            BareSection { NameText(page.act).textRole(.act).accessibilityAddTraits(.isHeader) }
             Section {
                 HistoryResultRow(page: page)
                 if let why = page.reason { NameText(why).textRole(.value) }
@@ -105,7 +121,7 @@ struct EntryPage: View {
                     ListHeader(g.title)
                 }
             }
-            if !page.claims.isEmpty { Section { ClaimsRow(claims: page.claims, relay: page.relay) } }
+            if !page.claims.isEmpty { ClaimsSection(claims: page.claims, relay: page.relay) }
             Section {
                 NavigationLink(value: help) { ListRow(lead: .symbol(.unknown), title: CardText.unexpectedLink) }
                 if page.unknownHostKey != nil, let trust {
