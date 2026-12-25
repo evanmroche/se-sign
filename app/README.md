@@ -90,7 +90,9 @@ Agent Sign Desk does these steps for you
 
 ## On the iPhone
 
-- **Pair:** open the relay's link with the Camera, or paste it. Compare the name, the URL, and `rk`.
+- **First start:** three steps make the keys, pair a relay, and choose banners. You can skip each step.
+- **Pair:** scan the relay's code in the app or with the Camera, or paste the link. Compare the name and the
+  address.
   The app refuses a relay whose name another paired relay has. Forget the old one first.
 - **New key…** makes one more key of a kind, with a label. **Delete key…** asks for Face ID or the
   passcode, and for the key's name.

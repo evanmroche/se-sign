@@ -73,6 +73,22 @@ struct SetupPage: View {
     static let tile: CGFloat = 64
 
     var body: some View {
+        ScrollViewReader { scroll in
+            // In large text the next step can be under the screen.
+            steps.onChange(of: setup.current) { _, now in withAnimation { scroll.scrollTo(now) } }
+        }
+        .background(Theme.background)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let now = setup.current {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Skip") { act(.skip(now)) }.disabled(keyStep == .making)
+                }
+            }
+        }
+    }
+
+    private var steps: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.l) {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -84,7 +100,7 @@ struct SetupPage: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(setup.steps.indices, id: \.self) { i in
                         if i > 0 { Hairline() }
-                        step(setup.steps[i], number: i + 1).padding(Theme.Space.l)
+                        step(setup.steps[i], number: i + 1).padding(Theme.Space.l).id(Optional(setup.steps[i].step))
                     }
                 }
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
@@ -94,15 +110,6 @@ struct SetupPage: View {
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.bottom, Theme.Space.xl)
-        }
-        .background(Theme.background)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if let now = setup.current {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Skip") { act(.skip(now)) }.disabled(keyStep == .making)
-                }
-            }
         }
     }
 
@@ -130,7 +137,7 @@ struct SetupPage: View {
         case .banners:
             if s.state == .done {
                 let none = relays.allSatisfy { $0.banners == .notPossible }
-                SetupStepRow(number, s.state, "Banners chosen", none ? "\(names) cannot send banners. Keep the app open while your agent works." : nil)
+                SetupStepRow(number, s.state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep the app open while your agent works." : nil)
             } else if isNow, setup.noticesDenied {
                 SetupStepRow(number, s.state, "Notifications are off", "A request waits for 60 seconds only. A banner tells you at once.", isNotice: true) {
                     SheetButton(CardText.turnOnInSettings) { act(.openNotices) }

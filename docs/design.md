@@ -98,10 +98,12 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 `local` is for the desk only (see "Offline fallback").
 
 - The code is valid for 10 minutes and for one use. A new `agent-sign pair` replaces it.
-- The iOS Camera app opens the link in Agent Sign. The app also accepts a pasted link.
+- The iOS Camera app opens the link in Agent Sign. The app has a scanner of its own, which takes only a
+  pairing link and keeps no picture. It also accepts a pasted link.
 - An app that is built with its own `AGENT_SIGN_URL_SCHEME` accepts links with that scheme and with
   `agentsign`.
-- The app shows the relay name, the URL, and `rk`, and asks the owner to confirm.
+- The app shows the relay name and the address, and asks the owner to confirm. The page of the relay shows
+  `rk`.
 - The app and the desk refuse a relay whose name another paired relay has with another `rk`. The
   owner must forget the old one first.
 

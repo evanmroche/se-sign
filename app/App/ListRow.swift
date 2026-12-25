@@ -36,7 +36,7 @@ struct ListRow: View {
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             if opens {
-                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
@@ -59,7 +59,7 @@ struct ListRow: View {
     }
 
     private func symbol(_ s: String, _ color: Color) -> some View {
-        Image(systemName: s).textRole(.row, color: color).fontWeight(.medium).imageScale(.medium).frame(width: column).accessibilityHidden(true)
+        Image(systemName: s).textRole(.value, color: color).fontWeight(.medium).frame(width: column).accessibilityHidden(true)
     }
 }
 

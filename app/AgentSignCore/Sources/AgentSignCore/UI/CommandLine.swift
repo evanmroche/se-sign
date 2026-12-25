@@ -15,8 +15,10 @@ public struct CommandRow: View {
 
     public var body: some View {
         HStack(spacing: 0) {
-            // As it is: a drawn hyphen that is no hyphen would be typed wrong.
-            Text(verbatim: command)
+            // As it is: a drawn hyphen that is no hyphen would be typed wrong. The sign after it only keeps
+            // the word whole, and nobody can copy it from here.
+            Text(verbatim: command.replacingOccurrences(of: "-", with: "-\u{2060}"))
+                .accessibilityLabel(Text(verbatim: command))
                 .textRole(.value, mono: true)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
