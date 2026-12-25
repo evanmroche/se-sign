@@ -372,7 +372,8 @@ A pairing code stays usable after a `409`, and nothing changes.
 - `key`: the name of the paired key that `public_key` matches.
 - `device`: the paired device that holds the key.
 - `caller` comes from `SO_PEERCRED` and `/proc` at the time of the request. `chain` is the
-  `comm` names of the process and up to 4 parents. The card shows it as the relay's claim.
+  `comm` names of the process and up to 4 parents. The card shows `user` in the row **From**, and the rest
+  as reported details. See "The checks (the app)".
 - `binds`: every `session-bind@openssh.com` the client sent on this agent connection, in order.
   Empty for a git signature.
 - `payload`: for an `sshsig` request (the data starts with `SSHSIG`), the b64 payload that the
@@ -383,16 +384,27 @@ A pairing code stays usable after a `409`, and nothing changes.
   `pairing changed`, `key removed`, `approved on mac-desk`.
 - `remote`: the URL of the repo's remote that the git wrapper sent with the payload, without a
   user, password, query, or fragment. Left out when there is none. The card shows it as
-  the relay's claim.
+  a reported detail.
 - `others`: the other devices that got the same request at the same time (see "Signing with
-  whichever device answers first"). Left out when there is none. The card shows them as the relay's claim.
+  whichever device answers first"). Left out when there is none. The card shows them as a reported detail.
 
 ## The checks (the app)
 
-The app keeps two kinds of text apart. What the device checked or set itself stands on the card. What only
-the relay says stands apart from it, under `<relay> says (not checked)`: the caller, its command and
-folder, the repo's remote, and the names of other devices. This is so in the history and the help too. A
-claim can raise the risk level. It never lowers the level, and it never removes a warning.
+The app keeps two kinds of text apart. What the device checked or set itself stands on the card. What a
+program on the relay can change stands apart from it, under `Reported details`: the programs that led to the
+request, the command, the folder, the repo's remote, the host in the command, and the names of other
+devices. Under them the card says `A program on <relay> can change these.` This is so in the history and the
+help too. A reported detail can raise the risk level. It never lowers the level, and it never removes a
+warning.
+
+The row **From** says who asks: `<user> on <relay>`, and `Signed with the key of <relay>` under it. It stands
+with what the device checked, for two reasons. The device verified the signature of the relay over the
+answer. And the relay reads the user from the kernel (`SO_PEERCRED`), so the program that asks cannot change
+it. A relay that someone took over can still send another user. The user stands there only as a plain name:
+`A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, at most 32 characters, with a `$` at the end or not. With any other
+name, the row has the relay alone, and the name is a reported detail.
+
+**Started by** shows `chain` with the first program first. The card draws 4 programs, and the details all.
 
 The same code (`AgentSignCore`) runs the checks in the service extension (banner text), the content
 extension (card), the app (its request list), and the desk.
@@ -493,7 +505,7 @@ not see which files changed.
 The card does not show the parent hashes, the dates, or the diff. The details show the first 10 characters
 of the tree hash.
 
-The **Repo** row stands with the claims of the relay. It shows `remote` as host and path, for example
+The **Repo** row is a reported detail. It shows `remote` as host and path, for example
 `github.com/acme/widgets`. Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd`
 is in a **Folder** row that only the details show.
 
@@ -560,7 +572,7 @@ Only the signed answer of the relay says how a request ended. The clock of the d
 
 - For an unknown host, the card has the link **Trust this key…**. It opens the app on the iPhone, and a
   sheet on the Mac. There is no trust in the notification.
-- The owner types the name of the host. The name from the ssh command is the relay's claim. It stands
+- The owner types the name of the host. The name from the ssh command is a reported detail. It stands
   under the field and never fills it in. The Mac fills in a name only from its own `known_hosts`.
 - Compare the fingerprint with the server before you trust the key. The sheet has a field that compares it.
 - The app warns when the name looks like another trusted name, and when it adds a second key to a name.
@@ -1116,7 +1128,7 @@ client does.
   still pending.
 - A request with `others` that the YubiKey cannot sign is left alone, not denied, so it does not
   end the request on the phone. Without `others`, the card shows and says **Plug in the YubiKey**.
-- The card names the other devices asked, with the claims of the relay.
+- The card names the other devices asked, under the reported details.
 
 ### Unknown hosts on the desk
 
@@ -1126,7 +1138,7 @@ client does.
   against the same files. A login that starts on another machine used the files of that machine.
 - A host key that is marked `@revoked` in those files is refused, also when it is pinned. ssh refuses it too.
 - The sheet **Trust this host key** has a name field. When known_hosts has a name for the key, the field has
-  it, but never a name that another pinned key has. The host in the ssh command line is the relay's claim
+  it, but never a name that another pinned key has. The host in the ssh command line is a reported detail
   and never fills the field. Trust saves the pin in `pins.json` and checks the request again.
 
 ### The desk card
