@@ -15,6 +15,13 @@ extension AppModel {
         show(RequestController(relay: relay, requestID: rid), page)
     }
 
+    /// While the owner connects an agent, the first request opens by itself: these screens have no list.
+    func openWhileConnecting() {
+        guard Store.setup?.isOpen == true || path.last == .serverPage(.agent),
+              let r = engine.waiting.open.first(where: { !closedCards.contains(AppSheet.card(rk: $0.relay.rk, $0.request.id)) }) else { return }
+        open(r)
+    }
+
     func sayNotPaired() { say(PhoneText.notPaired, .init(title: "Pair a relay…", action: .pair)) }
 
     /// A card never replaces the open one. It waits for it.

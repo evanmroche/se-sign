@@ -5,7 +5,7 @@ import SwiftUI
 /// How far the setup is. What is there decides, so a key that was made elsewhere counts too.
 struct SetupProgress: Equatable {
     enum Step: Int, CaseIterable, Identifiable {
-        case keys = 1, relay, sample
+        case keys = 1, relay, sample, agent
         var id: Self { self }
     }
 
@@ -15,9 +15,10 @@ struct SetupProgress: Equatable {
     /// The one step to do. nil: the setup is at its end.
     private(set) var current: Step?
 
-    init(hasKeys: Bool, hasRelay: Bool, tried: Bool, skipped: Set<Step> = []) {
+    init(hasKeys: Bool, hasRelay: Bool, tried: Bool, wasAsked: Bool, skipped: Set<Step> = []) {
+        let done: [Step: Bool] = [.keys: hasKeys, .relay: hasRelay, .sample: tried, .agent: wasAsked]
         for s in Step.allCases {
-            let isDone = s == .keys ? hasKeys : s == .relay ? hasRelay : tried
+            let isDone = done[s] == true
             if isDone {
                 states[s] = .done
             } else if skipped.contains(s) {
@@ -33,6 +34,13 @@ struct SetupProgress: Equatable {
     var isReady: Bool { states[.keys] == .done && states[.relay] == .done }
 }
 
+extension DeskSnapshot {
+    /// A request came, so an agent uses the relay. What the owner did here is no request.
+    var wasAsked: Bool {
+        !waiting.isEmpty || history.contains { if case .event = $0.content { return false } else { return true } }
+    }
+}
+
 /// The first start, for a person who does not know the app: what it does, what a key is, and what a
 /// relay is, each in one line. Nothing is made before a click, and every step can wait.
 struct SetupPage: View {
@@ -41,17 +49,18 @@ struct SetupPage: View {
     @AppStorage(DeskSettings.setupSkipKey(.keys)) private var skipsKeys = false
     @AppStorage(DeskSettings.setupSkipKey(.relay)) private var skipsRelay = false
     @AppStorage(DeskSettings.setupSkipKey(.sample)) private var skipsSample = false
+    @AppStorage(DeskSettings.setupSkipKey(.agent)) private var skipsAgent = false
     @AppStorage(DeskSettings.setupTriedKey) private var tried = false
     @AppStorage(DeskSettings.soundKey) private var sound = true
     @State private var asksForPassword = false
     @State private var sheet: KeyAction?
-    @State private var installsRelay = false
+    @State private var help: ServerSetup.Topic?
     let desk: DeskSnapshot
     let actions: DeskActions
 
     private var progress: SetupProgress {
-        let skipped = [(SetupProgress.Step.keys, skipsKeys), (.relay, skipsRelay), (.sample, skipsSample)].filter(\.1).map(\.0)
-        return SetupProgress(hasKeys: !desk.keys.isEmpty, hasRelay: !desk.relays.isEmpty, tried: tried, skipped: Set(skipped))
+        let skipped = [(SetupProgress.Step.keys, skipsKeys), (.relay, skipsRelay), (.sample, skipsSample), (.agent, skipsAgent)].filter(\.1).map(\.0)
+        return SetupProgress(hasKeys: !desk.keys.isEmpty, hasRelay: !desk.relays.isEmpty, tried: tried, wasAsked: desk.wasAsked, skipped: Set(skipped))
     }
 
     var body: some View {
@@ -70,6 +79,8 @@ struct SetupPage: View {
                 step(.relay, p) { relay }
                 Hairline()
                 step(.sample, p) { sample }
+                Hairline()
+                step(.agent, p) { agent }
             }
         }
         .alert("Make keys that the login password guards?", isPresented: $asksForPassword) {
@@ -79,12 +90,12 @@ struct SetupPage: View {
             Text("Anyone who knows the password can use them, for the whole life of the keys.")
         }
         .sheet(item: $sheet) { a in KeySheet(action: a, desk: desk, actions: actions) { sheet = nil } }
-        .background(Color.clear.sheet(isPresented: $installsRelay) { InstallRelaySheet { installsRelay = false } })
+        .background(Color.clear.sheet(item: $help) { t in ServerHelpSheet(topic: t) { help = nil } })
     }
 
     private func end(_ p: SetupProgress) -> some View {
         StatusHeader(p.isReady ? .ok : .off, p.isReady ? "This Mac is ready" : "That is all for now",
-                     text: p.isReady ? "A card opens when an agent needs you. You can close this window."
+                     text: p.isReady ? p.states[.agent] == .done ? "A card opens when an agent needs you. You can close this window." : "But no request comes before you connect your agent."
                          : "This Mac still needs a key and a relay. To go on, choose Set up… in the menu bar.",
                      steps: [.init("Done", isMain: true) { setsUp = false }])
             .padding(Theme.Space.m)
@@ -96,12 +107,16 @@ struct SetupPage: View {
         .keys: ("Make or add keys", "Your keys sign SSH logins and git commits."),
         .relay: ("Connect your server", "The relay is a small program on your server. It sends the requests here."),
         .sample: ("Try it", "See what a request looks like. The sample signs nothing."),
+        .agent: ("Connect your agent", "A few commands on your server. Without them, no request comes."),
     ]
 
     private func step<More: View>(_ s: SetupProgress.Step, _ p: SetupProgress, @ViewBuilder more: () -> More) -> some View {
         let words = Self.words[s]!, state = p.states[s]!
-        // What is done needs no words about what it is.
-        return SetupStep(number: s.rawValue, state: state, title: state == .done ? done(s) : words.title, meaning: state == .done ? nil : words.meaning, skip: { skip(s) }) { if state == .now { more() } }
+        // As on the iPhone, only the step of now says what it is.
+        return SetupStep(number: s.rawValue, state: state, title: state == .done ? done(s) : words.title, meaning: state == .now ? words.meaning : nil, skip: { skip(s) }) {
+            // The commands stay here at the end: no other page has them.
+            if state == .now || s == .agent && state == .skipped && p.isReady { more() }
+        }
     }
 
     private func done(_ s: SetupProgress.Step) -> String {
@@ -109,6 +124,7 @@ struct SetupPage: View {
         case .keys: return "Keys made"
         case .relay: return desk.relays.count == 1 ? "\(desk.relays[0].name) is paired" : "\(desk.relays.count) relays are paired"
         case .sample: return "You saw a sample request"
+        case .agent: return "Your agent is connected"
         }
     }
 
@@ -117,6 +133,7 @@ struct SetupPage: View {
         case .keys: skipsKeys = true
         case .relay: skipsRelay = true
         case .sample: skipsSample = true
+        case .agent: skipsAgent = true
         }
     }
 
@@ -126,7 +143,7 @@ struct SetupPage: View {
             Button("Go back to the keys") { skipsKeys = false }.prominent()
         } else {
             part("First, install the relay", "Skip this if your server has it.")
-            Button("Install it first…") { installsRelay = true }
+            Button("Install it first…") { help = .relay }
             part("Then pair it", "On your server, run this. Then paste the link that it shows.").padding(.top, Theme.Space.s)
             CommandRow("sudo agent-sign pair")
             Button("Paste the link…") { navigation.wantsPairing = true }.prominent()
@@ -148,6 +165,17 @@ struct SetupPage: View {
             tried = true
         }
         .prominent()
+    }
+
+    /// The relay is there, but no program uses it yet. The step ends by itself with the first request.
+    @ViewBuilder private var agent: some View {
+        HStack(spacing: Theme.Space.s) {
+            ProgressView().controlSize(.small)
+            NameText("Waiting for the first request").textRole(.value, color: Theme.Ink.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        let show = Button("Show the commands…") { help = .agent }
+        if skipsAgent { show } else { show.prominent() }
     }
 
     // MARK: The keys
@@ -310,14 +338,15 @@ private struct SetupStep<More: View>: View {
     }
 }
 
-/// How to put the relay on a server, with the commands of the guides. The same words as on the iPhone.
-struct InstallRelaySheet: View {
+/// What to do on the server, with the commands of the guides. The same words as on the iPhone.
+struct ServerHelpSheet: View {
+    let topic: ServerSetup.Topic
     /// "Done", or the way back when it stands in another sheet.
     var button = "Done"
     let close: () -> Void
 
     var body: some View {
-        let page = ServerSetup(words: .mac).page(.relay)
+        let page = ServerSetup(words: .mac).page(topic)
         VStack(alignment: .leading, spacing: 0) {
             NameText(page.title).textRole(.status).accessibilityAddTraits(.isHeader).padding(Theme.Size.cardPadding)
             Hairline()
@@ -329,6 +358,7 @@ struct InstallRelaySheet: View {
             }
             Hairline()
             HStack {
+                if let guide = page.guide { Link("Full guide, with other ways", destination: guide).textRole(.value, color: Theme.Ink.link) }
                 Spacer()
                 Button(button, action: close).mainButton()
             }

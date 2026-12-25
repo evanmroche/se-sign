@@ -44,7 +44,7 @@ struct PairSheet: View {
                 }, cancel: close)
             }
         } else if installsRelay {
-            InstallRelaySheet(button: "Back") { installsRelay = false }
+            ServerHelpSheet(topic: .relay, button: "Back") { installsRelay = false }
         } else {
             DeskSheet("Pair a relay") {
                 if !hasError {

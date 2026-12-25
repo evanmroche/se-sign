@@ -99,21 +99,22 @@ struct NoticePage: View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             ResultLine(.init(words))
             if let detail {
-                DisclosureGroup {
-                    LongDetail(text: detail)
-                } label: {
-                    Text("Technical reason").textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
-                        .frame(minHeight: Theme.Size.hitArea)
-                }
-                .tint(Theme.Ink.link)
+                FoldRow("Technical reason") { LongDetail(text: detail) }
             }
             if let button {
                 VStack(spacing: Theme.Space.s) {
-                    SheetButton(button, action: run)
-                    SheetButton("Close", .neutral, action: close)
+                    // A push from a stranger is no reason to pair one.
+                    if words == PhoneText.notPaired {
+                        SheetButton("Close", action: close)
+                        SheetButton(button, .neutral, action: run)
+                    } else {
+                        SheetButton(button, action: run)
+                        SheetButton("Close", .neutral, action: close)
+                    }
                 }
             } else {
-                SheetButton("Done", action: close)
+                // Blue after a success. Nothing to be glad about: gray.
+                if words.tone == .ok { SheetButton("Done", action: close) } else { SheetButton("Close", .neutral, action: close) }
             }
         }
     }
@@ -128,5 +129,36 @@ private struct LongDetail: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, Theme.Space.s)
+    }
+}
+
+/// A link that opens more under it, with the same thin gray chevron as the rows.
+struct FoldRow<Content: View>: View {
+    @Environment(\.lessMotion) private var lessMotion
+    @State private var isOpen: Bool
+    private let title: String
+    private let content: Content
+
+    init(_ title: String, isOpen: Bool = false, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+        _isOpen = State(initialValue: isOpen)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Button { withAnimation(lessMotion ? nil : .snappy(duration: 0.2)) { isOpen.toggle() } } label: {
+                HStack(spacing: Theme.Space.s) {
+                    Text(verbatim: title).textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Icon(.opensPage, .accessory, color: Color(uiColor: .tertiaryLabel)).rotationEffect(.degrees(isOpen ? 90 : 0))
+                }
+                .frame(minHeight: Theme.Size.hitArea)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityValue(isOpen ? "Open" : "Closed")
+            if isOpen { content }
+        }
     }
 }

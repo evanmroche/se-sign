@@ -292,6 +292,8 @@ public enum CardText {
     public static func moreWaiting(_ n: Int) -> String { "\(n) more waiting" }
     public static func manyRequests(_ n: Int, relay: String) -> String { "\(ordinal(n)) request from \(relay) in 5 min" }
     public static let readWarning = "Read the warning first"
+    public static let scrollToSeeAll = "Scroll to see all"
+    static func readName(_ label: String) -> String { "Read the \(label.lowercased()) name first" }
     public static let readSubject = "Read the subject first"
     public static let readTagName = "Read the tag name first"
     public static let showDetails = "Show details"
@@ -325,9 +327,7 @@ public enum CardText {
             switch f.host {
             case .trusted(let name): return ["Log in to \(name)", user]
             case .unknown: return ["Log in to an unknown host", user]
-            case .differentKey:
-                let host = "Log in to a host with a different key"
-                return plain ? ["\(host) \(user)"] : [host, user]
+            case .differentKey: return ["Log in to a host with a different key", user]
             }
         case .git(let f)?: return [f.tag == nil ? "Sign this commit" : "Sign this tag"]
         case .access?:
@@ -395,7 +395,7 @@ public enum CardText {
     public static let spokenClaim = "Reported:"
 
     public static func filesChanged(_ n: Int) -> String { n == 0 ? "No file changed" : "\(n) file\(n == 1 ? "" : "s") changed" }
-    public static func moreFiles(_ n: Int) -> String { "+\(n) file\(n == 1 ? "" : "s"). Show all" }
+    public static func moreFiles(_ n: Int) -> String { n <= 0 ? "Show all" : "+\(n) file\(n == 1 ? "" : "s"). Show all" }
 
     /// In place of the files, when this device has no checked list.
     static func noFiles(_ f: FileList) -> String? {
@@ -405,6 +405,9 @@ public enum CardText {
         case .none, .mismatch: return "Not shown"
         }
     }
+
+    /// Under each time of an SSH access.
+    static let sessionsLine = "Open sessions can stay longer. The server decides."
 
     // MARK: Notices
 
@@ -452,7 +455,7 @@ public enum CardText {
                        "Agent Sign does not know \(count == 1 ? "this field. It" : "them. They") will be signed too.")
         case .field(let name, let count):
             return say("Unusual commit field: \(name)" + (count > 1 ? ", \(count) times" : ""),
-                       name == "mergetag" ? "This commit merges a signed tag. Read it if you did not expect a merge."
+                       name == "mergetag" ? "This commit merges a signed tag. If you did not expect a merge, deny."
                            : "Agent Sign does not know this field. It will be signed too.")
         case .moreFields(let count):
             return say(count == 1 ? "1 more unusual field" : "\(count) more unusual fields",
@@ -465,11 +468,12 @@ public enum CardText {
             return say("This tag points to \(known), not to a commit", "Check that you expect this.")
         case .longSubject(let count): return say("Long subject: \(count) characters", readAll)
         case .longTagName(let count): return say("Long tag name: \(count) characters", readAll)
+        case .longPerson(let label, let count): return say("Long \(label.lowercased()) name: \(count) characters", readAll)
         case .blankSubject: return say("The subject looks empty", "The first line has only special spaces.")
         case .strayMarks(let count):
             return say("Hidden characters in the message",
                        count == 1 ? "1 mark that you cannot see. It shows as � here." : "\(count) marks that you cannot see. They show as � here.")
-        case .filesDoNotMatch: return say("The file list does not match this commit", "\(relay) sent it with the request. Agent Sign shows none of it.")
+        case .filesDoNotMatch: return say("The file list does not match this commit", "Look at the commit on \(relay) before you approve.")
         case .opensMore(let all):
             return say("This login opens more than a command", all.map(opens).joined(separator: " "))
         case .knownHostsNotRead(let file):
@@ -487,7 +491,7 @@ public enum CardText {
         }
     }
 
-    private static let readAll = "Open “Show all” and read it before you approve."
+    private static let readAll = "Open “Show all” and read all of it before you approve."
     static func short(_ who: String) -> String { CutText(who, max: CutText.subjectMax).shown }
 
     /// The text with a full stop.
@@ -515,11 +519,11 @@ public enum CardText {
         case .noPayload: return ("there is no message to check", "On \(relay), sign with agent-sign-git.")
         case .notGitObject, .notSignature:
             return ("this is not a git commit or tag", "Agent Sign cannot show you what you would sign.")
-        case .namespace(let x): return ("this is not for git", "It asks for a signature for \(HostName.inSentence(x) ?? "something else").")
+        case .namespace(let x): return ("this is not for git", "Agent Sign signs only for git\(HostName.inSentence(x).map { ", and this is for “\($0)”" } ?? "").")
         case .hash: return ("an old kind of signature", "Update agent-sign on \(relay).")
         case .revoked(let file):
             return ("this \(w.name) marks the host key as revoked",
-                    "A line in \(file) says that this key must not be used. ssh refuses it too.")
+                    "A line in \(file) says that this key must not be used.")
         case .hiddenCharacters: return ("the message has hidden control characters", "They can hide what the text says.")
         case .unknownKey:
             return ("this key is not on this \(w.name)", "It was deleted or replaced. Open \(w.app) to send the key list again.")
@@ -536,7 +540,8 @@ public enum CardText {
         case .renamed(let x): return ("the relay has a new name", "It now \(HostName.inSentence(x).map { "calls itself \($0)" } ?? "has another name"). Remove it and pair it again.")
         case .changed: return ("the request changed", "\(relay) sent other content while this was open. Do not trust it.")
         case .anotherRequest: return ("this is another request", "\(relay) did not send the request that you opened.")
-        case .other(let text): return (ShownText.oneLine(text), nil)
+        // The details have the technical text.
+        case .other: return ("this app does not know the reason", "Update Agent Sign on this \(w.name).")
         }
     }
 
@@ -597,23 +602,24 @@ public enum CardText {
     public static func signing(_ t: SignTrouble, relay: String, _ w: DeviceWords) -> Words {
         switch t {
         case .lockout:
-            return Words(.notice, "\(w.bio) is locked", "Lock the \(w.name) and unlock it with the passcode. Then try again.")
-        case .notSetUp: return Words(.danger, "\(w.bio) is not set up", "The key needs it. Open Settings.")
+            return Words(.notice, "\(w.bio) is locked", "Lock the \(w.name) and unlock it with the \(w.isMac ? "password" : "passcode"). Then try again.")
+        case .notSetUp: return Words(.danger, "\(w.bio) is not set up",
+                                        w.isMac ? "Add a fingerprint in System Settings." : "Set it up in the Settings app. Then try again.")
         case .keyDead:
             return Words(.danger, "This key no longer works", "\(w.bio) was set up again on this \(w.name). Make a new key in Agent Sign.")
         case .keyMissing(let name): return Words(.danger, "The key \(name) is missing", "Make it again in Agent Sign.")
-        case .macUnavailable: return Words(.notice, "Touch ID is not available now", "Unlock the Mac, or open its lid.")
+        case .macUnavailable: return Words(.notice, "Touch ID is not available now", "Unlock the Mac, or open its lid. Then try again.")
         // The agent gives one code for "no touch", "refused" and "PIN forgotten".
         case .noTouch: return Words(.notice, "The YubiKey did not sign", "No touch came, or the YubiKey refused.")
         case .agentUnreachable:
-            return Words(.danger, "Cannot reach the ssh-agent", "The YubiKey needs it. Log out and in again, or run yk-load.")
-        case .agentFailed: return Words(.danger, "The ssh-agent did not answer", "Log out and in again, or run yk-load.")
-        case .noLibrary(let path): return Words(.danger, "The YubiKey library is missing", path)
+            return Words(.danger, "Cannot reach the ssh-agent", "Log out and in again, or run yk-load. Then try again.")
+        case .agentFailed: return Words(.danger, "The ssh-agent did not answer", "Log out and in again, or run yk-load. Then try again.")
+        case .noLibrary(let path): return Words(.danger, "The YubiKey library is missing", "Install yubico-piv-tool, so that this file is there: \(path)")
         case .notAccepted:
             return Words(.danger, "\(relay) did not accept the signature",
-                         w.isMac ? "Compare the versions on the page Updates." : "Compare the versions in Settings, Versions.")
+                         w.isMac ? "Compare the versions on the page Updates. Then try again." : "Compare the versions in Settings, Versions. Then try again.")
         case .relayRenamed(let x): return Words(.danger, "\(relay) has a new name", "It now calls itself \(x). Remove it and pair it again.")
-        case .clockAhead: return Words(.notice, "The clocks differ", "This device is ahead of \(relay). Set both clocks to automatic.")
+        case .clockAhead: return Words(.notice, "The clocks differ", "This device is ahead of \(relay). Set both clocks to automatic. Then try again.")
         case .other(let text): return Words(.danger, "Signing failed", CutText(ShownText.oneLine(text)).shown)
         }
     }
@@ -628,7 +634,7 @@ public enum CardText {
 
     public static func pin(_ s: PINStep) -> Words {
         switch s {
-        case .first: return Words(.plain, "Unlock the YubiKey", "Agent Sign loads it, then you touch it.")
+        case .first: return Words(.plain, "Unlock the YubiKey")
         case .reload: return Words(.plain, "Unlock the YubiKey again", "The YubiKey did not sign. It can have forgotten its PIN.")
         case .wrong: return Words(.notice, "That PIN did not work", "1 try left here. The YubiKey locks after 3 wrong PINs.")
         case .notAPIN: return Words(.notice, "A YubiKey PIN has 6 to 8 characters", "This one was not tried.")
@@ -637,7 +643,7 @@ public enum CardText {
         case .noLibrary(let path): return Words(.danger, "The YubiKey library is missing", path)
         case .blocked:
             return Words(.notice, "Two PIN tries failed",
-                         "Agent Sign stops here, so that the YubiKey does not lock. Load it yourself in Terminal:", command: "yk-load")
+                         "Load the YubiKey yourself in Terminal:", command: "yk-load")
         }
     }
 
@@ -653,29 +659,23 @@ public enum CardText {
         case .keyRemoved: return Words(.gray, "Ended. The key was removed.")
         case .deviceRemoved: return Words(.gray, "Ended. This device was removed from \(relay).")
         case .pairingChanged: return Words(.gray, "Ended. The pairing changed.")
-        case .clientLeft: return Words(.gray, "Ended. The program stopped waiting.", "Nothing was sent to it.")
+        case .clientLeft: return Words(.gray, "Ended. The program stopped waiting.")
         case .relayStopped: return Words(.gray, "Ended. \(relay) stopped.", "Ask the agent to try again.")
         case .gone: return Words(.gray, "This request is gone.")
         case .sample: return Words(.gray, "This was a sample. Nothing was signed.")
-        case .other: return Words(.gray, "Ended.", "\(relay) gave no reason that Agent Sign knows.")
+        case .other: return Words(.gray, "Ended.")
         }
     }
 
     /// The words after "Approved". `until`: the end time that was signed, as text.
     static func approved(_ v: Review?, relay: String, until: String?, signedID: String? = nil) -> Words {
         switch v?.facts {
-        case .login(let f)?:
-            switch f.host {
-            case .trusted(let name): return Words(.ok, "Approved", "\(relay) can log in to \(name).")
-            case .unknown: return Words(.ok, "Approved", "\(relay) can log in to an unknown host.")
-            case .differentKey: return Words(.ok, "Approved", "\(relay) can log in to a host with a different key.")
-            }
         case .git(let f)?:
             let id = signedID.map { "\n\(f.tag == nil ? "Commit" : "Tag") \($0.prefix(10))" } ?? ""
             return Words(.ok, "Approved", (f.tag == nil ? "The commit is signed." : "The tag is signed.") + id)
         case .access?:
-            return Words(.ok, until.map { "Approved until \($0)" } ?? "Approved", "New logins until then. Open sessions can stay longer.")
-        case nil: return Words(.ok, "Approved")
+            return Words(.ok, "Approved", until.map { "New logins until \($0)." })
+        case .login?, nil: return Words(.ok, "Approved")
         }
     }
 
@@ -733,6 +733,7 @@ public enum CardText {
         case .waitingForOwner(.password): return .password
         case .waitingForOwner(.yubiKey): return .touchKey
         case .timeUp, .expired: return .expired
+        case .ended: return .ended
         // The relay gives the name of the other device, not its kind. The usual pair is a Mac and
         // an iPhone.
         case .elsewhere(_, let on): return w.isMac == (on == nil) ? .mac : .iPhone
@@ -776,19 +777,16 @@ public enum CardText {
         }
 
         public static func noFetch(relay: String) -> Banner {
-            .init("Request from \(relay)", "Cannot get the details: no answer from \(relay). Open Agent Sign to try again.")
+            .init("Request from \(relay)", "Cannot get the details. Open Agent Sign to try again.")
         }
         public static func timeout(relay: String) -> Banner {
             .init("Request from \(relay)", "Press and hold to get the details.")
         }
-        /// An old push from a relay that is not paired.
-        public static let unpaired = Banner("Not from a paired relay",
-                                            "A push came from a relay that is not paired. Open Agent Sign for help.", quiet: true)
+        /// A push that no paired relay sent, or that no key opens.
+        public static let unpaired = Banner("Not from a paired relay", "Open Agent Sign for help.", quiet: true)
         public static let empty = Banner("Empty push", "The push names no request. Open Agent Sign to see what waits.", quiet: true)
         /// The fixed text of the push itself.
         public static let raw = Banner("Agent Sign", "A request is waiting. Open Agent Sign.")
-        /// A sealed push that no key opens.
-        public static let unknownPush = Banner("Agent Sign", "Not from a paired relay. Ignored.", quiet: true)
         /// A sealed push that opens, for a request that is over.
         public static let over = Banner("Agent Sign", "This request has ended.", quiet: true)
         /// In place of the text when previews are hidden.

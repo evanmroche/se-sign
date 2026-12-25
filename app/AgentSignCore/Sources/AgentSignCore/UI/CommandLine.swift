@@ -10,12 +10,10 @@ public struct CommandRow: View {
     @State private var ten: CGFloat = 0
     private let command: String
     private let name: String
-    private let isInRow: Bool
 
-    /// `name`: what VoiceOver says after "Copy". `isInRow`: it stands in a list row, which has the
-    /// color of a surface already.
-    public init(_ command: String, name: String = "the command", isInRow: Bool = false) {
-        (self.command, self.name, self.isInRow) = (command, name, isInRow)
+    /// `name`: what VoiceOver says after "Copy".
+    public init(_ command: String, name: String = "the command") {
+        (self.command, self.name) = (command, name)
     }
 
     public var body: some View {
@@ -37,7 +35,7 @@ public struct CommandRow: View {
             CopyButton(command, name: name)
         }
         .padding(.leading, Theme.Space.m)
-        .background(isInRow ? Theme.surfaceInRow : Theme.cardSurface, in: RoundedRectangle(cornerRadius: Theme.Radius.block, style: .continuous))
+        .background(Theme.commandSurface, in: RoundedRectangle(cornerRadius: Theme.Radius.block, style: .continuous))
         .modifier(ContrastBorder(radius: Theme.Radius.block))
     }
 

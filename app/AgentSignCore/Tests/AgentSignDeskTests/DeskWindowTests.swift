@@ -50,20 +50,27 @@ final class DeskWindowTests: XCTestCase {
     // MARK: The setup
 
     func testTheSetupGoesOnStepAtATime() {
-        func p(_ keys: Bool, _ relay: Bool, _ tried: Bool, _ skipped: Set<SetupProgress.Step> = []) -> SetupProgress {
-            SetupProgress(hasKeys: keys, hasRelay: relay, tried: tried, skipped: skipped)
+        func p(_ keys: Bool, _ relay: Bool, _ tried: Bool, _ asked: Bool = false, _ skipped: Set<SetupProgress.Step> = []) -> SetupProgress {
+            SetupProgress(hasKeys: keys, hasRelay: relay, tried: tried, wasAsked: asked, skipped: skipped)
         }
         func states(_ p: SetupProgress) -> [SetupProgress.State?] { SetupProgress.Step.allCases.map { p.states[$0] } }
-        XCTAssertEqual(states(p(false, false, false)), [.now, .later, .later])
-        XCTAssertEqual(states(p(true, false, false)), [.done, .now, .later])
-        XCTAssertEqual(states(p(true, true, false)), [.done, .done, .now])
-        XCTAssertEqual(p(true, true, true).current, nil)
-        XCTAssertTrue(p(true, true, false, [.sample]).isReady, "the sample is only a look")
-        XCTAssertEqual(states(p(false, false, false, [.keys])), [.skipped, .now, .later])
-        let left = p(false, false, false, [.keys, .relay, .sample])
+        XCTAssertEqual(states(p(false, false, false)), [.now, .later, .later, .later])
+        XCTAssertEqual(states(p(true, false, false)), [.done, .now, .later, .later])
+        XCTAssertEqual(states(p(true, true, false)), [.done, .done, .now, .later])
+        XCTAssertEqual(p(true, true, true).current, .agent, "no request comes before the agent uses the relay")
+        XCTAssertEqual(p(true, true, true, true).current, nil)
+        XCTAssertTrue(p(true, true, false, false, [.sample]).isReady, "the sample is only a look")
+        XCTAssertEqual(states(p(false, false, false, false, [.keys])), [.skipped, .now, .later, .later])
+        let left = p(false, false, false, false, [.keys, .relay, .sample, .agent])
         XCTAssertNil(left.current)
         XCTAssertFalse(left.isReady)
-        XCTAssertEqual(states(p(true, false, false, [.keys])), [.done, .now, .later], "a key that came later counts")
+        XCTAssertEqual(states(p(true, false, false, false, [.keys])), [.done, .now, .later, .later], "a key that came later counts")
+    }
+
+    func testARequestShowsThatTheAgentIsConnected() {
+        XCTAssertFalse(DeskSnapshot(history: [.init(date: Date(), .event(.paired, "build-vm"))]).wasAsked)
+        XCTAssertTrue(DeskSnapshot(history: [.sample(1, "Log in", .expired)]).wasAsked)
+        XCTAssertTrue(DeskSnapshot(waiting: [.init(id: "1", relay: "build-vm", act: "x", expires: Date())]).wasAsked)
     }
 
     func testTheFirstStepOffersOnlyWhatWorks() {
@@ -116,12 +123,23 @@ final class DeskWindowTests: XCTestCase {
         w.makeKeyAndOrderFront(nil)
         defer { w.orderOut(nil) }
         try await Task.sleep(nanoseconds: 500_000_000)
+        try atTop(w)
+        // The same page in the window of the pictures, which gets its size in other steps.
+        for s in SampleRegistry.all where ["desk.waiting", "desk.keys", "desk.relay.trouble", "update.extremes"].contains(s.id) {
+            let shot = WindowShot(s, dark: false, contrast: false)
+            _ = await shot.picture()
+            try atTop(shot.window, s.id, scrolls: s.id == "desk.waiting")
+            shot.close()
+        }
+    }
+
+    private func atTop(_ w: NSWindow, _ id: String = "", scrolls: Bool = true) throws {
         func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
         // The sidebar is a table.
         let pages = all(try XCTUnwrap(w.contentView)).compactMap { $0 as? NSScrollView }.filter { !($0.documentView is NSTableView) }
         let page = try XCTUnwrap(pages.first), content = try XCTUnwrap(page.documentView)
-        XCTAssertGreaterThan(content.frame.height, page.contentView.bounds.height, "or there is nothing to scroll")
-        XCTAssertEqual(page.contentView.bounds.minY, 0)
+        if scrolls { XCTAssertGreaterThan(content.frame.height, page.contentView.bounds.height, "or there is nothing to scroll") }
+        XCTAssertEqual(page.contentView.bounds.minY, 0, id)
     }
 
     func testASkippedSetupCanOpenAgain() {

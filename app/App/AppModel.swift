@@ -179,6 +179,8 @@ final class AppModel: ObservableObject {
         case .sendAddress(let rk): Task { await engine.sendAddress(rk: rk) }
         case .sendKeys(let rk): Task { await engine.sendKeys(to: rk) }
         case .installKeys: path = [.installKeys]
+        case .installRelay: path = [.serverPage(.relay)]
+        case .connectAgent: path = [.serverPage(.agent)]
         case .showRelay(let rk): path = [rk.map { .relay($0) } ?? .relays]
         }
     }

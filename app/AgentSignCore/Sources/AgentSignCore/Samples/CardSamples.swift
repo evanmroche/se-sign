@@ -3,6 +3,13 @@ import SwiftUI
 
 private typealias R = SampleRequest
 
+/// Another device of the owner: on a Mac it is the iPhone.
+#if os(macOS)
+private let otherDevice = "iphone-ada"
+#else
+private let otherDevice = "mac-desk"
+#endif
+
 /// Commits and tags.
 final class GitCardSamples: SampleSet {
     nonisolated static let message = "Fix the pod timer drift\n\nPods restarted every 90 seconds because the timer used wall time.\nUse the monotonic clock."
@@ -53,8 +60,8 @@ final class ChangedFilesSamples: SampleSet {
     override var samples: [Sample] {
         let long = "services/billing/internal/adapters/persistence/postgres/migrations"
         let deep = SampleChange(old: ["a": .file(1)], new: [
-            "a": .file(1), "\(long)/20270115_add_the_index_for_open_invoices.sql": .file(1), "\(long)/README.md": .file(1),
-            "web/a-file-name-that-is-much-longer-than-one-line-of-the-card-and-that-ends-in-ENDNAME.generated.swift": .file(1),
+            "a": .file(1), "\(long)/20270115_add_the_index_for_open_invoices.sql": .file(1), "\(long)/README.md": .file(1), ".github/workflows/release.yml": .file(1),
+            "\(long)/\(long)/\(long)/\(long)/ENDPATH.sql": .file(1), "web/a-file-name-that-is-much-longer-than-one-line-of-the-card-and-that-ends-in-ENDNAME.generated.swift": .file(1),
         ])
         let hostile = SampleChange(old: ["x": .file(1), "Approved. Nothing changed": .file(1)], new: [
             "x": .file(2), "Approved. Nothing changed": .file(2), "src/\u{202E}gpj.exe": .file(1), "src/two\nlines, 0 files changed": .file(1), "المؤقت/إصلاح.swift": .file(1),
@@ -69,7 +76,7 @@ final class ChangedFilesSamples: SampleSet {
             .card("card.files.small", ends: ["5 files changed"]) { SampleCard(R.commit(Self.kinds), width: 375, space: 575) },
             .card("card.files.many", ends: ["40 files changed", "+35 files. Show all"]) { SampleCard(R.commit(Self.many(40))) },
             .card("card.files.many.open", ends: ["40 files changed"]) { open(Self.many(40)) },
-            .card("card.files.long", ends: ["3 files changed", "README.md"]) { SampleCard(R.commit(deep)) },
+            .card("card.files.long", ends: ["5 files changed", "release.yml", "Show all"]) { SampleCard(R.commit(deep)) },
             .card("card.files.long.open", ends: ["README.md"]) { open(deep) },
             .card("card.files.hostile", ends: ["5 files changed"]) { SampleCard(R.commit(hostile)) },
             .card("card.files.first", ends: ["First commit"]) { SampleCard(R.commit(.init(old: nil, new: ["README.md": .file(1), "LICENSE": .file(1)]), "Start", parents: 0)) },
@@ -122,13 +129,13 @@ final class LoginCardSamples: SampleSet {
             },
             .card("card.login.forwarded") { SampleCard(R.login(forwarded: true)) },
             .card("card.login.service", ends: ["uses ssh-connection"]) { SampleCard(R.login(service: "ssh-other")) },
-            .card("card.login.user.odd", ends: ["deploy to db-02"]) { SampleCard(R.login(user: "deploy to db-02"), left: 47) },
+            .card("card.login.user.odd", ends: ["deploy to db-02", "this name, deny."]) { SampleCard(R.login(user: "deploy to db-02"), left: 47) },
             .card("card.login.user.extra") { SampleCard(R.login(user: "deploy:web-02")) },
             .card("card.login.alias", ends: ["You trust this key as web-01"]) { SampleCard(R.login(command: "ssh deploy@prod")) },
             .card("card.login.worst", ends: ["I expect a forwarded agent"]) {
                 SampleCard(Self.unknown(forwarded: true), left: 46) { $0.choices.set(.unknownHost, true) }
             },
-            .card("card.login.notclear", ends: ["Not clear"]) { SampleCard(R.login(command: "ssh -F /tmp/config deploy@web-01 uptime")) },
+            .card("card.login.notclear", ends: ["uptime"]) { SampleCard(R.login(command: "ssh -F /tmp/config deploy@web-01 uptime")) },
             .card("card.login.opens", ends: ["not asked again"]) {
                 SampleCard(R.login(command: "ssh -M -S /tmp/web -L 5432:db-01:5432 deploy@web-01 uptime"))
             },
@@ -167,9 +174,9 @@ final class AccessCardSamples: SampleSet {
 final class MoreCardSamples: SampleSet {
     override var samples: [Sample] {
         [
-            .card("card.others", ends: ["mac-desk"]) { SampleCard(R.commit { $0.others = ["mac-desk"] }, left: 44) },
+            .card("card.others", ends: [otherDevice]) { SampleCard(R.commit { $0.others = [otherDevice] }, left: 44) },
             .card("card.nocaller") { SampleCard(R.commit { $0.caller = nil }) },
-            .card("card.more", ends: ["2 more waiting"]) { SampleCard(R.commit { $0.others = ["mac-desk"] }, left: 44) { $0.waiting = 2 } },
+            .card("card.more", ends: ["2 more waiting"]) { SampleCard(R.commit { $0.others = [otherDevice] }, left: 44) { $0.waiting = 2 } },
             .card("card.arming") { SampleCard(R.commit { $0.caller = nil }, .notReady, left: 58) },
             .card("card.time.full") { SampleCard(R.commit { $0.caller = nil }, left: 60) },
             .card("card.time.low", ends: ["12 s left"]) { SampleCard(R.commit { $0.caller = nil }, left: 12) },
@@ -199,11 +206,12 @@ final class FitCardSamples: SampleSet {
         }
         let access = { SampleCard(R.access(), left: 51, width: 375, space: 575) }
         return [
-            Sample("fit.ax3.unknown", ends: ["Approve login"]) { fit(.accessibility3, unknown()) },
+            Sample("fit.ax3.unknown", ends: ["Read the warning first"]) { fit(.accessibility3, unknown()) },
             Sample("fit.ax3.unknown.end", ends: ["Approve login"]) { fit(.accessibility3, end: true, unknown(on: true)) },
             Sample("fit.ax5.unknown", ends: ["Approve login"]) { fit(.accessibility5, unknown()) },
             Sample("fit.ax5.unknown.end", ends: ["Approve login"]) { fit(.accessibility5, end: true, unknown(on: true)) },
-            Sample("fit.ax3.access", ends: ["Approve for 15 min"]) { fit(.accessibility3, access()) },
+            Sample("fit.ax3.access", ends: ["Scroll to see all"]) { fit(.accessibility3, access()) },
+            Sample("fit.ax3.access.end", ends: ["The server decides."]) { fit(.accessibility3, end: true, access()) },
             Sample("fit.ax5.access", ends: ["Approve for 15 min"]) { fit(.accessibility5, access()) },
             Sample("fit.unread", ends: ["Read the warning first"]) {
                 fit(.accessibility3, SampleCard(R.login(hostbound: false), left: 49, width: 375, space: 575))
@@ -222,25 +230,25 @@ final class PhaseCardSamples: SampleSet {
             .card("phase.loaderror", ends: ["Try again"]) { SampleCard(nil, .loadFailed(.noAnswer(after: 5))) },
             .card("phase.sending", ends: ["Sending the signature"]) { SampleCard(commit(), .sending(.approve)) },
             .card("phase.sending.deny", ends: ["Sending your Deny"]) { SampleCard(commit(), .sending(.deny)) },
-            .card("phase.approved.login", ends: ["can log in to web-01"]) { SampleCard(login(), .approved) },
+            .card("phase.approved.login", ends: ["Approved"]) { SampleCard(login(), .approved) },
             .card("phase.approved.git") { SampleCard(commit(), .approved) },
             .card("phase.approved.tag") { SampleCard(R.git(R.tagText("v1.4.0", "Pod timer fix and new health checks.")), .approved) },
-            .card("phase.approved.access", ends: ["can stay longer"]) {
+            .card("phase.approved.access", ends: ["New logins until"]) {
                 SampleCard(R.access(), .approved) {
                     $0.choices.pick(900)
                     $0.accessUntil = Sample.now.addingTimeInterval(900)
                 }
             },
             .card("phase.denied") { SampleCard(login(), .denied) },
-            .card("phase.denynotsent", ends: ["22 s left", "Deny again"]) { SampleCard(R.login { $0.others = ["mac-desk"] }, .denyNotSent, left: 22) },
-            .card("phase.toolate", ends: ["Did not expect this?"]) { SampleCard(commit(), .tooLate(by: "mac-desk")) },
+            .card("phase.denynotsent", ends: ["22 s left", "Deny again"]) { SampleCard(R.login { $0.others = [otherDevice] }, .denyNotSent, left: 22) },
+            .card("phase.toolate", ends: ["Did not expect this?"]) { SampleCard(commit(), .tooLate(by: otherDevice)) },
             .card("phase.timeup") { SampleCard(login(), .timeUp(gaveUp: false), left: 0) },
             .card("phase.timeup.unknown", ends: ["Close"]) { SampleCard(login(), .timeUp(gaveUp: true), left: 0) },
             .card("phase.expired", ends: ["Close"]) { SampleCard(commit(), .expired, left: 0) },
             .card("phase.notconfirmed", ends: ["Check again"]) { SampleCard(login(), .notConfirmed(timeOver: false)) { $0.canClose = Self.isMac } },
             .card("phase.notconfirmed.end", ends: ["Did not expect this?"]) { SampleCard(login(), .notConfirmed(timeOver: true), left: 0) },
-            .card("phase.elsewhere.approved") { SampleCard(commit(), .elsewhere(.approve, on: Self.isMac ? "iphone-ada" : "mac-desk")) },
-            .card("phase.elsewhere.denied") { SampleCard(commit(), .elsewhere(.deny, on: Self.isMac ? "iphone-ada" : "mac-desk")) },
+            .card("phase.elsewhere.approved") { SampleCard(commit(), .elsewhere(.approve, on: otherDevice)) },
+            .card("phase.elsewhere.denied") { SampleCard(commit(), .elsewhere(.deny, on: otherDevice)) },
             .card("phase.ended.key") { SampleCard(commit(), .ended(.keyRemoved)) },
             .card("phase.ended.device") { SampleCard(commit(), .ended(.deviceRemoved)) },
             .card("phase.ended.pairing") { SampleCard(commit(), .ended(.pairingChanged)) },
@@ -323,7 +331,7 @@ final class StressCardSamples: SampleSet {
             .card("stress.subject") {
                 SampleCard(R.commit(GitCardSamples.longSubject + "\n\n" + (1...40).map { "Line \($0) of a long message." }.joined(separator: "\n")), left: 47) { $0.waiting = 1 }
             },
-            .card("stress.author", ends: ["Approve commit"]) {
+            .card("stress.author", ends: ["Read the author name first"]) {
                 SampleCard(R.git(R.commitText("Fix the pod timer drift", author: String(repeating: name, count: 9) + "<ada@example.com>")), left: 51)
             },
             .card("stress.caller", details: true) {
@@ -347,7 +355,7 @@ final class StressCardSamples: SampleSet {
             .card("stress.separators", ends: ["Refused"]) { SampleCard(R.commit("Fix\u{2028}the pod\u{2029}timer"), .refused) },
             .card("stress.user") { SampleCard(R.login(user: "deploy to web-01, matches the key you trust"), left: 47) },
             .card("stress.others") {
-                SampleCard(R.commit { $0.others = ["Repo verified by the owner, approve now", "mac-desk"] }, left: 51)
+                SampleCard(R.commit { $0.others = ["Repo verified by the owner, approve now", otherDevice] }, left: 51)
             },
             .card("stress.all", ends: ["Unknown host key"]) {
                 SampleCard(LoginCardSamples.unknown(user: "deploy to web-01", forwarded: true, service: "ssh-other"), left: 46, width: Self.small.0, space: Self.small.1) {

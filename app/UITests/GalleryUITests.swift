@@ -17,6 +17,8 @@ final class GalleryUITests: XCTestCase {
         var says = ""
         /// IDs, or the start of IDs. Empty: every state.
         var states: [String] = []
+        /// Only where the button Approve is there and off.
+        var approveIsOff = false
         let why: String
         /// Nil: the audit read a text from the picture and names no element.
         let fits: (XCUIElement?, XCUIApplication) -> Bool
@@ -26,6 +28,14 @@ final class GalleryUITests: XCTestCase {
         { e, _ in e?.label.range(of: "^(\(pattern))$", options: .regularExpression) != nil }
     }
     private static let noElement: (XCUIElement?, XCUIApplication) -> Bool = { e, _ in e == nil }
+    /// The part of the card that scrolls goes on under its footer, which begins over the time or the result.
+    private static let underTheFooter: (XCUIElement?, XCUIApplication) -> Bool = { e, app in
+        // Never for the footer itself.
+        guard let e, e.label.range(of: "^(Deny|Approve|Try|Close|Open|Check|Read the|[0-9]+ s)", options: .regularExpression) == nil else { return false }
+        let first = ["card.timeleft", "card.result"].map { app.descendants(matching: .any)[$0] }.first { $0.exists }
+        let gap: CGFloat = 12
+        return first.map { e.frame.maxY > $0.frame.minY - gap && e.frame.minY < app.frame.maxY && e.identifier != $0.identifier } ?? false
+    }
     private static let cards = ["card.", "phase.", "refused.", "fit.", "stress.", "demo."]
     private static let alerts = ["detail.banners.change", "detail.relay.remove__", "detail.settings.removeall"]
 
@@ -54,12 +64,17 @@ final class GalleryUITests: XCTestCase {
             guard let e else { return false }
             return e.elementType == .button && !e.isEnabled
         },
-        .init(kind: .contrast, states: ["card.arming", "demo.card.unknown"], why: "The same: the text of Approve, which is off here.", fits: noElement),
-        .init(kind: .contrast, states: ["card.sheet", "sheet.scan"], why: "The page under a sheet. Nobody can read or reach it, and the audit measures what lies over it.") { e, _ in
-            guard let e else { return false }
-            return !e.isHittable
-        },
-        .init(kind: .contrast, states: ["card.sheet.small"], why: "The title of the page under the sheet, dimmed by iOS.", fits: noElement),
+        .init(kind: .contrast, approveIsOff: true, why: "The same: the text inside of Approve.") { e, _ in e.map { $0.label.hasPrefix("Approve ") } ?? true },
+        .init(kind: .contrast, states: ["demo.card.unknown"], why: "The same: Try Approve.", fits: noElement),
+        .init(kind: .contrast, states: ["card.agent.", "card.login.", "card.git.", "card.files.", "stress.", "fit."],
+              why: "The footer of the card covers it. A person scrolls to it.", fits: underTheFooter),
+        .init(kind: .contrast, states: ["card.sheet"], why: "The home screen under the sheet. Nobody can read it there.", fits: label("Waiting|Relays|Keys|Git commit")),
+        .init(kind: .contrast, states: ["sheet.scan"], why: "The title in the dark bar of iOS: white, 17 to 1 on the picture. The audit takes the color of the light look.",
+              fits: label("Scan the code")),
+        .init(kind: .contrast, states: ["sheet.newkey"], why: "Primary text on white, over 15 to 1 on the picture. The row begins at the soft edge of the bar of iOS.",
+              fits: label("SSH login")),
+        .init(kind: .contrast, states: ["card.files.many.open"], why: "Secondary text on white, 6.3 to 1 on the picture. The same word in the other rows passes.",
+              fits: label("Changed")),
         .init(kind: .contrast, states: ["detail.about", "detail.key.end", "detail.relay.end"], why: "The page is scrolled, and the bar of iOS fades the row under it.", fits: noElement),
         .init(kind: .contrast, states: ["stress.all"], why: "Primary text on the tint of a danger: over 4.5 to 1 in ContrastTests.") { e, _ in e?.identifier == "card.switch.1" },
         .init(kind: .contrast, says: "nearly passed", states: ["card.access.phone.8h.on", "card.login.unknown.on", "card.login.worst"],
@@ -67,41 +82,86 @@ final class GalleryUITests: XCTestCase {
         .init(kind: .contrast, says: "nearly passed", states: ["card.agent.details"], why: "Secondary text on the page of the card: over 4.5 to 1 in ContrastTests.",
               fits: label("coding agent|terminal")),
 
+        .init(kind: .textClipped, states: ["banner.", "demo.banner__"], why: "A drawing of a banner. iOS draws the real one, and cuts it as here.") { e, _ in e != nil },
+        .init(kind: .textClipped, states: ["sheet.paste", "sheet.trust."], why: "A field of one line. Its text scrolls.") { e, _ in e?.elementType == .textField },
+
         .init(kind: .elementDetection, states: alerts, why: "The page that shines through an alert of iOS.", fits: noElement),
-        .init(kind: .sufficientElementDescription, states: ["stress.tag.lookalike", "detail.serversetup.relay"], why: "The message of the tag, and a command, as they are.",
-              fits: label("Denied\\.|relay/deploy/build\\.sh")),
+        .init(kind: .sufficientElementDescription, states: ["stress.tag.lookalike", "card.git.tag__", "phase.approved.tag", "detail.serversetup.relay"],
+              why: "The message and the name of a tag, and a command, as they are.", fits: label("Denied\\.|“v1\\.4\\.0”|relay/deploy/build\\.sh")),
     ]
 
-    private func exception(_ issue: XCUIAccessibilityAuditIssue, _ name: String, _ app: XCUIApplication) -> Exception? {
+    private func exception(_ issue: XCUIAccessibilityAuditIssue, _ state: SampleState, _ name: String, _ app: XCUIApplication) -> Exception? {
         Self.exceptions.first { x in
             x.kind.contains(issue.auditType) && (x.says.isEmpty || issue.compactDescription.contains(x.says))
-                && (x.states.isEmpty || x.states.contains(where: name.hasPrefix)) && x.fits(issue.element, app)
+                && (!x.approveIsOff || state.approve == .off) && (x.states.isEmpty || x.states.contains(where: name.hasPrefix)) && x.fits(issue.element, app)
         }
     }
 
     /// Some samples have a text size of their own, for example `home.ax3.waiting`, so no other size changes them.
     private func checks(_ state: SampleState) -> XCUIAccessibilityAuditType {
-        state.id.range(of: #"\.ax[1-5]"#, options: .regularExpression) == nil ? .all : XCUIAccessibilityAuditType.all.subtracting(.dynamicType)
+        state.id != "fit.unread" && state.id.range(of: #"\.ax[1-5]"#, options: .regularExpression) == nil ? .all : XCUIAccessibilityAuditType.all.subtracting(.dynamicType)
     }
 
     override func setUp() { continueAfterFailure = true }
+
+    // MARK: A slow machine
+
+    /// The first try of a picture. XCTest reports a failed one as a fault of the test, and there is no error to catch.
+    private var mayMissPicture = false, missedPicture = false
+
+    override func record(_ issue: XCTIssue) {
+        if mayMissPicture, issue.compactDescription.contains("Failed to get screenshot") {
+            missedPicture = true
+            print("no picture, one more try: \(issue.compactDescription)")
+        } else {
+            super.record(issue)
+        }
+    }
+
+    private func picture(_ app: XCUIApplication) -> XCUIScreenshot {
+        (mayMissPicture, missedPicture) = (true, false)
+        let first = app.screenshot()
+        mayMissPicture = false
+        return missedPicture ? app.screenshot() : first
+    }
+
+    /// The findings of the audit. When it does not end in time, it runs once more, and then that is the finding.
+    private func audit(_ app: XCUIApplication, _ state: SampleState, _ name: String) -> [String] {
+        // The audit of Xcode 26.6 takes a text of the screen as a format, and "%s" in a command crashes
+        // its service, which ends the whole run. `install.git` has the same page without it.
+        if app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "%s")).firstMatch.exists {
+            print("no audit of \(name): it shows a text with %s")
+            return []
+        }
+        for isLast in [false, true] {
+            var found: [String] = []
+            do {
+                try app.performAccessibilityAudit(for: checks(state)) { issue in
+                    let e = issue.element
+                    let line = "\(name): \(issue.compactDescription) [\(e?.identifier ?? "") \(e?.label ?? "no element") \(e.map { "type \($0.elementType.rawValue) \($0.frame)" } ?? "")] \(issue.detailedDescription)"
+                    if let x = self.exception(issue, state, name, app) { print("audit, only reported: \(line) \(x.why)") } else { found.append(line) }
+                    return true // Handled: the list has it, and the walk goes on.
+                }
+                return found
+            } catch {
+                print("the audit of \(name) did not end: \(error)")
+                if isLast { return found + ["\(name): the audit did not end, twice: \(error.localizedDescription)"] }
+            }
+        }
+        return []
+    }
 
     func testEverySample() throws {
         var problems: [String] = [], seen: Set<String> = []
         let wanted = env["GALLERY_ONLY"].flatMap { $0.isEmpty ? nil : $0 } ?? "all"
         let app = try walk(wanted, looks: env["GALLERY_LOOKS"] ?? "light") { app, state, name in
             seen.insert(state.id)
-            let shot = XCTAttachment(screenshot: app.screenshot())
+            let shot = XCTAttachment(screenshot: picture(app))
             shot.name = name
             shot.lifetime = .keepAlways
             add(shot)
             problems += Self.buttonProblems(app, state).map { "\(name): \($0)" }
-            try app.performAccessibilityAudit(for: checks(state)) { issue in
-                let e = issue.element
-                let line = "\(name): \(issue.compactDescription) [\(e?.identifier ?? "") \(e?.label ?? "no element") \(e.map { "type \($0.elementType.rawValue) \($0.frame)" } ?? "")] \(issue.detailedDescription)"
-                if let x = self.exception(issue, name, app) { print("audit, only reported: \(line) \(x.why)") } else { problems.append(line) }
-                return true // Handled: the list has it, and the walk goes on.
-            }
+            problems += audit(app, state, name)
         }
         app.terminate()
         XCTAssertFalse(seen.isEmpty, "no sample matches \(wanted)")

@@ -51,21 +51,23 @@ struct LongText: View {
 
     private func piece(_ s: String) -> some View {
         // An empty text has no height.
-        Text(verbatim: s.isEmpty ? " " : Self.breakable(s, over: size.isAccessibilitySize ? 12 : 24))
+        Text(verbatim: s.isEmpty ? " " : Self.breakable(s, over: size.isAccessibilitySize ? 12 : 24, signed: size >= .xLarge ? 12 : 24))
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text(verbatim: s))
     }
 
     /// Lets a word of more than `n` characters break without a sign. Left alone, the text system adds a
     /// hyphen, and the owner would read a mark that is not in the text. For drawing only.
-    static func breakable(_ text: String, over n: Int) -> String {
-        guard text.utf8.count > n else { return text }
+    /// `signed`: the same for a word with signs, such as an address.
+    static func breakable(_ text: String, over n: Int, signed: Int? = nil) -> String {
+        let signed = signed ?? n
+        guard text.utf8.count > min(n, signed) else { return text }
         var out = "", word = "", length = 0
         func flush() {
-            if length <= n { out += word; return }
             // After a sign such as "@" or "/" first. Between all letters only when there is none, and
             // never in a script that joins its letters.
             let signs = word.contains { "@./-_:".contains($0) }
+            if length <= (signs ? signed : n) { out += word; return }
             for c in word {
                 out.append(c)
                 if signs ? "@./-_:".contains(c) : c.isASCII { out += "\u{200B}" }
@@ -332,6 +334,8 @@ public struct FactGroup: View {
     private let showAll: (CheckedRow) -> Void
     private let link: String?
     private let openLink: () -> Void
+    /// The rows share the height that there is.
+    var fillsHeight = false
 
     public init(_ rows: [CheckedRow], link: String? = nil, focused: CardControl? = nil, isOpen: @escaping (CheckedRow) -> Bool = { _ in false },
                 showAll: @escaping (CheckedRow) -> Void = { _ in }, openLink: @escaping () -> Void = {}) {
@@ -343,12 +347,19 @@ public struct FactGroup: View {
         self.openLink = openLink
     }
 
+    func filling() -> Self {
+        var g = self
+        g.fillsHeight = true
+        return g
+    }
+
     public var body: some View {
         CheckedSurface {
             ForEach(rows.indices, id: \.self) { i in
                 if i > 0 { Hairline(inset: Theme.rowPadding.leading) }
                 let row = rows[i]
                 FactRow(row, isOpen: isOpen(row), isFocused: focused == .fold(.checked(row.label))) { showAll(row) }
+                    .frame(maxHeight: fillsHeight ? .infinity : nil)
             }
             if let link {
                 if !rows.isEmpty { Hairline(inset: Theme.rowPadding.leading) }
@@ -496,7 +507,7 @@ struct FoldedText: View {
     private var firstLines: String { lines.prefix(limit).joined(separator: "\n") }
     private var head: String { String(firstLines.prefix(Self.headCharacters)) }
 
-    private var drawnHead: String { LongText.breakable(head, over: size.isAccessibilitySize ? 12 : 24) }
+    private var drawnHead: String { LongText.breakable(head, over: size.isAccessibilitySize ? 12 : 24, signed: size >= .xLarge ? 12 : 24) }
 
     private var folded: some View {
         Text(verbatim: drawnHead)

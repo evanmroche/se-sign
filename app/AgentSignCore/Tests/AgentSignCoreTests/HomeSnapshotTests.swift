@@ -209,6 +209,44 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertNil(h.keyRows.first { $0.text != nil })
     }
 
+    /// A relay that nobody asked through is not ready: perhaps no agent uses it.
+    func testARelayWithNoRequestYetIsNotReady() {
+        func home(_ change: @escaping (inout HomeSnapshot) -> Void = { _ in }) -> HomeSnapshot {
+            Self.ready {
+                $0.relays[0].hasAsked = false
+                $0.keysToInstall = ["login"]
+                change(&$0)
+            }
+        }
+        let s = home().status
+        XCTAssertEqual(s.id, "home.firstrequest")
+        XCTAssertEqual(s.tone, .notice)
+        XCTAssertEqual(s.text, "build-vm never sent one.")
+        XCTAssertEqual(s.buttons.map(\.action), [.connectAgent])
+        XCTAssertNil(home { $0.relays = [$0.relays[0]] }.status.text)
+        XCTAssertEqual(home { $0.relays[0].isChecked = false }.status.id, "home.firstrequest")
+        XCTAssertEqual(home { $0.relays[0].fault = Self.away }.status.id, "home.oneoffline", "first the way to the relay")
+        XCTAssertEqual(home { $0.waiting = [Self.waiting()] }.status.id, "home.waiting1")
+        // The next step after it.
+        XCTAssertEqual(home { $0.relays[0].hasAsked = true }.status.id, "home.install")
+        XCTAssertEqual(home { ($0.relays[0].hasAsked, $0.keysToInstall) = (true, ["ssh-ca"]) }.status.id, "home.ready", "that key is a choice")
+        XCTAssertEqual(home().agentLine?.tone, .busy)
+        XCTAssertEqual(Self.ready().agentLine?.tone, .ok)
+        // The setup waits for the same thing.
+        let setup = home { ($0.setupState, $0.relays) = (SetupState(isOpen: true), [$0.relays[0]]) }.setup
+        XCTAssertEqual(setup?.current, .agent)
+        XCTAssertEqual(home { ($0.setupState, $0.relays) = (SetupState(isOpen: true), []) }.setup?.current, .pair)
+    }
+
+    func testAnEndedRequestDoesNotWait() {
+        let h = Self.ready {
+            $0.waiting = [Self.waiting()]
+            $0.waiting[0].end = .init(.expired, at: Self.now)
+        }
+        XCTAssertEqual(h.waitingText, "No requests waiting")
+        XCTAssertEqual(h.waitingRows.map(\.hasEnded), [true])
+    }
+
     /// The row stays until the owner says that each key is installed. A key that is gone does not count.
     func testTheKeysToInstall() {
         XCTAssertNil(Self.ready().installText)
@@ -235,14 +273,14 @@ final class HomeSnapshotTests: XCTestCase {
         }
         let new: (inout HomeSnapshot) -> Void = { ($0.keys, $0.relays) = (PhoneKeys(), []) }
         let asked: (inout HomeSnapshot) -> Void = { $0.relays = [Self.relay("vm") { $0.banners = .notAsked }] }
-        XCTAssertEqual(setup([], new)?.steps.map(\.state), [.now, .later, .later])
-        XCTAssertEqual(setup([.keys], new)?.steps.map(\.state), [.skipped, .now, .later])
+        XCTAssertEqual(setup([], new)?.steps.map(\.state), [.now, .later, .later, .later])
+        XCTAssertEqual(setup([.keys], new)?.steps.map(\.state), [.skipped, .now, .later, .later])
         XCTAssertEqual(setup([]) { $0.relays = [] }?.current, .pair)
         XCTAssertNil(setup([.pair]) { $0.relays = [] }?.current, "no relay, so nothing to ask about banners")
         XCTAssertEqual(setup([], asked)?.current, .banners)
         XCTAssertNil(setup([.banners], asked)?.current)
         for b in [BannerState.off, .notPossible, .on] {
-            XCTAssertEqual(setup([]) { $0.relays = [Self.relay("vm") { $0.banners = b }] }?.steps.map(\.state), [.done, .done, .done])
+            XCTAssertEqual(setup([]) { $0.relays = [Self.relay("vm") { $0.banners = b }] }?.steps.map(\.state), [.done, .done, .done, .done])
         }
         // A skipped step that is done later is done.
         XCTAssertEqual(setup([.keys, .pair]) { _ in }?.steps[0].state, .done)
@@ -353,7 +391,7 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertNil(p.version)
         XCTAssertNil(p.footer)
         XCTAssertEqual(p.facts[0].value, "vm.example.com")
-        XCTAssertEqual(p.facts.map(\.label), ["Address", "Relay ID", "This iPhone is", "Paired"])
+        XCTAssertEqual(p.facts.map(\.label), ["Address", "Relay ID", "Name for relays", "Paired"])
         p = page { $0.fault = Self.away }
         XCTAssertEqual(p.connection.text, "Last answer 07:59. The address did not answer. Is Tailscale or the VPN on?")
         XCTAssertNotNil(p.footer)
@@ -364,9 +402,9 @@ final class HomeSnapshotTests: XCTestCase {
         }
         XCTAssertEqual(p.keyList.text, "Not sent: the login-work key is new")
 
-        let banners: [(BannerState, String, RelayPageModel.BannerAction?)] = [
+        let banners: [(BannerState, String?, RelayPageModel.BannerAction?)] = [
             (.off, "Off", .turnOn), (.notAsked, "Off", .turnOn), (.notPossible, "Not possible", nil),
-            (.noAddress, "Agent Sign sends it again.", .sendAddress), (.failing, "Requests still show in this app.", .askToTurnOff),
+            (.noAddress, nil, .sendAddress), (.failing, "Requests still show in this app.", .askToTurnOff),
         ]
         for (state, text, action) in banners {
             p = page { $0.banners = state }
@@ -436,7 +474,7 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(page(.xcode, relay: nil).id, "detail.version.norelay")
         XCTAssertEqual(page(.xcode, relay: "1.5.0").id, "detail.version.older")
         XCTAssertEqual(page(.xcode, newer: true).steps.count, 3)
-        XCTAssertEqual(page(.testflight).first, StateLine(.ok, "Agent Sign 1.4.0", "The same version as your relays"))
+        XCTAssertEqual(page(.testflight).first, StateLine(.ok, "Agent Sign 1.4.0"))
         XCTAssertEqual(page(.testflight).facts.map(\.value), ["TestFlight", "24 Feb 2027"])
         XCTAssertEqual(page(.testflight, relay: "1.5.0").button?.action, .openTestFlight)
         XCTAssertEqual(page(.testflight, relay: "1.5.0").first.text, "Your relays are on 1.5.0")

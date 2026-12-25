@@ -166,8 +166,9 @@ public struct SampleState: Equatable {
     fit.ax3.unknown.end iphone yes
     fit.ax5.unknown iphone off
     fit.ax5.unknown.end iphone yes
-    fit.ax3.access iphone yes
-    fit.ax5.access iphone yes
+    fit.ax3.access iphone off
+    fit.ax3.access.end iphone yes
+    fit.ax5.access iphone off
     fit.unread iphone off
     phase.loading both no
     phase.loaderror both no
@@ -232,7 +233,7 @@ public struct SampleState: Equatable {
     refused.noyubikey mac no
     refused.revoked mac no
     stress.subject both off
-    stress.author both yes
+    stress.author both off
     stress.caller both yes
     stress.word both off
     stress.host both yes
@@ -267,6 +268,7 @@ public struct SampleState: Equatable {
     home.keymissing iphone no
     home.nokeys iphone no
     home.norelay iphone no
+    home.firstrequest iphone no
     home.install iphone no
     home.unpaired iphone no
     home.pushoff.new iphone no
@@ -330,8 +332,7 @@ public struct SampleState: Equatable {
     detail.settings.removeall iphone no
     detail.serversetup iphone no
     detail.serversetup.relay iphone no
-    detail.serversetup.keys iphone no
-    detail.serversetup.access iphone no
+    detail.serversetup.agent iphone no
     setup.step1 iphone no
     setup.step1.working iphone no
     setup.step1.failed iphone no
@@ -340,7 +341,9 @@ public struct SampleState: Equatable {
     setup.step2 iphone no
     setup.step3 iphone no
     setup.step3.denied iphone no
+    setup.agent iphone no
     setup.done iphone no
+    setup.done.agent iphone no
     setup.done.part iphone no
     setup.done.all iphone no
     install.keys iphone no
@@ -404,6 +407,8 @@ public struct SampleState: Equatable {
     desk.norelay.emptyyubikey mac no
     desk.setup.relay mac no
     desk.setup.try mac no
+    desk.setup.agent mac no
+    desk.setup.noagent mac no
     desk.setup.done mac no
     desk.setup.skipped mac no
     desk.setup.again mac no
@@ -520,6 +525,7 @@ public struct SampleState: Equatable {
     desk.sheet.pair mac no
     desk.sheet.pair.empty mac no
     desk.sheet.pair.install mac no
+    desk.sheet.agent mac no
     desk.sheet.pair.badlink mac no
     desk.sheet.pair.nokeys mac no
     desk.sheet.pair.working mac no

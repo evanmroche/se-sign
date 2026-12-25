@@ -236,9 +236,9 @@ final class RequestControllerTests: XCTestCase {
         let notSent = "Your Deny did not reach build-vm | The request can still be open. 47 s left"
         let rows: [Row] = [
             Row(name: "approved", step: .approve, answer: .success(w.ended("approved")), phase: .approved,
-                words: "Approved | build-vm can log in to web-01.", log: [.approved], haptic: [.success]),
+                words: "Approved", log: [.approved], haptic: [.success]),
             Row(name: "approve, 409 approved", step: .approve, answer: conflict(w.ended("approved")), phase: .approved,
-                words: "Approved | build-vm can log in to web-01.", log: [.approved], haptic: [.success]),
+                words: "Approved", log: [.approved], haptic: [.success]),
             Row(name: "approve, 409 approved elsewhere", step: .approve, answer: conflict(w.ended("failed", "approved on mac-desk")),
                 phase: .elsewhere(.approve, on: "mac-desk"), words: "Approved on mac-desk", log: [.approvedOn("mac-desk")], haptic: []),
             Row(name: "approve, 409 denied elsewhere", step: .approve, answer: conflict(w.ended("failed", "denied on mac-desk")),
@@ -260,7 +260,7 @@ final class RequestControllerTests: XCTestCase {
             Row(name: "approve, other content", step: .approve, answer: .success(w.login { $0.state = "approved"; $0.remote = "x" }),
                 phase: .notConfirmed(timeOver: false), words: notConfirmed, log: [], haptic: [.error]),
             Row(name: "approve, bad signature", step: .approve, answer: refused("bad signature"), phase: .signFailed(.notAccepted),
-                words: "build-vm did not accept the signature | Compare the versions in Settings, Versions.", log: [], haptic: [.error]),
+                words: "build-vm did not accept the signature | Compare the versions in Settings, Versions. Then try again.", log: [], haptic: [.error]),
             Row(name: "approve, not paired any more", step: .approve, answer: refused("unauthorized", 401),
                 phase: .signFailed(.other("build-vm no longer knows this device. Pair it again.")),
                 words: "Signing failed | build-vm no longer knows this device. Pair it again.", log: [], haptic: [.error]),
@@ -722,7 +722,7 @@ final class RequestControllerTests: XCTestCase {
         world.reply = noNetwork
         await world.attempts[0].finish(.success(signature), world)
         XCTAssertEqual(c.phase, .notConfirmed(timeOver: false))
-        XCTAssertEqual(c.card.footer.buttons.map(\.action), [.checkAgain])
+        XCTAssertEqual(c.card.footer.buttons.map(\.action), [.close, .checkAgain])
         let before = world.fetches.count
         await world.pass(9.4)
         XCTAssertTrue((3...4).contains(world.fetches.count - before))
@@ -874,7 +874,7 @@ final class RequestControllerTests: XCTestCase {
             c.approve()
             await world.attempts[0].finish(.success(cert), world)
             XCTAssertEqual(c.phase, .approved)
-            XCTAssertEqual(c.card.footer.result?.words.fact.hasPrefix("Approved until "), true)
+            XCTAssertEqual(c.card.footer.result?.words.sentence?.hasPrefix("New logins until "), true)
             guard case .request(let r)? = world.entries.first?.content else { return XCTFail() }
             XCTAssertEqual(r.granted, 15 * 60)
             XCTAssertEqual(world.approvals.map(\.until), [Date(timeIntervalSince1970: 1_900)])

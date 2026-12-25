@@ -303,10 +303,11 @@ final class HistorySamples: SampleSet {
             help("detail.unexpected.login", PageData.entry(10, "Log in to web-01 as deploy", .approved, checked: [CheckedRow("Host", "web-01")])),
             help("detail.unexpected.git", PageData.entry(3, "Sign commit “Fix the pod timer drift”", .approved, .commit)),
             help("detail.unexpected.access", PageData.access),
-            page("detail.serversetup", back: "Settings") { ServerSetupPage(setup: ServerSetup()) },
-            page("detail.serversetup.relay", back: "Set up a server") { ServerTopicPage(setup: ServerSetup(), topic: .relay) },
-            page("detail.serversetup.keys", back: "Set up a server") { ServerTopicPage(setup: ServerSetup(), topic: .keys) },
-            page("detail.serversetup.access", back: "Set up a server") { ServerTopicPage(setup: ServerSetup(), topic: .access) },
+            page("detail.serversetup", back: "Settings") { ServerSetupPage() },
+            page("detail.serversetup.relay", back: "Set up a server") { ServerTopicPage(page: ServerSetup().page(.relay)) },
+            page("detail.serversetup.agent", back: "Set up a server") {
+                ServerTopicPage(page: ServerSetup().page(.agent), agent: SampleHome.home { $0.relays = [SampleHome.relay { $0.hasAsked = false }] }.agentLine)
+            },
         ]
     }
 

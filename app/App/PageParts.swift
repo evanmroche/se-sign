@@ -187,7 +187,7 @@ struct StepRow: View {
                 if let text = step.text { NameText(text).textRole(.value, color: Theme.Ink.secondary) }
                 ForEach(step.commands) { c in
                     if let lead = c.lead { NameText(lead).textRole(.value, color: Theme.Ink.secondary).padding(.top, Theme.Space.s) }
-                    CommandRow(c.line, isInRow: true).padding(.top, c.lead == nil ? Theme.Space.s : Theme.Space.xs)
+                    CommandRow(c.line).padding(.top, c.lead == nil ? Theme.Space.s : Theme.Space.xs)
                 }
                 if !step.values.isEmpty { values.padding(.top, Theme.Space.s) }
                 if let button { SheetButton(button, action: action).padding(.top, Theme.Space.s) }

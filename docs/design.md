@@ -428,8 +428,8 @@ there is one way to read the line:
 - The name of the trusted host does not come later in the line than the host.
 - The relay did not cut the line at its limit.
 
-In all other cases the row says **Not clear. Show details**, and the details have the whole line as **ssh command**. A login with
-no command has no row. The row raises no level by itself. A line break in it shows as `↵`, because the shell reads
+In all other cases the row has the whole line, as the relay sent it. When it has the command only, the details
+have the whole line as **ssh line**. A login with no command has no row. The row raises no level by itself. A line break in it shows as `↵`, because the shell reads
 it as the end of a command.
 
 A warning names what else the line opens: `-L`, `-R`, `-D`, `-M`, and their `-o` names. A program can write any
@@ -502,7 +502,8 @@ These warn:
 
 A login with plain `publickey` does not name the host key in the signed data. This is normal for OpenSSH
 before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the details
-have a **Host check** row, and there is no warning.
+have a **Host check** row, and there is no warning. For such a login the row **Host** never says that the key
+matches. It says `You trust this key, but this login does not name it`.
 
 "Trusting a host key" says how the owner names a host.
 
@@ -531,12 +532,16 @@ cannot pass as a text of Agent Sign. The rows stand under `What you sign`.
   that the key signs.
 - **Changes** has the number of files and the first 5 paths, each with what happened to it, for example `Added`
   or `Now executable`. Without a checked list it says `Not shown`, or `Not shown: too many changes`. **Show all**
-  opens the rest. A long path loses its middle, never its end, and the details
+  opens the rest. A path up to 200 characters is always whole. A longer one
+  loses its middle, but never its first folder or its name, and the details
   show it in full.
 - **Tag:** the **Message**, the full object ID in **Points to**, and **Tagger**.
 - The message folds after 6 lines. With details on, or after **Show all**, all of it shows.
 - A subject over 120 characters shows its first 120 characters and a warning. Approve stays off until the
   owner opened the whole subject.
+- A name of an author, a tagger or another committer over 200 characters does the same.
+- More than 4 accents on one letter, or more than 2 on one side of it, would print over other lines. The rest
+  shows as U+FFFD, and a warning counts them with the hidden characters.
 - **Red, with a switch:** a commit whose subject starts with `Agent Sign release: `. The updaters can
   install it.
 - **Warnings:** each extra header, a committer that differs from the author, and a tag on something that is
@@ -857,7 +862,7 @@ and `exp` in place of `b`, and the collapse ID is the request ID. Apple then see
 
 | Push | Banner |
 |------|--------|
-| No key opens it | `Not from a paired relay. Ignored.`, with no sound and no card |
+| No key opens it | `Not from a paired relay`, with no sound and no card |
 | An open push from a relay that is not paired | `Not from a paired relay`, with no sound. The card can sign nothing. |
 | `exp` in a sealed push is in the past | `This request has ended.` |
 | No request in it | `The push names no request. Open Agent Sign to see what waits.`, with no sound |
@@ -1101,7 +1106,8 @@ fingerprint of the certified key (**For key**) and the principal (**Access name*
 another name than the one in the pairing, the app refuses before it asks for Face ID.
 
 The end time holds for new logins only. So the card says `New logins until about <time>`, and that open
-sessions can stay longer. It never says that the access ends by itself.
+sessions can stay longer. It never says that the access ends by itself. When this does not fit on the screen,
+Approve waits until the owner scrolled to it.
 
 The fingerprint is for an audit later. A relay machine that an attacker controls can also print any
 fingerprint there, so a comparison on that machine proves nothing.

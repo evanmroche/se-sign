@@ -53,7 +53,7 @@ public struct GitSignatureCheck: RequestCheck {
             committer: committer.map(ShownText.oneLine),
             signedHash: sig.hash.hex,
             unusualFields: Self.unusualFields(obj),
-            strayMarks: ShownText.straySelectors(text),
+            strayMarks: ShownText.straySelectors(text) + ShownText.withoutPiles(text).cut,
             isRelease: obj.isRelease,
             showsRemote: remote != nil,
             remoteHidden: remote == nil && r.remote?.contains { !$0.isWhitespace } == true,

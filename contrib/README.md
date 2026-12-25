@@ -77,6 +77,7 @@ The cap ends the SSH connection. A command that runs without a terminal can go o
    cert-authority,principals="agent-sign-build-vm",from="10.0.0.30",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-ca
    ```
 
+   Put the IP address of the relay after `from=`. `hostname -I` on the relay prints it first.
    The key is the phone's `ssh-ca` public key. On the relay machine, after pairing:
    `SSH_AUTH_SOCK=/run/agent-sign/agent.sock ssh-add -L | grep ' iphone-agent-sign-ca$'`.
    The app calls it **SSH access key**. Compare its fingerprint with the one on the phone before the server

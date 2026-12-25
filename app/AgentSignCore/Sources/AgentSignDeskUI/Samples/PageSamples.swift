@@ -92,7 +92,8 @@ final class RelaySamples: SampleSet {
                                              command: "sudo agent-sign unpair 'mac-desk'"), close: {})
             },
             pairing("desk.sheet.pair", ends: ["on the relay"]) { PairSheet(desk: $0, actions: DeskActions(), text: Self.link, close: {}) },
-            pairing("desk.sheet.pair.install", ends: ["Install the relay", "relay/deploy/build.sh"]) { _ in InstallRelaySheet(button: "Back", close: {}) },
+            pairing("desk.sheet.pair.install", ends: ["Install the relay", "relay/deploy/build.sh"]) { _ in ServerHelpSheet(topic: .relay, button: "Back", close: {}) },
+            pairing("desk.sheet.agent", ends: ["Connect your agent", "sudo -iu agent"]) { _ in ServerHelpSheet(topic: .agent, close: {}) },
             pairing("desk.sheet.pair.empty", ends: ["Pairing link"]) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
             pairing("desk.sheet.pair.badlink", ends: ["agentsign://pair."]) { PairSheet(desk: $0, actions: DeskActions(), text: "https://signer.example.com", close: {}) },
             pairing("desk.sheet.pair.nokeys", ends: ["one key first."], keys: false) { PairSheet(desk: $0, actions: DeskActions(), close: {}) },
@@ -205,7 +206,7 @@ final class KeySamples: SampleSet {
             form("desk.sheet.newmackey", label: "work", ends: ["mac-login-work"]),
             form("desk.sheet.newmackey.exists", ends: ["needs a label."]),
             form("desk.sheet.newmackey.password", kind: .git, label: "work", noTouchID: DeskKeyRules.touchIDProblem(-7), ends: ["life of the key."]),
-            change("desk.sheet.newmackey.done", .newMac, end(.ok, "Made mac-git-work", key: "ecdsa"), ends: ["Copy public key"], behind: { s in
+            change("desk.sheet.newmackey.done", .newMac, end(.ok, "Made mac-git-work", key: "ecdsa"), ends: ["public key"], behind: { s in
                 s.keys.insert(.init(name: "mac-git-work", fingerprint: s.keys[0].fingerprint, isEnclave: true), at: 1)
             }),
             change("desk.sheet.replace", .replaceMac("mac-git"), ends: ["used the old one."]) { $0.keys[0].dead = true },
@@ -230,7 +231,7 @@ final class KeySamples: SampleSet {
             change("desk.sheet.ykdelete.failed", delete, end(.danger, "yk-git was not deleted", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake", make, ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake.running", make, .running, ends: ["Touch the YubiKey"]) { $0.keyWork = .touch },
-            change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", key: "ecdsa"), ends: ["Copy public key"], behind: { s in
+            change("desk.sheet.ykmake.done", make, end(.ok, "Made yk-ca", key: "ecdsa"), ends: ["public key"], behind: { s in
                 s.keys.append(.init(name: "yk-ca", fingerprint: s.keys[0].fingerprint, isEnclave: false))
                 s.yubiKey.loaded.insert("yk-ca")
             }),

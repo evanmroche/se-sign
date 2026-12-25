@@ -135,6 +135,7 @@ public final class PhoneEngine: ObservableObject {
             pollFaults[rk] = nil
             lastAnswers[rk] = now
             Store.noteAnswer(rk, at: now)
+            if !list.isEmpty { Store.noteRequest(rk, at: now) }
             let gone = waiting.took(list, of: relay, context: services.checkContext)
             for r in gone { Task { await findEnd(of: r) } }
         case .failure(let error):
@@ -265,11 +266,14 @@ public final class PhoneEngine: ObservableObject {
 
     public func snapshot(keys: PhoneKeys, keyReading: HomeSnapshot.KeyReading = .done, words: DeviceWords = .iPhone, notices: NoticeSettings?, app: AppLife, time: TimeWords = TimeWords()) -> HomeSnapshot {
         let records = Store.relayRecords, lines = keys.signing.isEmpty ? [:] : lastLines, entries = Store.entries
+        // A request that only the notification card saw is in the history, and one from an older version too.
+        let asked = Set(entries.compactMap(\.request?.rk))
         let states = relays.map { r in
             let rk = r.rk, record = records[rk]
             return RelayState(relay: r, isChecked: checked.contains(rk), fault: pollFaults[rk], lastAnswer: lastAnswers[rk] ?? record?.lastAnswer,
                               banners: banners(rk), addressMissing: record?.addressMissing, keysMissing: record?.keysMissing,
-                              keyFault: keyFaults[rk], unsentKeys: r.keysStale == true ? record?.unsentKeys(lines) : nil, status: statuses[rk]?.status)
+                              keyFault: keyFaults[rk], unsentKeys: r.keysStale == true ? record?.unsentKeys(lines) : nil, status: statuses[rk]?.status,
+                              hasAsked: record?.firstRequest != nil || asked.contains(rk))
         }
         let given = entries.filter { if case .request(let q) = $0.content { return q.kind == .access && q.result == .approved } else { return false } }
         return HomeSnapshot(deviceName: Store.deviceName ?? services.deviceName, words: words, keys: keys, keyReading: keyReading, relays: states, waiting: waiting.items,

@@ -69,39 +69,56 @@ struct SharedRow: Layout {
     private func share(_ width: CGFloat, _ subviews: Subviews) -> CGFloat { max(0, width - gaps(subviews)) / CGFloat(max(1, subviews.count)) }
 }
 
-/// What the picked time means: the facts, or for a long time the notice with its switch. All forms
-/// are there, and one shows, so the block always has the height of the tallest one.
+/// What the picked time means: the facts, or for a long time the notice with its switch. All forms are there, and
+/// one shows. Each has the height of the tallest one, and fills it, so a new time moves nothing and leaves no hole.
 public struct GrantBlock: View {
     private let grants: [CardModel.Grant]
     private let title: String
+    private let line: String?
     private let focused: CardControl?
     private let set: (Danger, Bool) -> Void
 
-    public init(_ grants: [CardModel.Grant], title: String, focused: CardControl? = nil, set: @escaping (Danger, Bool) -> Void) {
+    /// `line`: true for every time, so it has one place under all forms.
+    public init(_ grants: [CardModel.Grant], title: String, line: String?, focused: CardControl? = nil, set: @escaping (Danger, Bool) -> Void) {
         self.grants = grants
         self.title = title
+        self.line = line
         self.focused = focused
         self.set = set
     }
 
     public var body: some View {
-        ZStack(alignment: .top) {
-            ForEach(grants, id: \.seconds) { g in
-                if g.isShown { form(g) } else { form(g).hidden() }
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            SameHeight {
+                ForEach(grants, id: \.seconds) { g in
+                    if g.isShown { form(g) } else { form(g).hidden() }
+                }
             }
+            if let line { NameText(line).textRole(.note) }
         }
     }
 
     @ViewBuilder private func form(_ g: CardModel.Grant) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Size.blockGap) {
-            if let n = g.notice { NoticeBlock([n], focused: focused, set: set) }
-            if !g.rows.isEmpty {
-                VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-                    GroupHeader(title)
-                    FactGroup(g.rows)
-                }
+        if let n = g.notice {
+            NoticeBlock([n], focused: focused, set: set).filling()
+        } else {
+            VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
+                GroupHeader(title)
+                FactGroup(g.rows).filling()
             }
         }
+    }
+}
+
+/// Views on top of each other, each with the height that the tallest one wants.
+private struct SameHeight: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
+        return CGSize(width: proposal.width ?? sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: bounds.origin, proposal: .init(bounds.size)) }
     }
 }
 #endif

@@ -42,24 +42,30 @@ You need these before you start:
 
 Do the parts in this order. Steps 1 to 7 bring you to the first approved request.
 
-1. **Tools.** On the Mac, install Xcode, XcodeGen, and Go 1.26.12 or later. On the server, install git, the
-   OpenSSH client, and `qrencode`. With `qrencode`, the relay shows a code that the iPhone can scan.
+1. **Tools.** On the Mac, install Xcode and XcodeGen. On the server, install git, Go, the OpenSSH client, curl,
+   and `qrencode`. With `qrencode`, the relay shows a code that the iPhone can scan. On Debian or Ubuntu:
+   `sudo apt install git golang-go openssh-client curl qrencode`.
 2. **iPhone app.** Copy `app/build.env.example` to `~/.config/agent-sign/build.env` and put in your values. Run
-   `./install.sh --phone`. Open the app. Its setup has three steps: **Make your keys**,
-   **Connect your server**, and **Choose banners**. Make the keys now.
+   `./install.sh --phone`. Open the app. Its setup has four steps: **Make your keys**,
+   **Connect your server**, **Choose banners**, and **Connect your agent**. Make the keys now.
 3. **Mac app, optional.** Run `./install.sh --mac`. The window opens with its setup: **Make or add keys**,
    **Pair a relay**, and **Try it**. Make the keys now.
-4. **Relay.** Build the bundle, copy it to the server, and run `install.sh`. The four values are the name of the
-   relay, its https URL, the proxy's IP address, and the user of the agent. The full steps, and two ways
-   to get https, are in [relay/README.md](../relay/README.md#install-on-a-linux-server).
+4. **Relay.** On the server, build the relay, give it an https address, and run `install.sh`. With Tailscale on the
+   server and on your devices, `tailscale serve` prints the address:
 
    ```sh
+   git clone https://github.com/evanmroche/agent-sign.git
+   cd agent-sign
    relay/deploy/build.sh
-   scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:     # keep only one build in relay/dist
-   # on the server, in that folder:
-   sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
+   sudo tailscale serve --bg --https=443 http://127.0.0.1:7443
+   cd relay/dist/agent-sign-*
+   sudo ./install.sh build-vm https://signer.example.com 127.0.0.1 agent
    sudo agent-sign health                                   # prints ok
    ```
+
+   The four values are the name of the relay, its https address, the IP address of the proxy, and the user of
+   the agent. To build on another computer, or to use Caddy, see
+   [relay/README.md](../relay/README.md#install-on-a-linux-server).
 
 5. **Check the path to the relay.** From another machine on the private network:
 
@@ -72,16 +78,24 @@ Do the parts in this order. Steps 1 to 7 bring you to the first approved request
    open the link. On the Mac, click **Pair a relay…** and paste the link. Compare the name and the address,
    then choose **Pair**. After that, the page of the relay shows its **Relay ID**. It must be the `rk` that
    `pair` printed.
-7. **First request.** Log in to the server again as the agent user, so that its new group counts:
+7. **Connect the agent.** On the server, become the user of the agent with a new login. `install.sh` added this user
+   to the group `agent-sign`, and a new group counts only after a new login. The app shows the same steps:
 
    ```sh
-   export SSH_AUTH_SOCK=/run/agent-sign/agent.sock
-   ssh-add -l                                  # lists the paired keys
+   sudo -iu agent
+   echo 'export SSH_AUTH_SOCK=/run/agent-sign/agent.sock' >> ~/.profile
+   . ~/.profile
    agent-sign-git-setup
-   git commit --allow-empty -S -m "Test"       # in a repo that you do not need
+   cd "$(mktemp -d)" && git init -q && git -c user.name=Test -c user.email=test@example.com commit --allow-empty -S -m "Test"
    ```
 
-   Without push, keep the app open. The request waits for 60 seconds.
+   The last line makes a signed commit in a new folder, so the first request comes to your devices. Without push,
+   keep the app open. The request waits for 60 seconds. Then restart the agent.
+
+   `bash` does not read `~/.profile` when `~/.bash_profile` or `~/.bash_login` exists, and `zsh` reads
+   `~/.zprofile`. Put the `export` line there in that case. For an agent that runs as a service, put
+   `Environment=SSH_AUTH_SOCK=/run/agent-sign/agent.sock` into its unit. `ssh-add -l` lists the paired keys when all
+   is well.
 8. **Push.** Do the steps in [relay/README.md](../relay/README.md#push). Then turn on banners for this relay:
    in the setup, or later with **Turn on…** on the page of the relay.
 9. **Install the public keys.** Until then, servers and GitHub do not accept what you approve. On the iPhone,
@@ -92,9 +106,6 @@ Do the parts in this order. Steps 1 to 7 bring you to the first approved request
 11. **Second way in.** Make sure that you can reach every server without Agent Sign. See
     "A second way in".
 12. **Backup and monitoring.** Set up both. See the sections below.
-
-Agents need `SSH_AUTH_SOCK` in each session. Put the `export` line into the profile of the agent user, or into
-the service that starts the agent.
 
 ## Update
 

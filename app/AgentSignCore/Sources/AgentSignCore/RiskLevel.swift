@@ -47,6 +47,8 @@ public enum Notice: Equatable {
     case otherCommitter(author: String, committer: String)
     case tagOf(String)
     case longSubject(Int)
+    /// `Author`, `Tagger` or `Committer`: the label of the row that has the name.
+    case longPerson(String, Int)
     case longTagName(Int)
     case blankSubject
     case strayMarks(Int)
@@ -125,6 +127,9 @@ public enum Notice: Equatable {
         if CutText(lead, max: CutText.subjectMax).isCut {
             let n = lead.unicodeScalars.count
             out.append(f.tag == nil ? .longSubject(n) : .longTagName(n))
+        }
+        for (label, name) in [(f.tag == nil ? "Author" : "Tagger", f.author), ("Committer", f.otherCommitter)] {
+            if let name, CutText(name).isCut { out.append(.longPerson(label, name.unicodeScalars.count)) }
         }
         if let t = f.tag, t.objectType != "commit" { out.append(.tagOf(t.objectType)) }
         out += f.unusualFields.prefix(maxFields).map { .field($0.name, count: $0.count) }

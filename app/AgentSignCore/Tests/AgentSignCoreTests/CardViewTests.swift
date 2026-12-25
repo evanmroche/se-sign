@@ -165,7 +165,9 @@ final class CardViewTests: XCTestCase {
         XCTAssertEqual(said(amber, .infinity), true)
         XCTAssertEqual(said(amber, 260), false)
         XCTAssertEqual(said(checks.login(user: "a b"), 260), false, "the last notice has no switch")
-        XCTAssertEqual(said(checks.login(), 260), true)
+        XCTAssertEqual(said(checks.login(), 260), false, "also with a switch")
+        XCTAssertEqual(said(checks.cert(), 260), false, "the times")
+        XCTAssertEqual(said(checks.cert(), .infinity), true)
         XCTAssertEqual(said(checks.login(pins: [fingerprint: "web-01"]), 200), true, "no notice")
     }
 
@@ -203,6 +205,7 @@ final class CardViewTests: XCTestCase {
     /// A long word breaks with no hyphen, and only the drawing changes.
     func testALongWordCanBreak() {
         XCTAssertEqual(LongText.breakable("Ada <ada@example.com>", over: 24), "Ada <ada@example.com>")
+        XCTAssertEqual(LongText.breakable("authentication <ada@example.com>", over: 24, signed: 12), "authentication <ada@\u{200B}example.\u{200B}com>")
         XCTAssertEqual(LongText.breakable("Ada <ada@example.com>", over: 12), "Ada <ada@\u{200B}example.\u{200B}com>")
         XCTAssertEqual(LongText.breakable("timer", over: 3), "t\u{200B}i\u{200B}m\u{200B}e\u{200B}r\u{200B}")
         XCTAssertEqual(LongText.breakable("المؤقت", over: 3), "المؤقت", "its letters join")

@@ -177,8 +177,8 @@ public struct RelayClaims: Equatable, Sendable {
         }
         let isGit = kind == .commit || kind == .tag, origin = Origin(programs)
         if kind == .login {
-            add(ClaimRow.command, runs, mono: true)
-            if runsIsUnclear { add(ClaimRow.command, Claim(details ? "Not clear" : "Not clear. Show details")) }
+            // A line that can be read in two ways shows as it is.
+            add(ClaimRow.command, runsIsUnclear ? command : runs, mono: true)
         }
         if isGit { add("Repo", repo) }
         if let row = ClaimRow.agent(origin, folder: shortFolder(kind)) { out.append(row) }
@@ -187,8 +187,8 @@ public struct RelayClaims: Equatable, Sendable {
         add("Also asked", alsoAsked)
         if isGit { add("Folder", folder, detail: true) }
         if let row = ClaimRow.steps(origin) { out.append(row) }
-        // The other one is the command on the server.
-        add(kind == .login ? "ssh command" : ClaimRow.command, command, mono: true, detail: true)
+        // In a login, the other one is the command on the server.
+        if kind != .login { add(ClaimRow.command, command, mono: true, detail: true) } else if !runsIsUnclear { add("ssh line", command, mono: true, detail: true) }
         return out.filter { details || !$0.detail }
     }
 }

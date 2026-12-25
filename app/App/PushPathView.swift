@@ -6,7 +6,7 @@ import SwiftUI
 struct PushPathPage: View {
     let relay: String
     let offer: BannerOffer
-    @State var showsWay = false
+    var showsWay = false
     let answer: (Bool) -> Void
 
     var body: some View {
@@ -16,17 +16,11 @@ struct PushPathPage: View {
             if let s = words.sentence { NameText(s).textRole(.value, color: Theme.Ink.secondary) }
             // An older relay does not seal its pushes, so the picture would be wrong.
             if offer == .direct {
-                DisclosureGroup(isExpanded: $showsWay) {
-                    BannerWay(relay: relay).padding(.top, Theme.Space.s)
-                } label: {
-                    Text("Who can read a banner").textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
-                        .frame(minHeight: Theme.Size.hitArea)
-                }
-                .tint(Theme.Ink.link)
+                FoldRow("Who can read a banner", isOpen: showsWay) { BannerWay(relay: relay) }
             }
             VStack(spacing: Theme.Space.s) {
                 if offer == .notPossible {
-                    SheetButton("Done") { answer(false) }
+                    SheetButton("Close", .neutral) { answer(false) }
                 } else {
                     SheetButton("Turn on banners") { answer(true) }
                     SheetButton("Not now", .neutral) { answer(false) }

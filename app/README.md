@@ -40,9 +40,10 @@ A request waits for 60 seconds. Closing the card denies nothing on the iPhone. O
 <img alt="The setup of the iPhone app" src="../docs/images/setup-iphone.png" width="260">
 <img alt="The home screen of the iPhone app" src="../docs/images/home-iphone.png" width="260">
 
-**First start.** Three steps on one screen: **Make your keys**, **Connect your server**, and
-**Choose banners**. You can skip each step. **Set up again** in the settings opens them again. After the
-pairing, **Install the keys** shows how to put each public key on your servers and on GitHub.
+**First start.** Four steps on one screen: **Make your keys**, **Connect your server**, **Choose banners**, and
+**Connect your agent**. The last one ends by itself with the first request. You can skip each step. **Set up
+again** in the settings opens them again. Then **Install the keys** shows how to put each public key on your
+servers and on GitHub.
 
 **Pair.** Scan the code that `sudo agent-sign pair` shows, in the app or with the Camera. You can also paste the
 link. Compare the name and the address before you tap **Pair**. The app refuses a relay whose name another paired

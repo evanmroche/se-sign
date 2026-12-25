@@ -43,7 +43,7 @@ struct DeleteKeyForm: View {
             if let refusal {
                 VStack(alignment: .leading, spacing: Theme.Space.l) {
                     ResultLine(.init(Words(.notice, "\(key.raw) was not deleted", refusal)))
-                    SheetButton("Close", action: close)
+                    SheetButton("Close", .neutral, action: close)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {

@@ -29,10 +29,12 @@ public struct ResultLine: View {
         let words = result.words
         // In large text the words need the whole width.
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Space.m))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Space.s))
         layout {
             symbol
                 .foregroundStyle(color)
+                // One width, so that the words of each end start on one line.
+                .frame(width: inSheet || size.isAccessibilitySize ? nil : Theme.Size.resultColumn * scale)
                 // The middle of the symbol is at the middle of the capitals.
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 * scale }
                 .accessibilityHidden(true)
