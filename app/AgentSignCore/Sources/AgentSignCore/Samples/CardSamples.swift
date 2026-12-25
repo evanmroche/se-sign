@@ -80,7 +80,7 @@ final class ChangedFilesSamples: SampleSet {
             .card("card.files.long.open", ends: ["README.md"]) { open(deep) },
             .card("card.files.hostile", ends: ["5 files changed"]) { SampleCard(R.commit(hostile)) },
             .card("card.files.first", ends: ["First commit"]) { SampleCard(R.commit(.init(old: nil, new: ["README.md": .file(1), "LICENSE": .file(1)]), "Start", parents: 0)) },
-            .card("card.files.merge", ends: ["compared with the first"]) { SampleCard(R.commit(Self.kinds, "Merge the timer branch", parents: 2)) },
+            .card("card.files.merge", ends: ["2 parents, compared"]) { SampleCard(R.commit(Self.kinds, "Merge the timer branch", parents: 2)) },
             .card("card.files.details", details: true, ends: ["5 files changed"]) { SampleCard(R.commit(Self.kinds)) },
             .card("card.files.none", ends: ["Not shown"]) { SampleCard(R.commit(GitCardSamples.message) { $0.objects = nil }) },
             .card("card.files.toomany", ends: ["too many changes"]) {
