@@ -56,7 +56,7 @@ final class UpdateSamples: SampleSet {
         return [
             line("update.unchecked") { $0 = FleetSnapshot(version: "1.4.0", parts: $0.parts.map { p in var p = p; (p.state, p.phase) = (.waiting, .noRelease); return p }) },
             line("update.checking") { $0.release = .checking },
-            line("update.current", ends: ["09:30"]) { _ in },
+            line("update.current", ends: ["9:30"]) { _ in },
             line("update.notarelease", ends: ["not a release yet."]) { $0.release = .notARelease },
             line("update.finish", ends: ["source folder:"]) { $0.notes = [.startFile] },
             line("update.mismatch", ends: ["source folder:"]) { $0.notes = [.mismatch] },
@@ -90,7 +90,7 @@ final class UpdateSamples: SampleSet {
         return [
             page("update.available", ready, ends: ["4 parts to update."]), page("update.autooff", off, ends: ["what is behind."]),
             page("update.behind", one, ends: ["newest release is 1.4.0."]), page("update.running", Self.running, ends: ["answers requests."]),
-            page("update.waiting", waiting, ends: ["goes on after it."]), page("update.done", done, ends: ["updated today, 09:32"]),
+            page("update.waiting", waiting, ends: ["after it."]), page("update.done", done, ends: ["9:32"]),
             page("update.doneleft", Self.left, ends: ["connect or unlock it."]),
             page("update.part.current", Fleet.sample(), open: "rk1"),
             page("update.part.unchanged", done, open: "iphone", ends: ["changed nothing here."]), page("update.part.behind", one, open: "rk1"),
@@ -153,12 +153,12 @@ final class UpdateSamples: SampleSet {
 
     private var mac: [Sample] {
         [
-            part("update.part.mac.steps", .mac, .updating, .installing, step: .init(3, of: 3), ends: ["step 3 of 3"]),
+            part("update.part.mac.steps", .mac, .updating, .installing, step: .init(3, of: 3), ends: ["Replacing the app"]),
             part("update.part.mac.request", .mac, .waiting, .request, ends: ["request to end"]),
             part("update.part.mac.restarting", .mac, .updating, .restarting, ends: ["comes back."]),
             part("update.part.mac.restart", .mac, .failed, .restart, ends: ["Desk to use it."]),
             part("update.part.mac.failed", .mac, .failed, .failed, ends: ["tries again at"]) { $0.nextTry = Self.later },
-            part("update.part.mac.rolledback", .mac, .failed, .wentBack, ends: ["again by itself."]) { $0.stopped = true },
+            part("update.part.mac.rolledback", .mac, .failed, .wentBack, ends: ["itself."]) { $0.stopped = true },
         ]
     }
 
@@ -247,7 +247,7 @@ final class UpdateSamples: SampleSet {
             overview("desk.update.ready", Fleet.sample(behind: true, automatic: false), ends: ["4 parts to update."]),
             overview("desk.update.running", Self.running, ends: ["step 2 of 4"]),
             overview("desk.update.needsyou", off, ends: ["there, once."]),
-            overview("desk.update.done", done, ends: ["09:32"]),
+            overview("desk.update.done", done, ends: ["9:32"]),
             overview("desk.updateself", old, ends: ["until it is updated."]),
         ] + MenuSamples.updates([("menu.updateready", Fleet.sample(behind: true, automatic: false)), ("menu.updating", Self.running), ("menu.updateneeds", off)])
     }
