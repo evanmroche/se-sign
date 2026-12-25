@@ -40,13 +40,14 @@ struct RootView: View {
             }
             .navigationDestination(for: Route.self) { RoutePage(route: $0) }
         }
-        .tint(Theme.Ink.link)
         .sheet(item: Binding(get: { shown }, set: { if $0 == nil { close() } }), onDismiss: { model.screens.closed() }) { s in
             switch s {
             case .sheet(let s): page(s)
             case .notice(let n): page(n)
             }
         }
+        // After the sheet, so that it holds there too.
+        .tint(Theme.Ink.link)
     }
 
     private func page(_ n: AppNotice) -> some View {

@@ -67,7 +67,14 @@ extension AppModel {
     // MARK: Pairing
 
     func openLink(_ url: URL) {
-        do { screens.show(.pair(try PairingLink(url.absoluteString))) } catch { say(PhoneText.badLink(error)) }
+        do {
+            let link = try PairingLink(url.absoluteString)
+            // These two only wait for a link, and this is one.
+            for s in [AppSheet.scan, .paste] { screens.close(s.id) }
+            screens.show(.pair(link))
+        } catch {
+            say(PhoneText.badLink(error))
+        }
     }
 
     /// Returns why it did not work, for the sheet, or nil. The keys come first when there are none.
