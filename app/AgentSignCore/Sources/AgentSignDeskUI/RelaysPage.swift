@@ -66,8 +66,7 @@ struct RelaysPage: View {
     var body: some View {
         DeskPage("Relays", rows: desk.relays.map { DeskNavigation.relayRow($0.rk) }) {
             if desk.relays.isEmpty {
-                EmptyPage(symbol: .relay, title: "No relays yet", text: "A relay sends requests to this Mac.")
-                Button("Pair a relay…", action: pair).buttonStyle(.borderedProminent).tint(Theme.Fill.accent).frame(maxWidth: .infinity)
+                EmptyPage(symbol: .relay, title: "No relays yet", button: "Pair a relay…", action: pair)
             } else {
                 DeskGroup {
                     DeskRows(desk.relays) { DeskNavigation.relayRow($0.rk) } row: { r in
@@ -78,12 +77,7 @@ struct RelaysPage: View {
         } action: {
             if !desk.relays.isEmpty { Button(action: pair) { Label("Pair a relay…", symbol: .add) } }
         }
-        .sheet(isPresented: $navigation.wantsPairing) {
-            PairSheet(desk: desk, actions: actions) { navigation.wantsPairing = false }
-        }
-        .background(Color.clear.sheet(item: $removing) { r in
-            RemoveRelaySheet(relay: r, actions: actions) { removing = nil }
-        })
+        .sheet(item: $removing) { r in RemoveRelaySheet(relay: r, actions: actions) { removing = nil } }
     }
 
     private func pair() { navigation.wantsPairing = true }
@@ -141,7 +135,8 @@ private struct RelayRow: View {
             OpenFact("Relay ID", relay.rk, mono: true, copies: true)
             lastAnswer
             OpenFact("Key list", relay.keyList)
-            if let version { OpenFact("Version", version.text, second: version.state(time)) }
+            // For a relay that is away, the last one that it told.
+            if let version { OpenFact("Version", version.text, second: version.state(time)) } else { OpenFact("Version", "Not known yet") }
             OpenButtons {
                 action
                 if let sent { Text(verbatim: sent).textRole(.note) }
@@ -226,7 +221,7 @@ struct RemoveRelaySheet: View {
         if let rest {
             DeskSheet("Remove \(relay.name)") { SheetEnd(rest, close: close) }
         } else {
-            DeskSheet("Remove \(relay.name)?", "\(relay.name) can no longer ask this Mac for signatures. To use it again, you pair it again on the server.") {
+            DeskSheet("Remove \(relay.name)?", "To use it again, you pair it again on the server.") {
                 if let problem { FieldNote(problem, isError: true) }
                 SheetButtons("Remove", isDestructive: true, running: isRunning ? "Removing" : nil, run: run, cancel: close)
             }

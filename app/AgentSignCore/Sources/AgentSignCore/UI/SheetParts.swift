@@ -136,16 +136,19 @@ public struct SheetButtons: View {
     private let title: String
     private let isDestructive: Bool
     private let isReady: Bool
+    private let isMain: Bool
     private let running: String?
     private let run: () -> Void
     private let cancel: () -> Void
 
-    /// `running`: what happens now. Nil: nothing.
-    public init(_ title: String, isDestructive: Bool = false, isReady: Bool = true, running: String? = nil,
+    /// `running`: what happens now. Nil: nothing. `isMain`: false for something that a warning stands
+    /// over, so it is not blue on the Mac, and Return does not press it.
+    public init(_ title: String, isDestructive: Bool = false, isReady: Bool = true, isMain: Bool = true, running: String? = nil,
                 run: @escaping () -> Void, cancel: @escaping () -> Void) {
         self.title = title
         self.isDestructive = isDestructive
         self.isReady = isReady
+        self.isMain = isMain
         self.running = running
         self.run = run
         self.cancel = cancel
@@ -164,6 +167,8 @@ public struct SheetButtons: View {
                 // Not the default button: Return never deletes anything.
                 Button(role: .destructive, action: run) { Text(verbatim: title).foregroundStyle(isReady ? Theme.Ink.danger : Theme.Ink.secondary) }
                     .disabled(!isReady || running != nil)
+            } else if !isMain {
+                Button(action: run) { Text(verbatim: title) }.disabled(!isReady || running != nil)
             } else {
                 Button(action: run) { Text(verbatim: title) }.mainButton().disabled(!isReady || running != nil)
             }

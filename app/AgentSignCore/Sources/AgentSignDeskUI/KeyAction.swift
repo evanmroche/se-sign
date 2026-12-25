@@ -45,13 +45,13 @@ public enum KeyAction: Identifiable, Equatable {
         switch self {
         case .newMac: return Words(.plain, "New Mac key")
         case .replaceMac(let n):
-            return Words(.plain, "Replace \(n)?", "Agent Sign makes a new key with the same name. Then install its public key where you used the old one.")
+            return Words(.plain, "Replace \(n)?", "After that, install the new public key where you used the old one.")
         case .deleteMac(let n): return Words(.plain, "Delete \(n)?", KeyRules.deleteText(relays: relays))
         case .removeYubiKey(let n): return Words(.plain, "Remove \(n) from Agent Sign?", "The key stays on the YubiKey in slot \(slot). You can add it again.")
         case .deleteFromYubiKey(let n, _, _): return Words(.plain, "Delete \(n) from the YubiKey?", KeyRules.deleteText(relays: []))
         case .createOnYubiKey:
-            return Words(.plain, "Make the \(self.slot?.kind.shortLabel ?? "") key on the YubiKey", "Slot \(slot) is empty. Each use needs a touch.")
-        case .loadYubiKey: return Words(.plain, "Load the YubiKey", "Enter the PIN. \(Self.oneTry)")
+            return Words(.plain, "Make the \(self.slot?.kind.shortLabel ?? "") key on the YubiKey")
+        case .loadYubiKey: return Words(.plain, "Load the YubiKey")
         }
     }
 
@@ -61,15 +61,8 @@ public enum KeyAction: Identifiable, Equatable {
         return q.hasSuffix("?") ? String(q.dropLast()) : q
     }
 
-    private static let oneTry = "Agent Sign uses it for one try."
-
-    /// Over the field for the PIN.
-    public var pinText: String {
-        switch self {
-        case .deleteFromYubiKey: return "Enter the PIN. \(Self.oneTry) The YubiKey locks after 3 wrong PINs."
-        default: return question(relays: []).sentence ?? ""
-        }
-    }
+    /// Under every field for the PIN.
+    public static let pinText = "The YubiKey locks after 3 wrong PINs."
 
     public var button: String {
         switch self {

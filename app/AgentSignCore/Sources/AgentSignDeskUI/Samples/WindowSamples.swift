@@ -66,12 +66,13 @@ final class WindowSamples: SampleSet {
                 s.polled = false
                 for i in s.relays.indices { s.relays[i].reachable = nil }
             },
-            page("desk.ready", ends: ["up to date (1.4.0)"]) { _ in },
+            page("desk.ready", ends: ["Ready"]) { _ in },
             page("desk.waiting", ends: ["pod timer drift"]) { s in
                 s.waiting = [
-                    .init(id: "r1", relay: "build-vm", act: "Log in to an unknown host as root", expires: Sample.now.addingTimeInterval(51), kind: .login, level: .high,
+                    // The one that ends first is the first.
+                    .init(id: "r1", relay: "build-vm", act: "Log in to an unknown host as root", expires: Sample.now.addingTimeInterval(44), kind: .login, level: .high,
                           note: "unknown host key"),
-                    .init(id: "r2", relay: "lab-vm", act: "Sign commit “Fix the pod timer drift”", expires: Sample.now.addingTimeInterval(44), kind: .commit),
+                    .init(id: "r2", relay: "lab-vm", act: "Sign commit “Fix the pod timer drift”", expires: Sample.now.addingTimeInterval(51), kind: .commit),
                 ]
             },
             page("desk.oneoffline", ends: ["build-vm awake?"]) { s in
@@ -90,7 +91,7 @@ final class WindowSamples: SampleSet {
                 s.unreadableFile = "/Users/ada/.config/agent-sign/desk/relays.json"
                 s.relays = []
             },
-            page("desk.access", ends: ["cancel the approval."]) { $0.access = [.init(id: "a1", relay: "build-vm", until: Sample.now.addingTimeInterval(900))] },
+            page("desk.access", ends: ["How to stop it..."]) { $0.access = [.init(id: "a1", relay: "build-vm", until: Sample.now.addingTimeInterval(900))] },
         ]
     }
 
@@ -101,19 +102,50 @@ final class WindowSamples: SampleSet {
             s.hosts = []
             s.keys = []
         }
+        func macKeys(_ s: inout DeskSnapshot) {
+            first(&s)
+            s.yubiKey = .init()
+            s.keys = ["mac-login", "mac-git"].map { .init(name: $0, fingerprint: "SHA256:x", isEnclave: true) }
+        }
+        func setup(_ id: String, skips: [SetupProgress.Step] = [], tried: Bool = false, ends: [String], _ change: @escaping (inout DeskSnapshot) -> Void) -> Sample {
+            var on = [DeskSettings.setupKey: true, DeskSettings.setupTriedKey: tried, DeskSettings.soundKey: true]
+            for s in skips { on[DeskSettings.setupSkipKey(s)] = true }
+            return page(id, on: on, ends: ends, change)
+        }
+        let signsNothing = "sample signs nothing."
         return [
-            page("desk.norelay", ends: ["sample signs nothing."]) { s in
+            setup("desk.norelay", ends: [signsNothing]) { s in
                 first(&s)
-                s.yubiKey.loaded = ["yk-git", "yk-login"]
+                s.yubiKey = .init(count: 1, loaded: ["yk-git", "yk-login"], hasYkman: true)
             },
-            page("desk.norelay.notouchid", ends: ["one key first."]) { s in
+            setup("desk.norelay.notouchid", ends: ["plug it in.", signsNothing]) { s in
                 first(&s)
                 s.yubiKey = .init()
                 s.macKeyTrouble = .touchID(DeskKeyRules.touchIDProblem(-6))
             },
-            page("desk.norelay.noenclave", ends: ["sample signs nothing."]) { s in
+            setup("desk.norelay.noenclave", ends: ["uses the YubiKey.", signsNothing]) { s in
                 first(&s)
                 s.macKeyTrouble = .noEnclave
+            },
+            setup("desk.norelay.emptyyubikey", ends: [signsNothing]) { s in
+                first(&s)
+                s.yubiKey = .init(count: 1, serial: "12345678", hasYkman: true, used: [])
+            },
+            setup("desk.setup.relay", ends: ["link that it shows.", signsNothing], macKeys),
+            setup("desk.setup.try", ends: ["for a request"]) { s in
+                macKeys(&s)
+                s.relays = [DeskSnapshot.sampleReady.relays[0]]
+            },
+            setup("desk.setup.done", tried: true, ends: ["close this window."]) { s in
+                macKeys(&s)
+                s.relays = [DeskSnapshot.sampleReady.relays[0]]
+            },
+            // The owner skipped the pairing and ended the setup: the overview offers it again.
+            page("desk.setup.skipped", ends: ["Set up..."], macKeys),
+            // Opened again: the sample was seen before, and the keys are still missing.
+            setup("desk.setup.again", tried: true, ends: ["plug it in."]) { s in
+                macKeys(&s)
+                s.keys = []
             },
         ]
     }
@@ -136,8 +168,8 @@ final class WindowSamples: SampleSet {
                            key: isCommit ? "mac-git" : "mac-login")
         }
         return [
-            page("desk.history", .history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)], ends: ["Show details"]) { _ in },
-            page("desk.history.empty", .history, ends: ["when they expire."]) { $0.history = [] },
+            page("desk.history", .history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)], ends: ["ops on build-vm"]) { _ in },
+            page("desk.history.empty", .history, ends: ["No requests yet"]) { $0.history = [] },
             // As high as the list, so that every kind shows.
             Sample("desk.history.kinds", .window(Theme.Desk.window.width, 1200), ends: ["signature: approved"]) { Self.window(.history) { $0.history = kinds } },
             page("desk.history.500", .history, ends: []) { $0.history = many },
@@ -150,8 +182,8 @@ final class WindowSamples: SampleSet {
         return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : Theme.Desk.window
     }()
 
-    private func page(_ id: String, _ tab: DeskTab = .overview, open: Set<String> = [], ends: [String] = [], _ change: @escaping (inout DeskSnapshot) -> Void) -> Sample {
-        Sample(id, .window(Self.size.width, Self.size.height), ends: ends) { Self.window(tab, open: open, change) }
+    private func page(_ id: String, _ tab: DeskTab = .overview, open: Set<String> = [], on: [String: Bool] = [:], ends: [String] = [], _ change: @escaping (inout DeskSnapshot) -> Void) -> Sample {
+        Sample(id, .window(Self.size.width, Self.size.height), settings: on, ends: ends) { Self.window(tab, open: open, change) }
     }
 
     private static func window(_ tab: DeskTab, open: Set<String> = [], _ change: (inout DeskSnapshot) -> Void) -> DeskWindowView {

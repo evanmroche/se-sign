@@ -230,8 +230,8 @@ relay at once (`POST /v1/keys`), so you do not pair again.
   self-signed certificate in the slot. It works only on an empty slot. When the slot has a key
   or a certificate, or the check fails, the desk refuses. Touch the YubiKey when it blinks.
 - **Delete from YubiKey…**: shows only when the setting **Allow deleting keys from the
-  YubiKey** is on. The setting is off by default. It turns itself off after each delete, also
-  after a failed or canceled one, when the window closes, and when the desk starts. A YubiKey
+  YubiKey** is on. The setting is off by default. It turns itself off after a
+  delete, when the window closes, and when the desk starts. A failed or canceled try keeps it on. A YubiKey
   before firmware 5.7 cannot delete a key: the desk deletes the certificate, and the key stays
   in the slot, hidden from the ssh-agent.
 - Before a delete from the YubiKey, the desk checks which key it deletes:
@@ -308,13 +308,13 @@ agent-sign-desk key sync                                # send the key set to ev
 runs it at login. It never shows in the Dock. It lives in the menu bar, like Tailscale's app.
 
 - **Icon**: a dot shows that a request waits. A "!" shows that a relay or a key needs help. The icon is
-  faint before the first pairing. Its tooltip says the same in words.
-- **Menu**: the status and the name of this Mac, then the requests that wait, open SSH access, the
-  relays, and the YubiKey. **Show request** gives the card the keyboard. **Keys** copies a public key.
-  **Latest requests** shows the last 10.
+  faint before the first pairing. A small sign shows that an update is ready to install. Its tooltip says the same in words.
+- **Menu**: the status, and only what needs you: the requests that wait, a relay or a key that needs
+  help with its next step, and **Install update** when one is ready. **Show request** gives the card the
+  keyboard. Everything else is in the window.
 - **First start**: with no key and no relay, the window opens once with the setup. It makes a key only
-  when you click **Make Mac keys**, and it adds the keys of a YubiKey only when you click. You can skip the
-  steps. **Set up…** in the menu opens them again until a relay is paired.
+  when you click **Make Mac keys**, and it adds the keys of a YubiKey only when you click. You can skip each
+  step. **Set up…** in the menu and on **Overview** opens them again while a key or a relay is missing.
 - **Window**: a sidebar with **Overview**, **History**, **Relays**, **Keys**, **Trusted hosts**, and
   **Updates** (Command-1 to Command-6). **Overview** shows the status, the requests that wait, open SSH
   access, and the latest requests. **History** keeps the last 500 entries, and **Export…** saves them as

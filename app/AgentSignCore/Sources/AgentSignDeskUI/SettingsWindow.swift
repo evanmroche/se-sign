@@ -200,13 +200,12 @@ private struct GeneralSettings: View {
 
     var body: some View {
         Section {
-            SettingSwitch("Show in menu bar", "If the icon is missing, check System Settings, Menu Bar, Allow in the Menu Bar."
-                + (showIcon ? "" : " Open Agent Sign Desk again to see its window."), on: $showIcon)
+            // Without the icon, this is the only way back.
+            SettingSwitch("Show in menu bar", showIcon ? nil : "Open Agent Sign Desk again to see its window.", on: $showIcon)
             SettingSwitch("Play a sound for a request", on: $sound)
-            SettingSwitch("Shortcut for “Show request”", "Control-Option-Command-S gives the waiting card the keyboard. It answers nothing.",
-                          problem: shortcutTaken ? "Another app uses this shortcut." : nil, on: $shortcut)
-            SettingSwitch("Always show details", "Opens every request with fingerprints, folders and the whole message. Warnings always show.",
-                          on: $showDetails)
+            SettingSwitch("Shortcut for “Show request”", "Control-Option-Command-S",
+                          problem: shortcutTaken ? "It does not work now, because another app uses this shortcut. Turn it off there, or use Show request in the menu." : nil, on: $shortcut)
+            SettingSwitch("Always show details", on: $showDetails)
         }
         Section {
             DeviceNameRow(saved: desk.device, save: actions.setDeviceName)
@@ -249,18 +248,19 @@ private struct DeviceNameRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
             HStack(spacing: Theme.Space.m) {
                 Text("Name for relays").textRole(.row).fixedSize().accessibilityHidden(true)
                 TextField("Name for relays", text: $name)
                     .labelsHidden()
-                    .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .textRole(.note)
+                    .textFieldStyle(.roundedBorder)
+                    .textRole(.row)
+                    .frame(maxWidth: 220)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .focused($focused)
                     .onSubmit(store)
             }
-            SettingText(nil, "Relays show this name. A change reaches a relay when you pair it again.", problem: problem)
+            SettingText(nil, "A change reaches a relay when you pair it again.", problem: problem)
         }
         .onChange(of: focused) { _, now in if !now { store() } }
         .onChange(of: saved) { _, new in if !focused { name = new } }
@@ -287,14 +287,17 @@ private struct YubiKeySettings: View {
             if yubiKey.hasYkman == true {
                 MarkedRow(level: .ok, title: "ykman", second: "Installed")
             } else if yubiKey.hasYkman == false {
-                MarkedRow(level: .off, title: "ykman is not installed", second: "Agent Sign needs it to make or delete keys on the YubiKey.")
-                CommandRow("brew install ykman").padding(.leading, Theme.Size.leadColumn + Theme.Size.leadGap)
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    MarkedRow(level: .off, title: "ykman is not installed", second: "Agent Sign needs it to make or delete keys on the YubiKey.")
+                    CommandRow("brew install ykman").padding(.leading, Theme.Size.leadColumn + Theme.Size.leadGap)
+                }
             }
         }
         .onAppear { actions.readYubiKey() }
         Section {
-            SettingSwitch("Allow deleting keys from the YubiKey", "A delete cannot be undone. This turns off after one delete, and when the window closes.",
-                          on: $allowDelete)
+            let why = yubiKey.noDelete
+            SettingSwitch("Allow deleting keys from the YubiKey", why ?? "A delete cannot be undone.", on: why == nil ? $allowDelete : .constant(false))
+                .disabled(why != nil)
         }
     }
 }
@@ -327,7 +330,14 @@ private struct SettingText: View {
         VStack(alignment: .leading, spacing: 0) {
             if let title { Text(verbatim: title).textRole(.row) }
             if let second { Text(verbatim: second).textRole(.note) }
-            if let problem { Text(verbatim: problem).textRole(.note, color: Theme.Ink.warning) }
+            if let problem {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+                    Image(.notice).foregroundStyle(Theme.Dot.warning).accessibilityHidden(true)
+                    Text(verbatim: problem)
+                }
+                .textRole(.note, color: Theme.Ink.warning)
+                .padding(.top, Theme.Space.xs)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }

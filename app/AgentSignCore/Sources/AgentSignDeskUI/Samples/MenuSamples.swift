@@ -7,22 +7,22 @@ import SwiftUI
 final class MenuSamples: SampleSet {
     override var samples: [Sample] {
         [
-            menu("menu.ready", submenus: true, ends: ["Quit Agent Sign Desk", "Manage keys...", "Denied, lab-vm"]) { $0.history = Self.history },
+            menu("menu.ready", ends: ["Quit Agent Sign Desk"]) { _ in },
             menu("menu.waiting", ends: ["unknown host as root", "pod timer drift"]) { $0.waiting = Self.waiting },
-            menu("menu.access", ends: ["can log in"]) { s in
+            menu("menu.waitingtrouble", ends: ["Pair again..."]) { s in
                 s.waiting = [Self.waiting[0]]
                 s.relays[1].unpaired = true
-                s.access = [.init(id: "a1", relay: "build-vm", until: Sample.now.addingTimeInterval(900))]
             },
-            menu("menu.offline", ends: ["Not plugged in"]) { s in
-                s.relays[0].reachable = false
-                s.relays.append(.init(name: "mac-mini", url: "https://mac-mini.example.com", rk: "Wx7yZ1aB2cD3eF4g"))
-                s.yubiKey = .init()
-            },
-            menu("menu.norelay", ends: ["Quit Agent Sign Desk"]) { $0.relays = [] },
-            menu("menu.empty", submenus: true, ends: ["No keys", "No requests yet"]) { s in
+            menu("menu.offline", ends: ["Try again"]) { $0.relays[0].reachable = false },
+            menu("menu.norelay", ends: ["Set up..."]) { s in
+                s.relays = []
                 s.keys = []
-                s.history = []
+            },
+            menu("menu.empty", ends: ["No keys yet", "Set up..."]) { $0.keys = [] },
+            menu("menu.update.ready", ends: ["Install update 1.5.0"]) {
+                $0.fleet = FleetSnapshot(release: .available, target: .init(commit: String(repeating: "a", count: 40), release: "1.5.0"),
+                                         parts: [.init(id: "desk", name: "", kind: .mac, state: .needsYou, phase: .behind)], checked: true)
+                $0.fleet.hasPrepared = true
             },
             Sample("menu.quit", ends: ["Quit anyway?"]) { Image(nsImage: MenuShot.question()) },
         ] + MenuBarIcon.allCases.map { icon in
@@ -31,35 +31,19 @@ final class MenuSamples: SampleSet {
     }
 
     private static let waiting = [
-        DeskSnapshot.Waiting(id: "r1", relay: "build-vm", act: "Log in to an unknown host as root", expires: Sample.now.addingTimeInterval(51)),
-        DeskSnapshot.Waiting(id: "r2", relay: "lab-vm", act: "Sign commit “Fix the pod timer drift”", expires: Sample.now.addingTimeInterval(44)),
-    ]
-
-    private static let history: [HistoryEntry] = [
-        .sample(4, "Sign commit “Fix the pod timer drift”", .approved),
-        .sample(25, "Log in to web-01 as deploy", .denied, relay: "lab-vm"),
-        .sample(47, "Log in to an unknown host as root", .refused, relay: "lab-vm"),
-        .sample(1500, "Let build-vm log in to your servers", .expired),
+        DeskSnapshot.Waiting(id: "r1", relay: "build-vm", act: "Log in to an unknown host as root", expires: Sample.now.addingTimeInterval(44)),
+        DeskSnapshot.Waiting(id: "r2", relay: "lab-vm", act: "Sign commit “Fix the pod timer drift”", expires: Sample.now.addingTimeInterval(51)),
     ]
 
     static func updates(_ all: [(String, FleetSnapshot)]) -> [Sample] {
         all.map { id, fleet in MenuSamples().menu(id, ends: ["Quit Agent Sign Desk"]) { $0.fleet = fleet } }
     }
 
-    private func menu(_ id: String, submenus: Bool = false, ends: [String], _ change: (inout DeskSnapshot) -> Void) -> Sample {
+    private func menu(_ id: String, ends: [String], _ change: (inout DeskSnapshot) -> Void) -> Sample {
         var desk = DeskSnapshot.sampleReady
-        desk.device = "mac-desk"
         change(&desk)
         let rows = DeskMenu.rows(desk, now: Sample.now, locale: Locale(identifier: "en_US"), timeZone: .gmt)
-        let menus = [rows] + (submenus ? rows.compactMap { if case .item(let i) = $0 { return i.submenu } else { return nil } } : [])
-        return Sample(id, ends: ends) {
-            HStack(alignment: .top, spacing: Theme.Space.l) {
-                ForEach(Array(menus.map(MenuShot.picture).enumerated()), id: \.offset) { _, picture in
-                    Image(nsImage: picture)
-                }
-            }
-            .padding(Theme.Space.l)
-        }
+        return Sample(id, ends: ends) { Image(nsImage: MenuShot.picture(rows)).padding(Theme.Space.l) }
     }
 }
 

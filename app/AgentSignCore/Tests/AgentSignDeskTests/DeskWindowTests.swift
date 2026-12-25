@@ -14,7 +14,7 @@ final class DeskWindowTests: XCTestCase {
         var s = DeskSnapshot(device: "mac-desk", relays: [
             .init(name: "build-vm", url: "https://build-vm.example.com", rk: "rk1", reachable: true),
             .init(name: "lab-vm", url: "https://lab-vm.example.com", rk: "rk2", reachable: true),
-        ], polled: true)
+        ], keys: [.init(name: "mac-git", fingerprint: "", isEnclave: true)], polled: true)
         change(&s)
         return s
     }
@@ -47,32 +47,67 @@ final class DeskWindowTests: XCTestCase {
         XCTAssertEqual(DeskStatus(s, time: time).text, "/tmp/desk/keys.json. Nothing was changed.")
     }
 
+    // MARK: The setup
+
+    func testTheSetupGoesOnStepAtATime() {
+        func p(_ keys: Bool, _ relay: Bool, _ tried: Bool, _ skipped: Set<SetupProgress.Step> = []) -> SetupProgress {
+            SetupProgress(hasKeys: keys, hasRelay: relay, tried: tried, skipped: skipped)
+        }
+        func states(_ p: SetupProgress) -> [SetupProgress.State?] { SetupProgress.Step.allCases.map { p.states[$0] } }
+        XCTAssertEqual(states(p(false, false, false)), [.now, .later, .later])
+        XCTAssertEqual(states(p(true, false, false)), [.done, .now, .later])
+        XCTAssertEqual(states(p(true, true, false)), [.done, .done, .now])
+        XCTAssertEqual(p(true, true, true).current, nil)
+        XCTAssertTrue(p(true, true, false, [.sample]).isReady, "the sample is only a look")
+        XCTAssertEqual(states(p(false, false, false, [.keys])), [.skipped, .now, .later])
+        let left = p(false, false, false, [.keys, .relay, .sample])
+        XCTAssertNil(left.current)
+        XCTAssertFalse(left.isReady)
+        XCTAssertEqual(states(p(true, false, false, [.keys])), [.done, .now, .later], "a key that came later counts")
+    }
+
+    func testTheFirstStepOffersOnlyWhatWorks() {
+        typealias YK = DeskSnapshot.YubiKeyInfo
+        func acts(_ yk: YK, _ trouble: DeskSnapshot.MacKeyTrouble? = nil) -> [SetupKeys.Act] {
+            SetupKeys(DeskSnapshot(yubiKey: yk, macKeyTrouble: trouble)).acts
+        }
+        XCTAssertEqual(acts(YK()), [.makeMac])
+        XCTAssertEqual(acts(YK(count: 1, loaded: ["yk-git"], hasYkman: true)), [.makeMac, .add(["yk-git"])])
+        XCTAssertEqual(acts(YK(count: 1, hasYkman: true)), [.makeMac, .load], "it can have keys")
+        XCTAssertEqual(acts(YK(count: 1, hasYkman: true, used: [])), [.makeMac, .makeYubiKey("yk-login")])
+        XCTAssertEqual(acts(YK(count: 2)), [.makeMac])
+        let why = DeskSnapshot.MacKeyTrouble.touchID("Open the lid.")
+        XCTAssertEqual(acts(YK(), why), [.tryAgain, .password])
+        XCTAssertEqual(acts(YK(count: 1, loaded: ["yk-git"]), why).first, .add(["yk-git"]), "it works now")
+        // Every variant has a main button.
+        for yk in [YK(), YK(count: 1), YK(count: 2), YK(count: 1, loaded: ["yk-ca"], hasYkman: false)] {
+            for t in [nil, why, .noEnclave, .other("x")] as [DeskSnapshot.MacKeyTrouble?] { XCTAssertFalse(acts(yk, t).isEmpty, "\(yk) \(String(describing: t))") }
+        }
+        XCTAssertEqual(SetupKeys(DeskSnapshot(yubiKey: YK(count: 1, loaded: ["yk-ca"], hasYkman: false), macKeyTrouble: .noEnclave)).command, "brew install ykman")
+    }
+
     func testASkippedSetupCanOpenAgain() {
-        let s = status { $0.relays = [] }
-        XCTAssertEqual(s.title, "Pair a relay")
-        XCTAssertEqual(s.step, .setUp)
-        let old = UserDefaults.standard.object(forKey: DeskSettings.setupSkippedKey)
-        defer { UserDefaults.standard.set(old, forKey: DeskSettings.setupSkippedKey) }
-        UserDefaults.standard.set(true, forKey: DeskSettings.setupSkippedKey)
+        XCTAssertEqual(status { $0.relays = [] }.step, .setUp)
+        XCTAssertEqual(status { $0.keys = [] }.step, .setUp)
+        let keys = [DeskSettings.setupKey] + SetupProgress.Step.allCases.map(DeskSettings.setupSkipKey), old = keys.map(UserDefaults.standard.object)
+        defer { for (k, v) in zip(keys, old) { UserDefaults.standard.set(v, forKey: k) } }
+        UserDefaults.standard.set(false, forKey: DeskSettings.setupKey)
+        UserDefaults.standard.set(true, forKey: DeskSettings.setupSkipKey(.relay))
         let n = DeskNavigation(.keys)
         n.go(.setup)
         XCTAssertEqual(n.tab, .overview)
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: DeskSettings.setupSkippedKey))
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: DeskSettings.setupKey))
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: DeskSettings.setupSkipKey(.relay)))
     }
 
-    func testTheLinesUnderTheStatus() {
+    func testTheLineUnderTheStatus() {
         let yk = DeskSnapshot.KeyInfo(name: "yk-git", fingerprint: "", isEnclave: false)
-        XCTAssertEqual(status().lines, ["2 relays"], "no YubiKey key, so nothing about a YubiKey")
-        XCTAssertEqual(status { $0.keys = [yk] }.lines, ["2 relays, YubiKey not plugged in"])
-        XCTAssertEqual(status { $0.keys = [yk]; $0.yubiKey.count = 1; $0.relays.removeLast() }.lines, ["1 relay, YubiKey plugged in"])
-        XCTAssertEqual(status { $0.relays[0].reachable = false }.lines, ["1 of 2 relays"])
-
-        let part = PartSnapshot(id: "rk1", name: "build-vm", kind: .relay, state: .current, phase: .current)
-        let current = FleetSnapshot(release: .current, version: "1.4.0", parts: [part])
-        XCTAssertEqual(status { $0.fleet = current }.lines.last, "Everything is up to date (1.4.0)")
-        XCTAssertEqual(status { $0.fleet = current; $0.fleet.parts[0].state = .waiting }.lines.count, 1, "this Mac is current, and a relay is not")
-        XCTAssertEqual(status { $0.fleet = current; $0.fleet.release = .checkFailed(next: nil) }.lines.count, 1)
-        XCTAssertEqual(status { $0.fleet = current; $0.relays[0].reachable = false }.lines.count, 1, "only when all is well")
+        XCTAssertEqual(status().lines, [], "nothing is missing")
+        XCTAssertEqual(status { $0.keys = [yk]; $0.yubiKey.count = 1 }.lines, [])
+        XCTAssertEqual(status { $0.keys = [yk] }.lines, ["YubiKey not plugged in"])
+        XCTAssertEqual(status { $0.relays[0].reachable = false }.lines, ["1 of 2 relays connected"])
+        XCTAssertEqual(status { $0.relays[0].reachable = false; $0.relays.removeLast() }.lines, [], "the title says it")
+        XCTAssertEqual(status { $0.polled = false; $0.keys = [yk] }.lines, [], "nothing is known yet")
     }
 
     func testTheLastAnswer() {
@@ -110,7 +145,9 @@ final class DeskWindowTests: XCTestCase {
             s.hosts = [.init(fingerprint: "a", name: "web"), .init(fingerprint: "b", name: "web"), .init(fingerprint: "c", name: "db")]
             s.fleet.parts = [PartSnapshot(id: "1", name: "a", kind: .relay, state: .current, phase: .current)]
         }
-        XCTAssertEqual(DeskTab.allCases.map { $0.count(s) }, [nil, nil, 2, 0, 2, nil], "one host can have two keys")
+        XCTAssertEqual(DeskTab.allCases.map { $0.count(s) }, [nil, nil, 2, 1, 2, nil], "one host can have two keys")
+        XCTAssertNil(DeskTab.relays.count(desk { $0.relays = []; $0.unreadableFile = "/x/relays.json" }), "0 would say that they are gone")
+        XCTAssertEqual(DeskTab.keys.count(desk { $0.unreadableFile = "/x/relays.json" }), 1)
         XCTAssertEqual(DeskTab.updates.count(desk { $0.fleet.parts = [PartSnapshot(id: "1", name: "a", kind: .relay, state: .needsYou, phase: .off)] }), 1)
     }
 

@@ -160,20 +160,18 @@ public struct TrustForm: View {
 
     @ViewBuilder private var buttons: some View {
         #if os(macOS)
+        // The whole name stands in the field. Here a long one is cut in its middle.
         HStack(spacing: Theme.Space.s) {
             Spacer(minLength: 0)
-            CardButton(.init(.cancel, "Cancel"), action: cancel).fixedSize()
-            CardButton(button, identifier: "trust.save", action: submit).fixedSize(horizontal: isShort, vertical: false)
+            Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+            let save = Button(action: submit) { Text(verbatim: button.text).lineLimit(1).truncationMode(.middle) }
+                .accessibilityIdentifier("trust.save").accessibilityLabel(Text(verbatim: button.text))
+            if button.look == .primary { save.mainButton().disabled(!mayTrust) } else { save.disabled(!mayTrust) }
         }
         #else
         CardButton(button, identifier: "trust.save", action: submit)
         #endif
     }
-
-    #if os(macOS)
-    /// A long name needs the whole width, and more than one line.
-    private var isShort: Bool { button.text.count <= 40 }
-    #endif
 
     /// Return in a field does the same as the button, and nothing while the button is off.
     private func submit() {

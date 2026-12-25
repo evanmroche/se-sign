@@ -17,7 +17,7 @@ struct HistoryPage: View {
         let time = ListTime(now: now(), locale: locale, timeZone: timeZone)
         DeskPage("History", rows: history.filter(\.isRequest).map { DeskNavigation.historyRow($0.id) }) {
             if history.isEmpty {
-                EmptyPage(symbol: .history, title: "No requests yet", text: "Requests show here after you answer them, or when they expire.")
+                EmptyPage(symbol: .history, title: "No requests yet")
             }
             ForEach(time.days(history)) { day in
                 DeskGroup(day.name) {
@@ -64,7 +64,7 @@ private struct EntryRow: View {
                 let checked = [r.signedRow, r.from].compactMap { $0 } + r.checked
                 ForEach(checked.indices, id: \.self) { i in
                     let row = checked[i]
-                    OpenFact(row.label, row.value.whole, second: row.second, mono: row.mono, copies: row.mono)
+                    OpenFact(row.label, row.value.whole, second: row.label == "From" ? nil : row.second, mono: row.mono, copies: row.mono)
                 }
                 OpenClaims(rows: r.claims)
             }

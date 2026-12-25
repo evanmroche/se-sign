@@ -9,7 +9,7 @@ public struct StatusHeader: View {
         let isMain: Bool
         let run: () -> Void
 
-        /// `isMain`: a filled button, for a step that cannot wait.
+        /// `isMain`: the blue button. Trouble has a quiet one.
         public init(_ title: String, isMain: Bool = false, run: @escaping () -> Void) {
             self.title = title
             self.isMain = isMain
@@ -42,7 +42,7 @@ public struct StatusHeader: View {
     #endif
 
     public var body: some View {
-        HStack(alignment: .top, spacing: Theme.Space.m) {
+        HStack(alignment: lines.isEmpty && text == nil && steps.isEmpty ? .center : .top, spacing: Theme.Space.m) {
             AgentSignTile(size: Self.tile)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -56,17 +56,12 @@ public struct StatusHeader: View {
                 .accessibilityAddTraits(.isHeader)
                 if let text { NameText(text).textRole(.value).padding(.top, Theme.Space.s) }
                 if !steps.isEmpty {
-                    // In large text two links have no room beside each other.
-                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.l))
-                        : AnyLayout(HStackLayout(spacing: Theme.Space.xl))
+                    // In large text two buttons have no room beside each other.
+                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.s))
+                        : AnyLayout(HStackLayout(spacing: Theme.Space.s))
                     layout {
                         ForEach(steps.indices, id: \.self) { i in
-                            if steps[i].isMain {
-                                Button(action: steps[i].run) { Text(verbatim: steps[i].title) }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
-                                    .accessibilityIdentifier("status.step.\(i + 1)")
-                            } else {
-                                CardLink(text: steps[i].title, identifier: "status.step.\(i + 1)", action: steps[i].run)
-                            }
+                            StepButton(step: steps[i]).accessibilityIdentifier("status.step.\(i + 1)")
                         }
                     }
                     .padding(.top, Theme.Space.s)
@@ -75,6 +70,29 @@ public struct StatusHeader: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: Self.tile)
+    }
+}
+
+/// A small button of the system. On the iPhone a tap beside it must not open the row.
+private struct StepButton: View {
+    let step: StatusHeader.Step
+
+    var body: some View {
+        let button = Button(action: step.run) { Text(verbatim: step.title).fontWeight(.medium) }
+        #if os(iOS)
+        let small = button.controlSize(.small).buttonBorderShape(.roundedRectangle)
+        #else
+        let small = button
+        #endif
+        if step.isMain {
+            small.buttonStyle(.borderedProminent).tint(Theme.Fill.accent)
+        } else {
+            #if os(iOS)
+            small.buttonStyle(.bordered).tint(Theme.Ink.link)
+            #else
+            small
+            #endif
+        }
     }
 }
 #endif

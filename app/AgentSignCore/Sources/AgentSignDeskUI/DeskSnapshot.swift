@@ -168,13 +168,20 @@ public struct DeskSnapshot: Equatable {
         public var serial: String?
         /// nil: nobody looked for ykman yet.
         public var hasYkman: Bool?
+        /// The slot names that hold a key or a certificate, also one that the ssh-agent does not show.
+        /// nil: not known, for example without ykman.
+        public var used: Set<String>?
 
-        public init(count: Int = 0, loaded: Set<String> = [], serial: String? = nil, hasYkman: Bool? = nil) {
+        public init(count: Int = 0, loaded: Set<String> = [], serial: String? = nil, hasYkman: Bool? = nil, used: Set<String>? = nil) {
             self.count = count
             self.loaded = loaded
             self.serial = serial
             self.hasYkman = hasYkman
+            self.used = used
         }
+
+        /// No key is on it. Agent Sign cannot make the first one.
+        public var isEmpty: Bool { count == 1 && loaded.isEmpty && used == [] }
 
         public var plugged: Bool { count > 0 }
     }

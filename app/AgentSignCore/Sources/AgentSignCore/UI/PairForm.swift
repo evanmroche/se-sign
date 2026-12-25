@@ -48,7 +48,7 @@ public struct PairForm: View {
                     CardLink(text: CardText.turnOnInSettings, identifier: "pair.settings", action: openSettings)
                 }
                 if problem.mayHaveArrived { ProblemBlock(CardText.beforePairingAgain) }
-            } else {
+            } else if !words.isMac {
                 FieldNote(PairProblem.note(relay: relay, words))
             }
             if canPair {

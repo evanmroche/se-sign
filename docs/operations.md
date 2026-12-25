@@ -667,7 +667,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | Push times out | A firewall blocks the APNs hosts on port 443 |
 | `health` is `ok`, but the phone is quiet | Check that banners are on for this relay, then notifications and Focus on the phone. When you are at the Mac, the phone waits 15 seconds on purpose. |
 | The request is in the app, but no banner came | Push is off or late. Approve it in the app. |
-| No card on the Mac | Look at the desk's menu. The relay must be **Connected**. A card shows only for a key that the desk holds. |
+| No card on the Mac | Look at the page **Relays** in the desk window. The relay must be **Connected**. A card shows only for a key that the desk holds. |
 
 ### Requests
 

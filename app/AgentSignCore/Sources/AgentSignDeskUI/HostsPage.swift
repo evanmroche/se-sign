@@ -28,7 +28,7 @@ struct DeskHost: Equatable, Identifiable {
         .sorted { ($0.name.lowercased(), $0.name) < ($1.name.lowercased(), $1.name) }
     }
 
-    func second(_ time: ListTime) -> String { keys.count > 1 ? "\(keys.count) keys" : keys.first.map { Self.trusted($0, time) } ?? "" }
+    var second: String? { keys.count > 1 ? "\(keys.count) keys" : nil }
 
     static func trusted(_ k: DeskSnapshot.HostInfo, _ time: ListTime) -> String {
         guard let d = k.trusted else { return "Trusted before this version" }
@@ -63,17 +63,7 @@ struct HostsPage: View {
             if hosts.isEmpty {
                 EmptyPage(symbol: .trustedHost, title: HostsModel.empty.fact, text: HostsModel.empty.sentence ?? "")
             } else {
-                VStack(alignment: .leading, spacing: Theme.Space.s) {
-                    DeskGroup { DeskRows(hosts) { $0.row } row: { row($0, time) } }
-                    NameText(HostsModel.footer).textRole(.note).padding(.horizontal, Theme.rowPadding.leading)
-                }
-                DeskGroup {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        NameText(HostPageModel.footer.fact).textRole(.note)
-                        if let c = HostPageModel.footer.command { CommandRow(c) }
-                    }
-                    .padding(Theme.Space.m)
-                }
+                DeskGroup { DeskRows(hosts) { $0.row } row: { row($0, time) } }
             }
         }
         .sheet(item: $sheet) { s in
@@ -87,10 +77,10 @@ struct HostsPage: View {
 
     private func row(_ h: DeskHost, _ time: ListTime) -> some View {
         OpenRow(h.row, copies: h.keys.map(\.fingerprint).joined(separator: "\n")) { _ in
-            RowLabel(h.name, h.second(time)) { RowSymbol(.trustedHost) }
+            RowLabel(h.name, h.second) { RowSymbol(.trustedHost) }
         } facts: {
             ForEach(h.keys) { k in
-                OpenFact("Host key", k.fingerprint, second: h.keys.count > 1 ? DeskHost.trusted(k, time) : nil, mono: true, copies: true)
+                OpenFact("Host key", k.fingerprint, second: DeskHost.trusted(k, time), mono: true, copies: true)
             }
             OpenButtons {
                 Button("Rename…") { sheet = .rename(h) }
@@ -130,20 +120,24 @@ struct RenameHostSheet: View {
                     FieldNote(problem, isError: true)
                 } else if let note = CardText.Trust.note(choice, typed: name) {
                     if note.tone == .notice { NoticeNote(text: note.fact) } else { FieldNote(note.fact, isError: true) }
-                } else {
-                    FieldNote(CardText.Trust.effect)
                 }
             }
-            SheetButtons("Rename", isReady: choice.mayTrust && name != host.name, run: {
+            // As in the sheet that trusts a key: a name that looks like another one gets no blue button.
+            SheetButtons("Rename", isReady: choice.mayTrust && name != host.name, isMain: !isNear(choice), run: {
                 problem = rename(mine, name)
                 if problem == nil { close() }
             }, cancel: close)
         }
         .onChange(of: typed) { problem = nil }
     }
+
+    private func isNear(_ c: HostName.Choice) -> Bool { if case .near = c { return true } else { return false } }
 }
 
 struct RemoveHostSheet: View {
+    @Environment(\.now) private var now
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
     let host: DeskHost
     let remove: @MainActor ([String]) -> String?
     let close: () -> Void
@@ -152,15 +146,20 @@ struct RemoveHostSheet: View {
     @State private var problem: String?
 
     var body: some View {
-        DeskSheet("Remove \(host.name)?", "The next login to it shows as an unknown host.") {
+        let time = ListTime(now: now(), locale: locale, timeZone: timeZone)
+        DeskSheet("Remove \(host.name)?", only == nil ? "The next login to it shows as an unknown host."
+            : "A login with this key then shows as an unknown host. The other \(host.keys.count == 2 ? "key stays" : "keys stay") trusted.") {
             if host.keys.count > 1 {
                 Picker("Keys", selection: $only) {
                     Text(all).tag(String?.none)
                     ForEach(host.keys) { k in
-                        (Text("Only this one:\n") + Text(verbatim: k.fingerprint).font(TextRole.note.font(mono: true))).tag(String?.some(k.fingerprint))
+                        (Text("Only this key\n") + Text(verbatim: DeskHost.trusted(k, time) + "\n").font(TextRole.note.font()).foregroundColor(Theme.Ink.secondary)
+                            + Text(verbatim: k.fingerprint).font(TextRole.note.font(mono: true)))
+                            .tag(String?.some(k.fingerprint))
                     }
                 }
                 .pickerStyle(.radioGroup)
+                .tint(Theme.Fill.accent)
                 .labelsHidden()
             }
             if let problem { FieldNote(problem, isError: true) }
