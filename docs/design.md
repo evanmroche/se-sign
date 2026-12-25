@@ -1115,7 +1115,7 @@ client does.
 - A card that waited for its turn first asks the relay, for 1 second at most, if the request is
   still pending.
 - A request with `others` that the YubiKey cannot sign is left alone, not denied, so it does not
-  end the request on the phone. Without `others`, the desk denies it at once, with the reason.
+  end the request on the phone. Without `others`, the card shows and says **Plug in the YubiKey**.
 - The card names the other devices asked, with the claims of the relay.
 
 ### Unknown hosts on the desk
