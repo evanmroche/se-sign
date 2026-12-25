@@ -92,7 +92,7 @@ final class UpdateSamples: SampleSet {
         return [
             page("update.available", ready, ends: ["Ready to install"]), page("update.preparing", early, ends: ["Gets ready to install"]),
             page("update.behind", one, ends: ["newest release is 1.4.0."]), page("update.running", Self.running, ends: ["1 of 4 done"]),
-            page("update.waiting", waiting, ends: ["for your answer."]), page("update.done", done, ends: ["9:32"]),
+            page("update.waiting", waiting, ends: ["for your answer."]), page("update.done", done, ends: ["changed nothing here."]),
             page("update.doneleft", Self.left, ends: ["connect or unlock it."]),
             page("update.part.current", Fleet.sample(), open: "rk1"),
             page("update.part.unchanged", done, open: "iphone"), page("update.part.behind", one, open: "rk1"),
@@ -249,7 +249,7 @@ final class UpdateSamples: SampleSet {
             overview("desk.update.ready", { var f = old; (f.newerRelay, f.hasPrepared) = (nil, true); return f }(), ends: ["4 parts to update."]),
             overview("desk.update.running", Self.running, ends: ["step 2 of 4"]),
             overview("desk.update.needsyou", off, ends: ["there, once."]),
-            overview("desk.update.done", done, ends: ["9:32"]),
+            overview("desk.update.done", done, ends: ["up to date (1.4.0)"]),
             overview("desk.updateself", old, ends: ["until it is updated."]),
         ] + MenuSamples.updates([("menu.updateneeds", off)])
     }
@@ -295,7 +295,7 @@ final class PhoneSettingsSamples: SampleSet {
             key("settings.phone.addkey", .init(pem: "x", keyID: "4K7Q2MX9RT"), "AuthKey_4K7Q2MX9RT.p8", nil, ends: ["key is added."]),
             key("settings.phone.badkey", .init(pem: "x"), "notes.p8", .notAKey, ends: ["App Store Connect key."]),
             key("settings.phone.badid", .init(pem: "x", keyID: "4K7Q2MX9RT", issuer: "4K7Q2MX9RT"), "AuthKey_4K7Q2MX9RT.p8", .issuer, ends: ["the page Integrations."]),
-            sheet("settings.phone.auto", ask, ends: ["two off.", "use the key.", "to the App Store."]) { SendAloneSheet { nil } },
+            sheet("settings.phone.auto", ask, ends: ["two off.", "use the key."]) { SendAloneSheet { nil } },
             sheet("settings.phone.removekey", ask, ends: ["Connect too."]) { RemoveKeySheet { nil } },
         ]
     }
