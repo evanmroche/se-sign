@@ -158,7 +158,7 @@ final class UpdateSamples: SampleSet {
             part("update.part.mac.restarting", .mac, .updating, .restarting, ends: ["comes back."]),
             part("update.part.mac.restart", .mac, .failed, .restart, ends: ["Desk to use it."]),
             part("update.part.mac.failed", .mac, .failed, .failed, ends: ["tries again at"]) { $0.nextTry = Self.later },
-            part("update.part.mac.rolledback", .mac, .failed, .wentBack, ends: ["itself."]) { $0.stopped = true },
+            part("update.part.mac.rolledback", .mac, .failed, .wentBack, ends: ["the old version."]) { $0.stopped = true },
         ]
     }
 
@@ -290,7 +290,7 @@ final class PhoneSettingsSamples: SampleSet {
             key("settings.phone.addkey", .init(pem: "x", keyID: "4K7Q2MX9RT"), "AuthKey_4K7Q2MX9RT.p8", nil, ends: ["after that."]),
             key("settings.phone.badkey", .init(pem: "x"), "notes.p8", .notAKey, ends: ["App Store Connect key."]),
             key("settings.phone.badid", .init(pem: "x", keyID: "4K7Q2MX9RT", issuer: "4K7Q2MX9RT"), "AuthKey_4K7Q2MX9RT.p8", .issuer, ends: ["the page Integrations."]),
-            sheet("settings.phone.auto", ask, ends: ["Leave one of the two off.", "use the key.", "to the App Store."]) { SendAloneSheet { nil } },
+            sheet("settings.phone.auto", ask, ends: ["two off.", "use the key.", "to the App Store."]) { SendAloneSheet { nil } },
             sheet("settings.phone.removekey", ask, ends: ["Connect too."]) { RemoveKeySheet { nil } },
         ]
     }

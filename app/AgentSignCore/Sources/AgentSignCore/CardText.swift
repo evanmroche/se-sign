@@ -34,7 +34,7 @@ public struct Words: Equatable, Sendable {
     /// A command that the owner types. It gets its own line with a copy button.
     public var command: String?
 
-    init(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil) {
+    public init(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil) {
         self.tone = tone
         self.fact = fact
         self.sentence = sentence

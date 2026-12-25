@@ -40,6 +40,8 @@ public struct RelayRecord: Codable, Equatable, Sendable {
     public var fault: RelayFault?
     /// The key list that the relay took last: name to authorized_keys line.
     public var sentKeys: [String: String]?
+    /// The key that it did not take, because another device there has one with that name. Only on the Mac.
+    public var heldKey: String?
     /// Since when the relay lacks the push address that it should have. Only on the iPhone.
     public var addressMissing: Date?
     /// Since when the relay lacks the key list of now. Only on the iPhone.

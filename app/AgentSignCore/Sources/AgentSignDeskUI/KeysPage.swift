@@ -2,140 +2,225 @@
 import AgentSignCore
 import SwiftUI
 
-/// The keys of this Mac and of the YubiKey, and the dialogs that change them.
+/// What the page of the keys shows, as plain values.
+struct KeyList: Equatable {
+    enum Act: Equatable {
+        case sheet(KeyAction)
+        /// The ssh-agent shows the key already, so this needs no question.
+        case add(String)
+
+        var title: String {
+            switch self {
+            case .add: return "Add"
+            case .sheet(.replaceMac): return "Replace…"
+            case .sheet(.loadYubiKey): return "Load…"
+            case .sheet: return "Make key…"
+            }
+        }
+    }
+
+    struct Row: Equatable, Identifiable {
+        var id: String
+        var level: StatusMark.Level
+        var title: String
+        var second: String?
+        var act: Act?
+        /// The row opens, and shows this key.
+        var key: DeskSnapshot.KeyInfo?
+        var command: String?
+    }
+
+    struct Group: Equatable, Identifiable {
+        var title: String
+        var rows: [Row]
+        var id: String { title }
+    }
+
+    var groups: [Group]
+
+    /// The rows that open.
+    var openRows: [String] { groups.flatMap(\.rows).filter { $0.key != nil }.map(\.id) }
+
+    static func row(_ name: String) -> String { "key.\(name)" }
+
+    init(_ desk: DeskSnapshot) {
+        groups = []
+        let mac = desk.keys.filter(\.isEnclave), password = MacKeyProtection.password.text
+        // A key from before the desk stored its protection says both, and gets a group of its own. The
+        // login password comes last.
+        let kinds = Set(mac.map(\.protection)).sorted { ($0 == password ? 1 : 0, $0) < ($1 == password ? 1 : 0, $1) }
+        for protection in kinds {
+            groups.append(Group(title: "This Mac, \(protection)", rows: mac.filter { $0.protection == protection }.map { k in
+                if k.dead {
+                    return Row(id: Self.row(k.name), level: .danger, title: Self.title(k.name), second: "\(k.name). Does not work: Touch ID was set up again.",
+                               act: .sheet(.replaceMac(k.name)), key: k)
+                }
+                return Row(id: Self.row(k.name), level: .ok, title: Self.title(k.name),
+                           second: protection == password ? "\(k.name). Anyone who knows the password can use it." : k.name, key: k)
+            }))
+        }
+        let held = desk.keys.filter { !$0.isEnclave }
+        guard !held.isEmpty || desk.yubiKey.plugged else { return }
+        let state = !desk.yubiKey.plugged ? "not plugged in" : desk.yubiKey.loaded.isEmpty ? "not loaded" : "plugged in"
+        groups.append(Group(title: "YubiKey, \(state)", rows: held.map { Self.yubiKeyRow($0, desk.yubiKey) } + Self.slots(desk)))
+    }
+
+    private static func yubiKeyRow(_ k: DeskSnapshot.KeyInfo, _ yk: DeskSnapshot.YubiKeyInfo) -> Row {
+        let isReady = yk.plugged && yk.loaded.contains(k.name)
+        let state = isReady ? ", touch" : !yk.plugged ? ". Plug in the YubiKey to use it."
+            : yk.loaded.isEmpty ? ". The first request asks for the PIN." : ". This YubiKey does not show it."
+        return Row(id: row(k.name), level: isReady ? .ok : .off, title: title(k.name), second: k.name + state, key: k)
+    }
+
+    /// What the YubiKey could do more.
+    private static func slots(_ desk: DeskSnapshot) -> [Row] {
+        let yk = desk.yubiKey, free = desk.freeSlots
+        if yk.count > 1 { return [Row(id: "slots.two", level: .notice, title: yk.long.title, second: yk.long.second)] }
+        guard yk.plugged, !free.isEmpty else { return [] }
+        if yk.loaded.isEmpty {
+            let names = free.map(\.slot).formatted(.list(type: .and).locale(Locale(identifier: "en_GB")))
+            return [Row(id: "slots.unknown", level: .off, title: "Load the YubiKey to see slot\(free.count == 1 ? "" : "s") \(names)", act: .sheet(.loadYubiKey))]
+        }
+        var out: [Row] = [], needsYkman = false
+        for s in free {
+            let title = Self.title(s.name, inSlot: true)
+            if s.inAgent {
+                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) has a key that Agent Sign does not use", act: .add(s.name)))
+            } else {
+                needsYkman = yk.hasYkman == false
+                out.append(Row(id: "slot.\(s.name)", level: .off, title: title, second: "Slot \(s.slot) is empty", act: needsYkman ? nil : .sheet(.createOnYubiKey(s.name))))
+            }
+        }
+        if needsYkman { out.append(Row(id: "slots.ykman", level: .off, title: "Making keys needs ykman", command: "brew install ykman")) }
+        return out
+    }
+
+    /// "Git signing key", "SSH login key, work", "YubiKey git key".
+    static func title(_ name: String, inSlot: Bool = false) -> String {
+        if let slot = KeyNames.yubiKeySlot(named: name) {
+            if inSlot { return "\(slot.kind.shortLabel) key" }
+            switch slot.kind {
+            case .login: return "YubiKey login key"
+            case .git: return "YubiKey git key"
+            case .sshCA: return "YubiKey SSH access key"
+            }
+        }
+        guard let kind = KeyNames.macKind(name) else { return name }
+        let label = name.dropFirst("\(KeyNames.macPrefix)\(kind.rawValue)-".count)
+        return "\(kind.shortLabel) key" + (label.isEmpty ? "" : ", \(label)")
+    }
+}
+
+/// The keys of this Mac and of the YubiKey, and the sheets that change them.
 struct KeysPage: View {
+    @AppStorage(DeskSettings.allowYubiKeyDeleteKey) private var allowYubiKeyDelete = false
+    @State private var sheet: KeyAction?
     let desk: DeskSnapshot
     let actions: DeskActions
-    @AppStorage(DeskSettings.showDetailsKey) private var showDetails = false
-    @AppStorage(DeskSettings.allowYubiKeyDeleteKey) private var allowYubiKeyDelete = false
-    /// Step 1 of a key change: the dialog that says what happens.
-    @State private var confirming: KeyAction?
-    /// Step 2: the typed key name and the PIN.
-    @State private var sheet: KeyAction?
-    @State private var showNewMacKey = false
 
     var body: some View {
-        DeskSection { keys }
-            .alert(confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-                   presenting: confirming) { a in
-                Button("Continue", role: a.isDestructive ? ButtonRole.destructive : nil) {
-                    // After the dialog has closed, or the sheet may not show.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { sheet = a }
-                }
-                Button("Cancel", role: .cancel) {
-                    if case .deleteFromYubiKey = a { allowYubiKeyDelete = false }
-                }
-            } message: { a in
-                Text(a.explanation)
+        let list = KeyList(desk)
+        DeskPage("Keys", rows: list.openRows) {
+            if list.groups.isEmpty {
+                EmptyPage(symbol: .key, title: "No keys yet", text: "Make a Mac key, or plug in a YubiKey.")
             }
-            .sheet(item: $sheet) { a in
-                KeyActionSheet(action: a, actions: actions) {
-                    sheet = nil
-                    // The setting allows one try: a cancel counts too.
-                    if case .deleteFromYubiKey = a { allowYubiKeyDelete = false }
-                }
+            ForEach(list.groups) { g in
+                DeskGroup(g.title) { DeskRows(g.rows) { $0.id } row: { row($0) } }
             }
-            .background(
-                Color.clear.sheet(isPresented: $showNewMacKey) {
-                    NewMacKeySheet(existing: desk.keys.map(\.name), actions: actions) { showNewMacKey = false }
-                }
-            )
-    }
-
-    @ViewBuilder private var keys: some View {
-        DeskRow {
-            HStack(spacing: 8) {
-                StatusDot(desk.yubiKey.plugged ? Theme.online : Theme.idle)
-                Text("YubiKey").fontWeight(.medium)
-                Spacer(minLength: 0)
-                Text(desk.yubiKey.plugged ? "Plugged in" : "Not plugged in").font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        ForEach(desk.keys) { k in
-            Hairline()
-            DeskRow {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Image(systemName: k.isEnclave ? "touchid" : "key.fill")
-                            .foregroundStyle(.secondary).frame(width: 16)
-                        Text(k.name).fontWeight(.medium)
-                        Spacer(minLength: 0)
-                        Text(showDetails ? k.sourceLong : k.source).font(.callout).foregroundStyle(.secondary)
-                        keyMenu(k)
+            if let work = desk.keyWork {
+                DeskGroup {
+                    HStack(spacing: Theme.Size.leadGap) {
+                        ProgressView().controlSize(.small).frame(width: Theme.Size.leadColumn)
+                        Text(verbatim: work.text).textRole(.row)
                     }
-                    if showDetails { MonoLine(text: k.fingerprint) }
-                }
-            }
-        }
-        // YubiKey slots that Agent Sign holds no key for.
-        ForEach(desk.freeSlots) { s in
-            Hairline()
-            DeskRow {
-                HStack(spacing: 8) {
-                    Image(systemName: "key").foregroundStyle(.tertiary).frame(width: 16)
-                    Text(s.name).foregroundStyle(.secondary)
-                    Text("slot \(s.slot), \(s.inAgent ? "on the YubiKey" : "empty or not loaded")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    if s.inAgent {
-                        Button("Add") { Task { @MainActor in await actions.addFromYubiKey(s.name) } }
-                            .help("Use the key in slot \(s.slot) as \(s.name)")
-                            .disabled(desk.keyBusy)
-                    } else {
-                        Button("Create on YubiKey\u{2026}") { confirming = .createOnYubiKey(s.name) }
-                            .help("Make a key in slot \(s.slot), only if it is empty")
-                            .disabled(desk.keyBusy || !desk.yubiKey.plugged)
-                    }
-                }
-            }
-        }
-        Hairline()
-        DeskRow {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if desk.keyBusy { ProgressView().controlSize(.small) }
-                Text(desk.keyMessage ?? "")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.rowPadding)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("New Mac key\u{2026}") { showNewMacKey = true }
-                    .disabled(desk.keyBusy)
+                }
+            } else if let words = desk.keyMessage {
+                DeskGroup("Last change") { LastChange(words: words) }
+            }
+        } action: {
+            Button { sheet = .newMac } label: { Label("New Mac key…", symbol: .add) }.disabled(desk.keyBusy)
+        }
+        .sheet(item: $sheet) { a in
+            KeySheet(action: a, desk: desk, actions: actions) {
+                sheet = nil
+                // The setting allows one try: a cancel counts too.
+                if case .deleteFromYubiKey = a { allowYubiKeyDelete = false }
             }
         }
     }
 
-    /// What the owner can do with a key: the rules decide (DeskKeyRules).
-    @ViewBuilder private func keyMenu(_ k: DeskSnapshot.KeyInfo) -> some View {
-        let choices = k.isEnclave
-            ? DeskKeyRules.macActions()
-            : DeskKeyRules.yubiKeyActions(inKeys: true, inAgent: desk.yubiKey.loaded.contains(k.name),
-                                          allowDelete: allowYubiKeyDelete && k.slot != nil)
-        Menu {
-            ForEach(choices, id: \.self) { a in
-                switch a {
-                case .deleteMac:
-                    Button("Delete\u{2026}", role: .destructive) { confirming = .deleteMac(k.name) }
-                case .removeFromAgentSign:
-                    Button("Remove from Agent Sign\u{2026}") { confirming = .removeYubiKey(k.name) }
-                case .deleteFromYubiKey:
-                    Button("Delete from YubiKey\u{2026}", role: .destructive) {
-                        // Finds the YubiKey and checks its key first, so the dialog can name both.
-                        Task { @MainActor in
-                            if let a = await actions.prepareDeleteFromYubiKey(k.name) { confirming = a }
-                        }
-                    }
-                case .addFromYubiKey, .createOnYubiKey:
-                    EmptyView()
+    private func run(_ act: KeyList.Act) {
+        switch act {
+        case .sheet(let a): sheet = a
+        case .add(let name): Task { @MainActor in await actions.addFromYubiKey(name) }
+        }
+    }
+
+    @ViewBuilder private func row(_ r: KeyList.Row) -> some View {
+        if let key = r.key {
+            OpenRow(r.id, copies: key.publicKey) { _ in
+                RowLabel(r.title, r.second) { StatusMark(r.level) } trailing: {
+                    if let act = r.act { RowButton.Room(title: act.title) }
+                }
+            } facts: {
+                OpenFact("Fingerprint", key.fingerprint, mono: true, copies: true)
+                OpenButtons {
+                    CopyKeyButton(publicKey: key.publicKey)
+                } destructive: {
+                    removal(key).disabled(desk.keyBusy)
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis.circle")
+            .rowButton(r.act?.title, isOff: desk.keyBusy) { if let act = r.act { run(act) } }
+        } else {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                RowLabel(r.title, r.second) { StatusMark(r.level) } trailing: {
+                    if let act = r.act { RowButton(title: act.title) { run(act) }.disabled(desk.keyBusy) }
+                }
+                if let c = r.command { CommandRow(c).padding(.leading, Theme.Size.leadColumn + Theme.Size.leadGap) }
+            }
+            .padding(Theme.rowPadding)
+            .frame(minHeight: Theme.Size.hitArea)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(desk.keyBusy)
-        .help("Key actions")
+    }
+
+    @ViewBuilder private func removal(_ k: DeskSnapshot.KeyInfo) -> some View {
+        if k.isEnclave {
+            DangerButton("Delete…") { sheet = .deleteMac(k.name) }
+        } else {
+            let remove = DangerButton("Remove from Agent Sign…") { sheet = .removeYubiKey(k.name) }
+            if allowYubiKeyDelete, k.slot != nil {
+                let delete = DangerButton("Delete from YubiKey…") {
+                    // Finds the YubiKey and checks its key first, so the sheet can name both.
+                    Task { @MainActor in
+                        if let a = await actions.prepareDeleteFromYubiKey(k.name) { sheet = a }
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.s) { remove; delete }
+                    VStack(alignment: .trailing, spacing: Theme.Space.s) { remove; delete }
+                }
+            } else {
+                remove
+            }
+        }
+    }
+}
+
+/// How the last change ended. A bad end is news, not a state, so it is a notice.
+private struct LastChange: View {
+    let words: Words
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            RowLabel(words.fact, words.sentence) {
+                if words.tone == .ok { RowSymbol(.approved, color: Theme.Dot.ok) } else { StatusMark(.notice) }
+            }
+            .accessibilityElement(children: .combine)
+            if let c = words.command { CommandRow(c).padding(.leading, Theme.Size.leadColumn + Theme.Size.leadGap) }
+        }
+        .padding(Theme.rowPadding)
     }
 }
 #endif

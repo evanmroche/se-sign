@@ -369,18 +369,24 @@ public struct SampleState: Equatable {
     desk.hosts mac no
     desk.hosts.open mac no
     desk.hosts.empty mac no
+    desk.hosts.rename mac no
+    desk.hosts.remove mac no
+    desk.hosts.remove.two mac no
     desk.relay.behind mac no
     desk.keys mac no
     desk.yubikey.out mac no
     desk.yubikey.unloaded mac no
+    desk.yubikey.two mac no
     desk.slots.free mac no
     desk.slots.inagent mac no
     desk.slots.unknown mac no
     desk.ykman mac no
     desk.keybusy mac no
     desk.keymessage mac no
+    desk.keymessage.failed mac no
     desk.deleteallowed mac no
     desk.keys.password mac no
+    desk.keys.empty mac no
     desk.history mac no
     desk.history.empty mac no
     desk.history.kinds mac no
@@ -463,6 +469,9 @@ public struct SampleState: Equatable {
     update.part.phone.profile mac no
     update.part.phone.ended mac no
     desk.sheet.pair mac no
+    desk.sheet.pair.empty mac no
+    desk.sheet.pair.badlink mac no
+    desk.sheet.pair.nokeys mac no
     desk.sheet.pair.working mac no
     desk.sheet.pair.error mac no
     desk.sheet.pair.done mac no
@@ -475,7 +484,9 @@ public struct SampleState: Equatable {
     desk.sheet.newmackey.exists mac no
     desk.sheet.newmackey.password mac no
     desk.sheet.newmackey.done mac no
+    desk.sheet.replace mac no
     desk.sheet.delete mac no
+    desk.sheet.delete.last mac no
     desk.sheet.delete.done mac no
     desk.sheet.delete.failed mac no
     desk.sheet.ykremove mac no
@@ -491,6 +502,7 @@ public struct SampleState: Equatable {
     desk.sheet.ykmake.failed mac no
     desk.sheet.ykload mac no
     desk.sheet.ykload.wrong mac no
+    desk.sheet.ykload.blocked mac no
     desk.sheet.ykload.done mac no
     menu.ready mac no
     menu.waiting mac no

@@ -143,7 +143,12 @@ public enum KeyRules {
     public static func deleteRefusal(_ key: PhoneKey, signing: [String], relays: [String]) -> String? {
         guard let name = key.name else { return "The connection key cannot be deleted. The relays use it to know this iPhone." }
         guard signing.contains(name) else { return "There is no key named \(name)." }
-        guard signing.count <= 1, let first = relays.first else { return nil }
+        return signing.count <= 1 ? lastKey(relays: relays) : nil
+    }
+
+    /// Why the last key cannot go. Nil: there is no relay that needs it.
+    public static func lastKey(relays: [String]) -> String? {
+        guard let first = relays.first else { return nil }
         return relays.count == 1
             ? "This is your last key, and \(first) needs at least one. Remove the relay first, or make another key."
             : "This is your last key, and your relays need at least one. Remove the relays first, or make another key."

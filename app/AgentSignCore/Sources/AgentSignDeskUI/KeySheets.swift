@@ -2,148 +2,185 @@
 import AgentSignCore
 import SwiftUI
 
-/// Step 2 of a key change: type the key name (the button stays off until it matches), then
-/// the YubiKey PIN when the change needs it, then the result.
-struct KeyActionSheet: View {
-    enum Stage { case name, pin, running, done }
+/// The sheet of a key change: the question, the PIN when the change needs it, then how it ended. It
+/// never tries a PIN twice by itself, and forgets the PIN before the try starts.
+struct KeySheet: View {
+    enum Stage: Equatable { case question, pin, running, end(KeyEnd) }
 
-    let action: KeyAction
-    let actions: DeskActions
-    let onClose: () -> Void
-    @State private var typed = ""
-    @State private var pin = ""
+    private let action: KeyAction
+    private let desk: DeskSnapshot
+    private let actions: DeskActions
+    private let close: () -> Void
     @State private var stage: Stage
-    @State private var result = ""
+    @State private var typed: String
 
-    init(action: KeyAction, actions: DeskActions, onClose: @escaping () -> Void) {
+    /// `stage`, `typed`: how it starts, for a sample.
+    init(action: KeyAction, desk: DeskSnapshot, actions: DeskActions, stage: Stage = .question, typed: String = "", close: @escaping () -> Void) {
         self.action = action
+        self.desk = desk
         self.actions = actions
-        self.onClose = onClose
-        _stage = State(initialValue: action.needsTypedName ? .name : .pin)
+        self.close = close
+        _stage = State(initialValue: stage)
+        _typed = State(initialValue: typed)
     }
 
-    private var nameMatches: Bool { KeyNames.confirmationMatches(typed: typed, name: action.keyName) }
+    private var relays: [String] { desk.relays.map(\.name) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(action.title).font(.headline)
-            switch stage {
-            case .name:
-                Text("To confirm, type the key name: \(action.keyName)")
-                TextField(action.keyName, text: $typed)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .autocorrectionDisabled()
-                    .onSubmit { if nameMatches { next() } }
-                buttons(action.needsPIN ? "Next" : action.button, enabled: nameMatches, destructive: !action.needsPIN) { next() }
-            case .pin:
-                Text(action.needsTypedName ? "Enter the YubiKey PIN." : "Enter the YubiKey PIN. Then touch the YubiKey when it blinks.")
-                Text("The YubiKey locks after 3 wrong PINs.").font(.caption).foregroundStyle(.secondary)
-                SecureField("YubiKey PIN", text: $pin)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { if DeskKeyRules.isPlausiblePIN(pin) { run() } }
-                buttons(action.button, enabled: DeskKeyRules.isPlausiblePIN(pin), destructive: action.isDestructive) { run() }
-            case .running:
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(action.runningText)
+        switch stage {
+        case .question:
+            question
+        case .pin:
+            DeskSheet(action.title(asks: true), action.pinText) { PINForm(action: action, run: { run(pin: $0) }, cancel: close) }
+        case .running:
+            DeskSheet(action.title) {
+                if desk.keyWork == .touch {
+                    ResultLine(sheet: Words(.plain, "Touch the YubiKey", "It blinks while it waits."), symbol: .touchKey)
+                } else {
+                    ResultLine(sheet: Words(.busy, (desk.keyWork ?? action.work).text))
                 }
-            case .done:
-                Text(verbatim: result)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Done") { onClose() }.keyboardShortcut(.defaultAction)
+                    Button("Cancel") {}.disabled(true)
+                }
+            }
+        case .end(let end):
+            DeskSheet(action.title) {
+                SheetEnd(end.words, tryAgain: end.next == .nothing ? nil : again, close: close) {
+                    if let key = end.publicKey { CopyKeyButton(publicKey: key).padding(.leading, Theme.Size.sheetSymbol + Theme.Space.m) }
                 }
             }
         }
-        .padding(20)
-        .frame(width: 440)
     }
 
-    private func buttons(_ title: String, enabled: Bool, destructive: Bool, _ go: @escaping () -> Void) -> some View {
-        HStack {
-            Spacer()
-            Button("Cancel") { onClose() }.keyboardShortcut(.cancelAction)
-            Button(title, role: destructive ? ButtonRole.destructive : nil) { go() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!enabled)
+    @ViewBuilder private var question: some View {
+        let words = action.question(relays: relays)
+        if case .newMac = action {
+            NewMacKeyForm(existing: desk.keys.map(\.name), make: { await actions.createMacKey($0, $1, $2) }, done: { stage = .end($0) }, cancel: close)
+        } else if action.isDestructive {
+            if desk.keys.count == 1, let last = KeyRules.lastKey(relays: relays) {
+                DeskSheet(words.fact) {
+                    SheetEnd(Words(.notice, action.failed, last), button: "Close", close: close)
+                }
+            } else {
+                TypedConfirm(words, rows: rows, isDestructive: !action.needsPIN, field: action.typeLabel, word: action.keyName,
+                             button: action.needsPIN ? "Next" : action.button, running: action.work.text, typed: typed, run: { text in
+                    typed = text
+                    if action.needsPIN { stage = .pin } else { run() }
+                    return nil
+                }, cancel: close)
+                .modifier(SheetSize())
+            }
+        } else if action.needsPIN {
+            DeskSheet(words.fact, words.sentence) { PINForm(action: action, run: { run(pin: $0) }, cancel: close) }
+        } else {
+            DeskSheet(words.fact, words.sentence) { SheetButtons(action.button, run: { run() }, cancel: close) }
         }
     }
 
-    private func next() {
-        if action.needsPIN { stage = .pin } else { run() }
+    private var rows: [CheckedRow] {
+        guard case .deleteFromYubiKey(let n, let serial, let fingerprint) = action else { return [] }
+        return [CheckedRow("YubiKey", "Serial \(serial)"), CheckedRow("Slot", KeyNames.yubiKeySlot(named: n)?.slot ?? "?"),
+                CheckedRow("Fingerprint", fingerprint, mono: true)]
     }
 
-    private func run() {
-        let t = typed, p = pin
-        pin = ""
+    /// Back to the step that failed.
+    private func again() {
+        if action.needsPIN { stage = action.isDestructive ? .pin : .question } else { run() }
+    }
+
+    private func run(pin: String = "") {
         stage = .running
-        Task { @MainActor in
-            result = await actions.perform(action, t, p)
-            stage = .done
+        Task { @MainActor in stage = .end(await actions.perform(action, typed, pin)) }
+    }
+}
+
+private extension KeyAction {
+    /// A delete still asks while it wants the PIN.
+    func title(asks: Bool) -> String { asks ? question(relays: []).fact : title }
+}
+
+/// The PIN of the YubiKey. The field is empty again as soon as the PIN goes out.
+private struct PINForm: View {
+    let action: KeyAction
+    let run: (String) -> Void
+    let cancel: () -> Void
+    @State private var pin = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                FormField("YubiKey PIN", text: $pin, isSecret: true)
+                if case .createOnYubiKey = action { FieldNote("Agent Sign uses the PIN for one try. The YubiKey locks after 3 wrong PINs.") }
+            }
+            SheetButtons(action.button, isDestructive: action.isDestructive, isReady: DeskKeyRules.isPlausiblePIN(pin), run: {
+                let now = pin
+                pin = ""
+                run(now)
+            }, cancel: cancel)
         }
     }
 }
 
-/// A new Mac Secure Enclave key: the kind and an optional label make the name.
-struct NewMacKeySheet: View {
+/// A new key of this Mac. When Touch ID cannot be used, it says why, and offers the login password.
+struct NewMacKeyForm: View {
     /// The names in use.
     let existing: [String]
-    let actions: DeskActions
-    let onClose: () -> Void
-    @State private var kind: KeyKind = .login
-    @State private var label = ""
-    @State private var running = false
-    @State private var result: String?
-
-    private var name: Result<String, Error> {
-        Result { try DeskKeyRules.newMacKeyName(kind: kind, label: label, existing: existing) }
-    }
+    let make: @MainActor (KeyKind, _ label: String, _ allowPassword: Bool) async -> KeyEnd
+    let done: (KeyEnd) -> Void
+    let cancel: () -> Void
+    @State var kind = KeyKind.login
+    @State var label = ""
+    /// Why Touch ID cannot be used now.
+    @State var noTouchID: String?
+    @State private var isRunning = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("New Mac key").font(.headline)
-            Picker("Kind", selection: $kind) {
-                ForEach(DeskKeyRules.macKinds, id: \.self) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            TextField("Label (optional), for example work", text: $label)
-                .textFieldStyle(.roundedBorder)
-            switch name {
-            case .success(let n): Text("Name: \(n)").font(.system(.callout, design: .monospaced))
-            case .failure(let e): Text(verbatim: "\(e)").font(.callout).foregroundStyle(Theme.danger)
-            }
-            Text("The key lives in this Mac's Secure Enclave and cannot leave it. Each signature needs Touch ID. Agent Sign sends the new key to every paired relay.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let result {
-                Text(verbatim: result).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if running { ProgressView().controlSize(.small) }
-                Spacer()
-                if result == nil {
-                    Button("Cancel") { onClose() }.keyboardShortcut(.cancelAction).disabled(running)
-                    Button("Create") { create() }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(running || (try? name.get()) == nil)
-                } else {
-                    Button("Done") { onClose() }.keyboardShortcut(.defaultAction)
-                }
+        DeskSheet("New Mac key") {
+            if let why = noTouchID { choice(why) } else {
+                KeyForm(DeskKeyRules.macKinds, note: "Each signature needs Touch ID.", kind: kind, label: label, name: name, make: { k, l in
+                    (kind, label) = (k, l)
+                    let end = await make(k, l, false)
+                    return take(end)
+                }, cancel: cancel)
             }
         }
-        .padding(20)
-        .frame(width: 440)
     }
 
-    private func create() {
-        running = true
-        let k = kind, l = label
+    private func name(_ kind: KeyKind, _ label: String) -> KeyRules.NewName {
+        KeyRules.newName(kind: kind, label: label, existing: existing, prefix: KeyNames.macPrefix)
+    }
+
+    /// Returns what the form shows. It keeps its values.
+    private func take(_ end: KeyEnd) -> String? {
+        if end.isGood { done(end); return nil }
+        noTouchID = end.next == .password ? end.words.sentence : nil
+        return end.next == .password ? nil : end.words.sentence ?? end.words.fact
+    }
+
+    @ViewBuilder private func choice(_ why: String) -> some View {
+        FactGroup([CheckedRow("Kind", kind.shortLabel), CheckedRow("Name", name(kind, label).name ?? "")])
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            NoticeNote(text: why)
+            FieldNote("Or make a key that the login password guards. Anyone who knows the password can use it, for the whole life of the key.")
+        }
+        HStack(spacing: Theme.Space.s) {
+            if isRunning { ProgressView().controlSize(.small) }
+            Spacer(minLength: 0)
+            Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+            Button("Use the login password") { again(allowPassword: true) }
+            Button("Try again") { again(allowPassword: false) }.mainButton()
+        }
+        .disabled(isRunning)
+    }
+
+    private func again(allowPassword: Bool) {
+        isRunning = true
         Task { @MainActor in
-            result = await actions.createMacKey(k, l)
-            running = false
+            let end = await make(kind, label, allowPassword)
+            isRunning = false
+            // Another reason than Touch ID stands here too: the form has no way back.
+            if let problem = take(end) { done(KeyEnd(Words(.danger, end.words.fact, problem), next: .nothing)) }
         }
     }
 }

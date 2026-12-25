@@ -180,62 +180,117 @@ enum DeskPasteboard {
     }
 }
 
-// MARK: - For the pages that do not use the rows above yet
+// MARK: - Sheets
 
-/// A group with plain rows.
-struct DeskSection<Content: View>: View {
-    let title: String?
-    let content: Content
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+/// A sheet of the window: what it is about, one sentence, and a content that ends with its buttons.
+struct DeskSheet<Content: View>: View {
+    private let title: String
+    private let text: String?
+    private let content: Content
+
+    init(_ title: String, _ text: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.text = text
         self.content = content()
     }
 
-    var body: some View { DeskGroup(title) { content } }
-}
-
-/// One row of a grouped list.
-struct DeskRow<Content: View>: View {
-    let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-
     var body: some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Theme.rowPadding)
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                NameText(title).textRole(.status).accessibilityAddTraits(.isHeader)
+                if let text { NameText(text).textRole(.value, color: Theme.Ink.secondary) }
+            }
+            content
+        }
+        .modifier(SheetSize())
     }
 }
 
-/// A monospaced value, such as a URL or a fingerprint, with a copy button.
-struct MonoLine: View {
+/// For a form that has its own title.
+struct SheetSize: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(Theme.Size.cardPadding).frame(width: Theme.Size.trustSheetWidth, alignment: .leading)
+            // The surfaces of the shared forms stand out on this color, as on the card.
+            .background(Theme.cardPage)
+    }
+}
+
+/// Something to look at before the owner goes on: amber, with its mark.
+struct NoticeNote: View {
     let text: String
-    var copies: String?
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(text)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-            Button {
-                DeskPasteboard.copy(copies ?? text)
-            } label: {
-                Image(systemName: "doc.on.doc").font(.caption)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Image(.notice).foregroundStyle(Theme.Dot.warning).accessibilityHidden(true)
+            NameText(text)
+        }
+        .textRole(.value, color: Theme.Ink.warning)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// How the work of a sheet ended. `tryAgain`: goes back to the step that failed. `button`: the last one.
+struct SheetEnd<More: View>: View {
+    private let words: Words
+    private let tryAgain: (() -> Void)?
+    private let close: () -> Void
+    private let button: String
+    private let more: More
+
+    init(_ words: Words, button: String? = nil, tryAgain: (() -> Void)? = nil, close: @escaping () -> Void, @ViewBuilder more: () -> More) {
+        self.words = words
+        self.tryAgain = tryAgain
+        self.close = close
+        self.button = button ?? (words.tone == .danger ? "Close" : "Done")
+        self.more = more()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            ResultLine(sheet: words)
+            more
+            HStack(spacing: Theme.Space.s) {
+                Spacer(minLength: 0)
+                if let tryAgain {
+                    Button("Close", action: close).keyboardShortcut(.cancelAction)
+                    Button("Try again", action: tryAgain).mainButton()
+                } else {
+                    Button(action: close) { Text(verbatim: button) }.mainButton()
+                }
             }
-            .buttonStyle(.borderless)
-            .help("Copy")
         }
     }
 }
 
-extension DeskSnapshot.RelayInfo {
-    var color: Color {
-        switch reachable {
-        case true?: return Theme.online
-        case false?: return Theme.warning
-        case nil: return Theme.idle
+extension SheetEnd where More == EmptyView {
+    init(_ words: Words, button: String? = nil, tryAgain: (() -> Void)? = nil, close: @escaping () -> Void) {
+        self.init(words, button: button, tryAgain: tryAgain, close: close) { EmptyView() }
+    }
+}
+
+/// Copies a public key, and says so for a moment.
+struct CopyKeyButton: View {
+    @State private var copies = 0
+    @State private var copied = false
+    let publicKey: String
+
+    var body: some View {
+        Button {
+            DeskPasteboard.copy(publicKey)
+            copies += 1
+        } label: {
+            // The longer text keeps its room, so nothing beside it moves.
+            ZStack {
+                Label("Copy public key", symbol: .copy).opacity(copied ? 0 : 1)
+                Label("Copied", symbol: .copied).opacity(copied ? 1 : 0)
+            }
+        }
+        .accessibilityLabel(copied ? "Copied" : "Copy public key")
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            copied = true
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { copied = false }
         }
     }
 }

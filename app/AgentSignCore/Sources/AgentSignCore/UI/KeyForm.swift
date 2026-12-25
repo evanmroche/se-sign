@@ -81,6 +81,7 @@ public struct KeyForm: View {
             ForEach(kinds, id: \.self) { Text(verbatim: $0.shortLabel).tag($0) }
         }
         .pickerStyle(.segmented)
+        .tint(Theme.Fill.accent)
         .labelsHidden()
     }
     #else

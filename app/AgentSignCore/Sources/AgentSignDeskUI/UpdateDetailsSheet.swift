@@ -67,41 +67,24 @@ struct UpdateDetailsSheet: View {
             } else {
                 FactGroup(details.rows.map { CheckedRow($0.label, $0.value, mono: $0.mono) }, isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })
             }
-        } buttons: {
-            Button("Copy") { DeskPasteboard.copy(details.copy) }
-            Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            SheetFooter {
+                Button("Copy") { DeskPasteboard.copy(details.copy) }
+                Button("Done") { dismiss() }.mainButton()
+            }
         }
         .onExitCommand { dismiss() }
     }
 }
 
-/// A sheet of the page Updates and of its settings: a title, one sentence, the content, and the buttons at
-/// the trailing edge.
-struct DeskSheet<Content: View, Buttons: View>: View {
-    private let title: String
-    private let text: String
-    private let content: Content
-    private let buttons: Buttons
-
-    init(_ title: String, _ text: String, @ViewBuilder content: () -> Content, @ViewBuilder buttons: () -> Buttons) {
-        (self.title, self.text, self.content, self.buttons) = (title, text, content(), buttons())
-    }
+/// The buttons of a sheet, at its trailing edge.
+struct SheetFooter<Buttons: View>: View {
+    @ViewBuilder let buttons: Buttons
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                NameText(title).textRole(.status).accessibilityAddTraits(.isHeader)
-                NameText(text).textRole(.value, color: Theme.Ink.secondary)
-            }
-            content
-            HStack(spacing: Theme.Space.s) {
-                Spacer(minLength: 0)
-                buttons
-            }
+        HStack(spacing: Theme.Space.s) {
+            Spacer(minLength: 0)
+            buttons
         }
-        .padding(Theme.Size.cardPadding)
-        .frame(width: Theme.Size.trustSheetWidth)
-        .background(Theme.cardPage)
     }
 }
 #endif

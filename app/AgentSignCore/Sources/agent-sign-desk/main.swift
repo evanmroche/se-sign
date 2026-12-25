@@ -447,7 +447,10 @@ func startApp(showWindow: Bool) -> Never {
     app.delegate = delegate
     Task.detached {
         await run(onStart: { signer in
-            Task { @MainActor in state.model.actions.tryAgain = { signer.tryAgain() } }
+            Task { @MainActor in
+                state.model.actions.tryAgain = { signer.tryAgain() }
+                state.model.actions.lastAnswer = { signer.lastAnswer($0) }
+            }
         }, onPoll: { _, reachable in
             Task { @MainActor in
                 state.record(reachable: reachable)

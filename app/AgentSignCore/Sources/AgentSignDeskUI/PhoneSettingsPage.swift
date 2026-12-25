@@ -163,18 +163,19 @@ struct SendAloneSheet: View {
                 NameText(Self.texts[2]).textRole(.value, color: Theme.Ink.secondary)
                 if let problem { FieldNote(problem, isError: true) }
             }
-        } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isRunning)
-            // Not the default button: Return must not agree to this.
-            Button("Turn on") {
-                isRunning = true
-                Task { @MainActor in
-                    problem = await turnOn()
-                    isRunning = false
-                    if problem == nil { dismiss() }
+            SheetFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isRunning)
+                // Not the default button: Return must not agree to this.
+                Button("Turn on") {
+                    isRunning = true
+                    Task { @MainActor in
+                        problem = await turnOn()
+                        isRunning = false
+                        if problem == nil { dismiss() }
+                    }
                 }
+                .disabled(isRunning)
             }
-            .disabled(isRunning)
         }
     }
 }
@@ -187,13 +188,14 @@ struct RemoveKeySheet: View {
     var body: some View {
         DeskSheet("Remove the upload key?", "This Mac can then send no version. Revoke the key in App Store Connect too.") {
             if let problem { FieldNote(problem, isError: true) }
-        } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button {
-                problem = remove()
-                if problem == nil { dismiss() }
-            } label: {
-                Text("Remove").foregroundStyle(Theme.Ink.danger)
+            SheetFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button {
+                    problem = remove()
+                    if problem == nil { dismiss() }
+                } label: {
+                    Text("Remove").foregroundStyle(Theme.Ink.danger)
+                }
             }
         }
     }

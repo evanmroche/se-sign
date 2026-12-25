@@ -9,21 +9,23 @@ public struct FormField: View {
     private let label: String
     @Binding private var text: String
     private let mono: Bool
+    private let isSecret: Bool
     private let prompt: String
 
-    /// `prompt`: gray in the empty field.
-    public init(_ label: String, text: Binding<String>, mono: Bool = false, prompt: String = "") {
+    /// `isSecret`: for a PIN. It shows dots. `prompt`: gray in the empty field.
+    public init(_ label: String, text: Binding<String>, mono: Bool = false, isSecret: Bool = false, prompt: String = "") {
         self.prompt = prompt
         self.label = label
         _text = text
         self.mono = mono
+        self.isSecret = isSecret
     }
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
             NameText(label).textRole(.note).accessibilityHidden(true)
-            TextField("", text: $text, prompt: Text(verbatim: prompt).foregroundStyle(Theme.Ink.secondary))
+            field
                 .textFieldStyle(.plain)
                 .textRole(.row, mono: mono)
                 .autocorrectionDisabled()
@@ -42,6 +44,20 @@ public struct FormField: View {
         }
     }
 }
+
+private extension FormField {
+    @ViewBuilder var field: some View {
+        let prompt = Text(verbatim: prompt).foregroundStyle(Theme.Ink.secondary)
+        if isSecret { SecureField("", text: $text, prompt: prompt) } else { TextField("", text: $text, prompt: prompt) }
+    }
+}
+
+#if os(macOS)
+public extension View {
+    /// The one blue button of a sheet. Return presses it.
+    func mainButton() -> some View { buttonStyle(.borderedProminent).tint(Theme.Fill.accent).keyboardShortcut(.defaultAction) }
+}
+#endif
 
 /// A line under a field: gray, or red with a mark when it says what is wrong.
 public struct FieldNote: View {
@@ -144,9 +160,13 @@ public struct SheetButtons: View {
             }
             Spacer(minLength: Theme.Space.s)
             Button("Cancel", action: cancel).keyboardShortcut(.cancelAction).disabled(running != nil)
-            Button(role: isDestructive ? .destructive : nil, action: run) { Text(verbatim: title) }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!isReady || running != nil)
+            if isDestructive {
+                // Not the default button: Return never deletes anything.
+                Button(role: .destructive, action: run) { Text(verbatim: title).foregroundStyle(isReady ? Theme.Ink.danger : Theme.Ink.secondary) }
+                    .disabled(!isReady || running != nil)
+            } else {
+                Button(action: run) { Text(verbatim: title) }.mainButton().disabled(!isReady || running != nil)
+            }
         }
         #else
         SheetButton(running ?? title, isDestructive ? .destructive : .primary, isReady: isReady, isRunning: running != nil, action: run)

@@ -1,6 +1,7 @@
 #if os(macOS)
 import AgentSignCore
 import Combine
+import Foundation
 
 /// What the buttons of the window and the menu do. The desk fills it. Without that, as in a sample,
 /// an action does nothing.
@@ -34,12 +35,13 @@ public struct DeskActions {
     /// Opens the page of the settings, also with the sheet for a new key.
     public var showPhoneSettings: @MainActor (_ addKey: Bool) -> Void = { _ in }
 
-    // Keys. The texts are for the owner.
+    // Keys. `keyMessage` has the end of each change too.
     public var addFromYubiKey: @MainActor (_ name: String) async -> Void = { _ in }
-    /// Finds the YubiKey and checks its key, before the dialog. nil: `keyMessage` says why not.
+    /// Finds the YubiKey and checks its key, before the question. nil: `keyMessage` says why not.
     public var prepareDeleteFromYubiKey: @MainActor (_ name: String) async -> KeyAction? = { _ in nil }
-    public var perform: @MainActor (KeyAction, _ typed: String, _ pin: String) async -> String = { _, _, _ in "" }
-    public var createMacKey: @MainActor (KeyKind, _ label: String) async -> String = { _, _ in "" }
+    public var perform: @MainActor (KeyAction, _ typed: String, _ pin: String) async -> KeyEnd = { _, _, _ in KeyEnd(Words(.danger, "")) }
+    /// `allowPassword`: the owner chose a key that the login password guards.
+    public var createMacKey: @MainActor (KeyKind, _ label: String, _ allowPassword: Bool) async -> KeyEnd = { _, _, _ in KeyEnd(Words(.danger, "")) }
 
     /// Makes mac-login and mac-git, if they are missing. Only after a click. `macKeyTrouble`
     /// says why it could not.
@@ -56,11 +58,14 @@ public struct DeskActions {
     }
     /// Sends the key list to one relay. nil: it has it now. Else why not.
     public var sendKeys: @MainActor (_ rk: String) async -> String? = { _ in nil }
+    /// When a relay answered last. It changes with every poll, so it is not in the snapshot.
+    public var lastAnswer: @MainActor (_ rk: String) -> Date? = { _ in nil }
     /// The name for the next pairings. nil: saved. Else why not. So also for the hosts below.
     public var setDeviceName: @MainActor (String) -> String? = { _ in nil }
 
     // Trusted hosts.
-    public var trustHost: @MainActor (_ fingerprint: String, _ name: String) -> String? = { _, _ in nil }
+    /// `relay`: the one whose request showed the key, if any.
+    public var trustHost: @MainActor (_ fingerprint: String, _ name: String, _ relay: String?) -> String? = { _, _, _ in nil }
     public var renameHost: @MainActor (_ fingerprints: [String], _ name: String) -> String? = { _, _ in nil }
     public var removeHost: @MainActor (_ fingerprints: [String]) -> String? = { _ in nil }
 

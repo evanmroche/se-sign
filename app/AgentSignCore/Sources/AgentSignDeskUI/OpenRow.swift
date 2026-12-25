@@ -182,10 +182,56 @@ struct OpenButtons<Actions: View, Destructive: View>: View {
             HStack(spacing: Theme.Space.s) {
                 actions
                 Spacer(minLength: Theme.Space.s)
-                destructive.foregroundStyle(Theme.Ink.danger)
+                destructive
             }
             .padding(.vertical, Theme.Space.s)
             .padding(.trailing, Theme.rowPadding.trailing)
+        }
+    }
+}
+
+/// Asks before it removes something. Only its text is red: a red button would be the loudest thing here.
+struct DangerButton: View {
+    @Environment(\.isEnabled) private var isEnabled
+    private let title: String
+    private let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) { Text(verbatim: title).foregroundStyle(isEnabled ? Theme.Ink.danger : Theme.Ink.secondary) }
+    }
+}
+
+/// A button of a row, at its right edge. In a row that opens, the button is a control of its own, so it
+/// stands over the row, and `RowButton.Room` keeps its place in the label.
+struct RowButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Text(verbatim: title) }.fixedSize()
+    }
+
+    struct Room: View {
+        let title: String
+        var body: some View { RowButton(title: title) {}.hidden() }
+    }
+}
+
+extension View {
+    /// `title`: nil for a row with no button.
+    func rowButton(_ title: String?, isOff: Bool = false, action: @escaping () -> Void) -> some View {
+        overlay(alignment: .topTrailing) {
+            if let title {
+                RowButton(title: title, action: action)
+                    .disabled(isOff)
+                    .padding(.trailing, Theme.rowPadding.trailing + Theme.Desk.chevron)
+                    .padding(.top, Theme.rowPadding.top + Theme.Space.xs)
+            }
         }
     }
 }

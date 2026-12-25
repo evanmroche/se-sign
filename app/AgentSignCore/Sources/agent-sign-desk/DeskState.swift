@@ -51,13 +51,13 @@ final class DeskState {
         model.actions.addFromYubiKey = { [unowned self] in await addFromYubiKey($0) }
         model.actions.prepareDeleteFromYubiKey = { [unowned self] in await prepareDeleteFromYubiKey($0) }
         model.actions.perform = { [unowned self] in await perform($0, typed: $1, pin: $2) }
-        model.actions.createMacKey = { [unowned self] in await createMacKey(kind: $0, label: $1) }
+        model.actions.createMacKey = { [unowned self] in await createMacKey(kind: $0, label: $1, allowPassword: $2) }
         model.actions.makeMacKeys = { [unowned self] in await makeMacKeys(allowPassword: $0) }
         model.actions.pair = { [unowned self] in await pair($0, device: $1) }
         model.actions.removeRelay = { [unowned self] in await removeRelay($0) }
         model.actions.sendKeys = { [unowned self] in await sendKeys($0) }
         model.actions.setDeviceName = { [unowned self] name in edit { try store.setDevice(name) } }
-        model.actions.trustHost = { [unowned self] fp, name in edit { try store.trust(fp, as: name) } }
+        model.actions.trustHost = { [unowned self] fp, name, relay in edit { try store.trust(fp, as: name, relay: relay) } }
         model.actions.renameHost = { [unowned self] fps, name in edit { try store.renameHost(fps, to: name) } }
         model.actions.removeHost = { [unowned self] fps in edit { try store.removeHosts(fps) } }
         model.actions.exportHistory = { CardText.export(store.history.entries(), withKey: true) }
@@ -134,39 +134,38 @@ final class DeskState {
 
     // MARK: Key changes
 
-    static let busyText = "Another key change is running. Wait for it to end."
-
-    /// Runs `work` off the main thread, shows its result, and reads the keys again. Only one
-    /// key change runs at a time: a second click while one runs does nothing (keyBusy is set
-    /// on the main actor before the first await, so two clicks cannot both pass).
-    private func change(_ work: @escaping @Sendable () async throws -> DeskKeyManager.Outcome) async -> String {
-        let text: String
-        switch await alone(work) {
-        case .success(let o): text = o.text
-        case .failure(let e as NotNow): return e.description
-        case .failure(let e): text = "\(e)"
+    /// Runs `work` off the main thread, keeps how it ended for the page, and reads the keys again. Only
+    /// one change runs at a time: a second click while one runs changes nothing (keyWork is set on the
+    /// main actor before the first await, so two clicks cannot both pass). `fact`: what a failure is.
+    private func change(_ what: DeskSnapshot.KeyWork, _ fact: String, _ work: @escaping @Sendable () async throws -> DeskKeyManager.Outcome) async -> KeyEnd {
+        let end: KeyEnd
+        switch await alone(what, work) {
+        case .success(let o): end = o.end
+        case .failure(let e):
+            end = KeyEnd(fact, failed: e)
+            if (e as? DeskKeyRules.Refusal).map(Self.notNow.contains) == true { return end }
         }
-        model.set(\.keyMessage, text)
-        return text
+        model.set(\.keyMessage, end.words)
+        return end
     }
 
     /// Nothing was started.
-    private struct NotNow: Error, CustomStringConvertible { let description: String }
+    private static let notNow = [CardText.Keys.anotherChange, CardText.Keys.updateRuns].map { DeskKeyRules.Refusal($0.oneText, $0) }
 
     /// Runs `work` off the main thread, with no other change of the keys or the relays, and reads
     /// everything again.
-    private func alone<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async -> Result<T, Error> {
-        guard !model.snapshot.keyBusy else { return .failure(NotNow(description: Self.busyText)) }
+    private func alone<T: Sendable>(_ what: DeskSnapshot.KeyWork, _ work: @escaping @Sendable () async throws -> T) async -> Result<T, Error> {
+        guard !model.snapshot.keyBusy else { return .failure(Self.notNow[0]) }
         // An update must not replace the app in the middle of a key change.
         guard PollGate.shared.enterKeyChange() else {
-            return .failure(NotNow(description: "An update is replacing the app. Try again after the restart."))
+            return .failure(Self.notNow[1])
         }
         defer { PollGate.shared.leaveKeyChange() }
-        model.set(\.keyBusy, true)
+        model.set(\.keyWork, what)
         let r = await Task.detached { () async -> Result<T, Error> in
             do { return .success(try await work()) } catch { return .failure(error) }
         }.value
-        model.set(\.keyBusy, false)
+        model.set(\.keyWork, nil)
         refresh()
         return r
     }
@@ -175,7 +174,7 @@ final class DeskState {
 
     private func pair(_ link: PairingLink, device: String) async -> Result<DeskKeyManager.Paired, PairError> {
         let m = keyManager
-        let r = await alone { () async throws -> DeskKeyManager.Paired in
+        let r = await alone(.pairing) { () async throws -> DeskKeyManager.Paired in
             // The window makes and adds keys only where the owner asks for it, so not here.
             let p = try await m.pair(link, device: device, enclave: false, yubikey: false)
             _ = await m.syncAfter(p)
@@ -186,14 +185,14 @@ final class DeskState {
 
     private func removeRelay(_ rk: String) async -> Result<DeskKeyManager.Removal, DeskKeyRules.Refusal> {
         let m = keyManager, store = store
-        let r = await alone { try await m.remove(DeskKeyRules.relay(rk, in: store.relaysForWrite())) }
+        let r = await alone(.removingRelay) { try await m.remove(DeskKeyRules.relay(rk, in: store.relaysForWrite())) }
         return r.mapError { $0 as? DeskKeyRules.Refusal ?? DeskKeyRules.Refusal("\($0)") }
     }
 
     private func sendKeys(_ rk: String) async -> String? {
         let m = keyManager
-        switch await alone({ await m.sync(rk: rk) }) {
-        case .success(let r): return r.failed.first?.value ?? (r.synced.isEmpty ? "This Mac is not paired with that relay." : nil)
+        switch await alone(.sending, { await m.sync(rk: rk) }) {
+        case .success(let r): return r.failed.keys.first.flatMap(r.problem) ?? (r.synced.isEmpty ? "This Mac is not paired with that relay." : nil)
         case .failure(let e): return "\(e)"
         }
     }
@@ -205,49 +204,85 @@ final class DeskState {
         return nil
     }
 
-    /// Runs a confirmed action. Returns the text for the owner.
-    func perform(_ a: KeyAction, typed: String, pin: String) async -> String {
-        let m = keyManager
+    /// Runs a change that the owner confirmed in its sheet.
+    func perform(_ a: KeyAction, typed: String, pin: String) async -> KeyEnd {
+        let m = keyManager, fact = a.failed
         switch a {
+        case .newMac: return await createMacKey(kind: .login, label: "", allowPassword: false)
+        case .replaceMac(let n):
+            if let e = touchIDTrouble(fact) { return KeyEnd(e.words, next: .tryAgain) }
+            return await change(a.work, fact) { try await m.replaceMacKey(n) }
         case .deleteMac(let n):
-            return await change { try await m.deleteMacKey(n, confirm: typed) }
+            return await change(a.work, fact) { try await m.deleteMacKey(n, confirm: typed) }
         case .removeYubiKey(let n):
-            return await change { try await m.removeYubiKeyKey(n, confirm: typed) }
+            return await change(a.work, fact) { try await m.removeYubiKeyKey(n, confirm: typed) }
+        case .loadYubiKey:
+            return await change(a.work, fact) { try m.load(pin: pin) }
         case .createOnYubiKey(let n):
-            return await change { try await m.createOnYubiKey(n, pin: pin) }
+            let model = model
+            return await change(a.work, fact) {
+                try await m.createOnYubiKey(n, pin: pin) { Task { @MainActor in if model.snapshot.keyBusy { model.set(\.keyWork, .touch) } } }
+            }
         case .deleteFromYubiKey(let n, let serial, _):
             // Busy: change() would refuse. Keep the setting for the try the owner meant.
-            guard !model.snapshot.keyBusy else { return Self.busyText }
+            guard !model.snapshot.keyBusy else { return KeyEnd(fact, failed: Self.notNow[0]) }
             // Read the setting, then turn it off: it allows one try, success or failure.
             let allowed = UserDefaults.standard.bool(forKey: DeskSettings.allowYubiKeyDeleteKey)
             DeskSettings.turnOffYubiKeyDelete()
-            return await change { try await m.deleteFromYubiKey(n, confirm: typed, pin: pin, allowed: allowed, serial: serial) }
+            var end = await change(a.work, fact) { try await m.deleteFromYubiKey(n, confirm: typed, pin: pin, allowed: allowed, serial: serial) }
+            // So this sheet cannot try again.
+            if !end.isGood, end.next != .nothing, end.words.command == nil { end.words.sentence = [end.words.sentence, Self.allowAgain].compactMap { $0 }.joined(separator: " ") }
+            end.next = .nothing
+            return end
         }
     }
 
-    /// Before the delete dialog: finds the one YubiKey plugged in, and checks that its slot holds
-    /// the key Agent Sign holds for `name` (no PIN). nil, with the reason in keyMessage, when not.
+    private static let allowAgain = "To try again, allow it in Settings again."
+
+    /// Before the question: finds the one YubiKey plugged in, and checks that its slot holds the key
+    /// that Agent Sign holds for `name` (no PIN). nil, with the reason in keyMessage, when not.
     func prepareDeleteFromYubiKey(_ name: String) async -> KeyAction? {
         guard !model.snapshot.keyBusy else { return nil }
         let m = keyManager
-        model.set(\.keyBusy, true)
+        model.set(\.keyWork, .checking)
         let r = await Task.detached { () -> Result<YubiKeyManager.Target, Error> in
             Result { try m.yubiKeyDeleteTarget(name) }
         }.value
-        model.set(\.keyBusy, false)
+        model.set(\.keyWork, nil)
         switch r {
         case .success(let t):
             return .deleteFromYubiKey(name, serial: t.serial, fingerprint: t.fingerprint)
         case .failure(let e):
-            model.set(\.keyMessage, "\(e)")
+            model.set(\.keyMessage, KeyEnd("\(name) was not deleted", failed: e).words)
             DeskSettings.turnOffYubiKeyDelete()
             return nil
         }
     }
 
-    func createMacKey(kind: KeyKind, label: String) async -> String {
-        let m = keyManager
-        return await change { try await m.createMacKey(kind: kind, label: label) }
+    /// Why this Mac makes no key with Touch ID now. nil: it can.
+    private func touchIDTrouble(_ fact: String) -> KeyEnd? {
+        switch macKeyTrouble() {
+        case nil: return nil
+        case .noEnclave?: return KeyEnd(Words(.danger, fact, "This Mac has no Secure Enclave. A YubiKey works."))
+        case .touchID(let why)?: return KeyEnd(Words(.danger, fact, why), next: .password)
+        case .other(let why)?: return KeyEnd(Words(.danger, fact, why), next: .tryAgain)
+        }
+    }
+
+    /// One more key of this Mac. A key that the login password can use is weaker for its whole life, so
+    /// only the owner allows that.
+    func createMacKey(kind: KeyKind, label: String, allowPassword: Bool) async -> KeyEnd {
+        let fact = KeyAction.newMac.failed
+        if let e = touchIDTrouble(fact), !(allowPassword && e.next == .password) { return e }
+        let m = macKeyMaker(allowPassword: allowPassword)
+        return await change(.making, fact) { try await m.createMacKey(kind: kind, label: label) }
+    }
+
+    private func macKeyMaker(allowPassword: Bool) -> DeskKeyManager {
+        let m = DeskKeyManager(store: store, agentSocket: agentSocket, transport: { [store] in try store.transport() })
+        let make = makeEnclaveKey
+        m.makeEnclaveKey = { try make($0, allowPassword) }
+        return m
     }
 
     /// No key, no relay, and no file that cannot be read: nobody set up this Mac yet.
@@ -264,21 +299,18 @@ final class DeskState {
             return
         case nil: break
         }
-        let m = DeskKeyManager(store: store, agentSocket: agentSocket, transport: { [store] in try store.transport() })
-        let make = makeEnclaveKey
-        m.makeEnclaveKey = { try make($0, allowPassword) }
-        let store = store
-        let r = await alone { () async throws -> Void in
+        let m = macKeyMaker(allowPassword: allowPassword), store = store
+        let r = await alone(.making) { () async throws -> Void in
             for (kind, name) in [(KeyKind.login, "mac-login"), (.git, "mac-git")] where !(try store.keysForWrite().contains { $0.name == name }) {
                 _ = try await m.createMacKey(kind: kind, label: "")
             }
         }
-        if case .failure(let e) = r { model.set(\.macKeyTrouble, .other("\(e)")) } else { model.set(\.macKeyTrouble, nil) }
+        if case .failure(let e) = r { model.set(\.macKeyTrouble, .other(KeyEnd("", failed: e).words.sentence ?? "")) } else { model.set(\.macKeyTrouble, nil) }
     }
 
     func addFromYubiKey(_ name: String) async {
         let m = keyManager
-        _ = await change { try await m.addFromYubiKey(name) }
+        _ = await change(.adding, "\(name) was not added") { try await m.addFromYubiKey(name) }
     }
 
     /// Reads the paired relays, the keys, and the YubiKey again.
@@ -290,8 +322,8 @@ final class DeskState {
             let up = reachable[r.rk], record = data.relays[r.rk], fault = up == false ? record?.fault : nil
             return .init(name: r.name, url: r.url.absoluteString, rk: r.rk, reachable: up,
                          viaLocal: r.localURL != nil && RelayClient.lastRoute(r.rk) == .local, lastAnswer: up == true ? nil : record?.lastAnswer,
-                         problem: fault?.text, unpaired: fault?.trouble(relay: r.name) == .unpaired, keysStale: r.keysStale == true,
-                         unsentKeys: record?.unsentKeys(lines), device: r.device, paired: r.paired)
+                         problem: fault?.text, trouble: fault?.trouble(relay: r.name), unpaired: fault?.trouble(relay: r.name) == .unpaired, keysStale: r.keysStale == true,
+                         unsentKeys: record?.unsentKeys(lines), heldKey: record?.heldKey, device: r.device, paired: r.paired)
         })
         showKeys()
         let info = hosts.info

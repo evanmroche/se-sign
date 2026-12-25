@@ -96,9 +96,10 @@ struct UploadKeySheet: View {
                 }
             }
             .disabled(isRunning)
-        } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isRunning)
-            Button("Add key", action: save).keyboardShortcut(.defaultAction).disabled(!isReady || isRunning || [.keyID, .issuer].contains(problem))
+            SheetFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isRunning)
+                Button("Add key", action: save).mainButton().disabled(!isReady || isRunning || [.keyID, .issuer].contains(problem))
+            }
         }
         // The file gives the key ID, so the owner types the other one. A sheet takes the focus only after it is there.
         .task { if !form.keyID.isEmpty { focus = .issuer } }

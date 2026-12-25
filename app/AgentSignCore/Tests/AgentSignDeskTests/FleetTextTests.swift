@@ -425,6 +425,20 @@ final class FleetTextTests: XCTestCase {
         XCTAssertFalse(f.parts[0].unpaired, "it answers again")
     }
 
+    func testTheVersionOfARelay() throws {
+        XCTAssertNil(RelayVersion("other", fleet()))
+        XCTAssertNil(RelayVersion("rk1", fleet(part(.relay, .waiting, .notSeen) { $0.version = "" })))
+        let current = try XCTUnwrap(RelayVersion("rk1", fleet()))
+        XCTAssertEqual([current.text, current.state(time)], ["1.5.0", "Up to date"])
+        XCTAssertFalse(current.isBehind)
+        let behind = try XCTUnwrap(RelayVersion("rk1", fleet(part(.relay, .needsYou, .behind))))
+        XCTAssertTrue(behind.isBehind)
+        XCTAssertEqual(behind.state(time), "Behind. The newest release is 1.5.0.")
+        XCTAssertEqual(try XCTUnwrap(RelayVersion("rk1", fleet(part(.relay, .needsYou, .off)))).state(time), "Updates are off on this relay")
+        let r = DeskSnapshot.RelayInfo(name: "vm", url: "https://vm.example.com", rk: "rk1", reachable: true)
+        XCTAssertEqual(r.state(time, behind: "1.4.0").text, "Connected. Version 1.4.0 is behind.")
+    }
+
     func testTheNewsForVoiceOver() {
         func news(_ a: FleetSnapshot, _ b: FleetSnapshot) -> [String] { FleetText.news(from: a, to: b, time) }
         let runs = fleet(part(.relay, .updating, .building), part(.mac, .waiting, .queued))

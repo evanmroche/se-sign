@@ -23,9 +23,11 @@ public struct DeskSnapshot: Equatable {
     public var history: [HistoryEntry]
     /// True after the first poll.
     public var polled: Bool
-    /// The result of the last key change.
-    public var keyMessage: String?
-    public var keyBusy: Bool
+    /// How the last change of the keys ended.
+    public var keyMessage: Words?
+    /// What changes the keys or the relays now. Only one change runs at a time.
+    public var keyWork: KeyWork?
+    public var keyBusy: Bool { keyWork != nil }
     /// Why this Mac has no keys of its own. nil: it has some, or nobody tried to make them yet.
     public var macKeyTrouble: MacKeyTrouble?
     /// The path of a file of the desk that cannot be read.
@@ -34,7 +36,7 @@ public struct DeskSnapshot: Equatable {
 
     public init(device: String = "mac-desk", version: String = "", relays: [RelayInfo] = [], keys: [KeyInfo] = [],
                 yubiKey: YubiKeyInfo = YubiKeyInfo(), hosts: [HostInfo] = [], waiting: [Waiting] = [], access: [Access] = [],
-                history: [HistoryEntry] = [], polled: Bool = false, keyMessage: String? = nil, keyBusy: Bool = false, macKeyTrouble: MacKeyTrouble? = nil,
+                history: [HistoryEntry] = [], polled: Bool = false, keyMessage: Words? = nil, keyWork: KeyWork? = nil, macKeyTrouble: MacKeyTrouble? = nil,
                 unreadableFile: String? = nil, fleet: FleetSnapshot = FleetSnapshot()) {
         self.device = device
         self.version = version
@@ -47,10 +49,35 @@ public struct DeskSnapshot: Equatable {
         self.history = history
         self.polled = polled
         self.keyMessage = keyMessage
-        self.keyBusy = keyBusy
+        self.keyWork = keyWork
         self.macKeyTrouble = macKeyTrouble
         self.unreadableFile = unreadableFile
         self.fleet = fleet
+    }
+
+    public enum KeyWork: Equatable {
+        case making, replacing, adding, loading, removing, deleting
+        /// The YubiKey blinks, or will soon.
+        case touch
+        /// Looks at the YubiKey, before the question.
+        case checking
+        case pairing, removingRelay, sending
+
+        public var text: String {
+            switch self {
+            case .making: return "Making the key"
+            case .replacing: return "Replacing the key"
+            case .adding: return "Adding the key"
+            case .loading: return "Loading the YubiKey"
+            case .removing: return "Removing the key"
+            case .deleting: return "Deleting the key"
+            case .touch: return "Touch the YubiKey"
+            case .checking: return "Checking the YubiKey"
+            case .pairing: return "Pairing"
+            case .removingRelay: return "Removing the relay"
+            case .sending: return "Sending the keys"
+            }
+        }
     }
 
     public enum MacKeyTrouble: Equatable {
@@ -73,19 +100,23 @@ public struct DeskSnapshot: Equatable {
         public var lastAnswer: Date?
         /// Why the last call failed, as it came.
         public var problem: String?
+        /// The same, for our own words.
+        public var trouble: RelayTrouble?
         /// The relay no longer knows this Mac.
         public var unpaired: Bool
         /// The relay does not have the newest key list yet.
         public var keysStale: Bool
         /// The names of the keys that it does not have as they are now. nil: not known.
         public var unsentKeys: [String]?
+        /// The key that it does not take, because another device there has one with that name.
+        public var heldKey: String?
         /// The name of this Mac there. nil: paired before the desk stored it.
         public var device: String?
         public var paired: Date?
 
         public init(name: String, url: String, rk: String, reachable: Bool? = nil, viaLocal: Bool = false, lastAnswer: Date? = nil,
-                    problem: String? = nil, unpaired: Bool = false, keysStale: Bool = false,
-                    unsentKeys: [String]? = nil, device: String? = nil, paired: Date? = nil) {
+                    problem: String? = nil, trouble: RelayTrouble? = nil, unpaired: Bool = false, keysStale: Bool = false,
+                    unsentKeys: [String]? = nil, heldKey: String? = nil, device: String? = nil, paired: Date? = nil) {
             self.name = name
             self.url = url
             self.rk = rk
@@ -93,19 +124,13 @@ public struct DeskSnapshot: Equatable {
             self.viaLocal = viaLocal
             self.lastAnswer = lastAnswer
             self.problem = problem
+            self.trouble = trouble
             self.unpaired = unpaired
             self.keysStale = keysStale
             self.unsentKeys = unsentKeys
+            self.heldKey = heldKey
             self.device = device
             self.paired = paired
-        }
-
-        public var reachText: String {
-            switch reachable {
-            case true?: return viaLocal ? "Connected (local)" : "Connected"
-            case false?: return "Cannot reach"
-            case nil: return "Waiting"
-            }
         }
     }
 
@@ -133,7 +158,6 @@ public struct DeskSnapshot: Equatable {
         public var source: String { isEnclave ? protection : "YubiKey" }
         /// The PIV slot of a YubiKey key, nil for a Mac key.
         public var slot: String? { isEnclave ? nil : KeyNames.yubiKeySlot(named: name)?.slot }
-        public var sourceLong: String { isEnclave ? "Mac Secure Enclave, \(protection)" : "YubiKey, through the ssh-agent" }
     }
 
     public struct YubiKeyInfo: Equatable {
