@@ -446,7 +446,7 @@ final class CheckHardeningTests: XCTestCase {
     /// Whatever the input: no trap, and a card that can be approved shows no hidden character and
     /// calls the object what git would call it.
     func assertSafe(_ v: Review, payload: Data? = nil, seed: UInt64) {
-        for text in [v.title, v.bannerTitle, v.bannerBody] + v.body + v.rows.map(\.value) {
+        for text in [v.title, CardText.banner(v).title, CardText.banner(v).body] + v.body + v.rows.map(\.value) {
             XCTAssertFalse(ShownText.hasHidden(text), "seed \(seed): \(text.debugDescription)")
             XCTAssertLessThan(text.unicodeScalars.count, 700, "seed \(seed)")
         }
