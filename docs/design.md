@@ -105,7 +105,7 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 - The app shows the relay name and the address, and asks the owner to confirm. The page of the relay shows
   `rk`.
 - The app and the desk refuse a relay whose name another paired relay has with another `rk`. The
-  owner must forget the old one first.
+  owner must remove the old one first.
 
 `POST /v1/pair` carries no phone signature. The code authenticates it. Body:
 
