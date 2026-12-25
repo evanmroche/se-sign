@@ -20,7 +20,9 @@ Report a security problem in private: see [SECURITY.md](SECURITY.md).
 | `relay/` | The relay, its command line, and the git wrapper | Go |
 | `relay/deploy/` | Build, install, and update scripts | POSIX sh |
 | `app/AgentSignCore/` | The checks, the relay client, and the desk | Swift |
+| `app/AgentSignCore/Sources/AgentSignDeskUI/` | The window, the menu, and the settings of the Mac app | Swift |
 | `app/App/`, `app/Service/`, `app/Content/` | The iPhone app and its extensions | Swift |
+| `app/UITests/`, `app/ui/`, `app/tools/` | The checks of the screens | Swift, bash |
 | `contrib/` | The unlock helper and the session cap | sh, bash |
 | `e2e/` | The end-to-end test on Linux | Go, bash |
 
@@ -31,7 +33,7 @@ job passes. A pull request from a fork can wait until the owner allows the run.
 
 | What | Command | Needs |
 |------|---------|-------|
-| Relay | `cd relay && gofmt -l . && go vet ./... && go test -race ./...` | Go 1.26.12 |
+| Relay, and the same in `e2e/phone/` | `cd relay && gofmt -l . && go vet ./... && go test -race ./...` | Go 1.26.12 |
 | Static checks | `staticcheck ./...` and `govulncheck ./...` in `relay/` | The versions in `ci.yml` |
 | Fuzz tests | `.github/scripts/fuzz.sh 20s` | Go |
 | Shell scripts | `.github/scripts/shellcheck.sh` | shellcheck, the version in `ci.yml` |
@@ -40,9 +42,15 @@ job passes. A pull request from a fork can wait until the owner allows the run.
 | The keys that sign updates | `.github/scripts/allowed-signers.sh` | git, ssh-keygen |
 | Login, certificate, and git signature, end to end | `e2e/run.sh test` | Docker and Go |
 | Swift tests | `cd app/AgentSignCore && swift test` | A Mac |
-| Apps | `app/desk/check.sh` | A Mac with Xcode and XcodeGen |
+| Swift tests, Mac pictures, and the simulator build in one run | `app/desk/check.sh` | A Mac with Xcode and XcodeGen |
+| The screens of the Mac | `app/ui/check.sh quick` | A Mac with a person signed in |
+| The screens of the iPhone | `app/build.sh ui` | A Mac with Xcode, XcodeGen, and the simulator |
 | The iPhone app as for the App Store, unsigned | `app/build.sh archive-check` | A Mac with Xcode and XcodeGen |
 | APIs that need a reason in the privacy manifest | `app/check-app.sh --source` | python3 |
+
+CI does not run `app/ui/check.sh quick`, because its Mac has no signed-in person. Run it yourself when you
+change a screen, and open the pictures. When the UI tests of the iPhone fail in CI, the run keeps their
+pictures for 7 days.
 
 Tests need no signing key of yours and no running relay. Unset `SSH_AUTH_SOCK` when it points at a
 real relay.
@@ -61,8 +69,11 @@ AGENT_SIGN_TEST_DOCKER=docker relay/deploy/tests/update_systemd_test.sh    # the
   line that starts with `SKIP:` and exits 0.
 - Scripts in `relay/deploy/` are POSIX sh. Scripts for the Mac must work with bash 3.2 and the BSD
   tools.
-- A check refuses data that it does not fully understand. Text that the relay's machine chose is
-  labeled as its claim.
+- A check refuses data that it does not fully understand. Text that the relay's machine chose stands
+  under **Reported details** on the card, never between the checked rows.
+- A new screen or a new state needs a sample.
+  [app/README.md](app/README.md#pictures-of-the-screens) says how to add one.
+- The guides have every command that the app shows. A test compares the two, so change both.
 - Do not write request data, payloads, PINs, or tokens to a log.
 - A new API from Apple's list of APIs that need a reason also needs that reason in the
   `PrivacyInfo.xcprivacy` of `app/App/`, `app/Service/`, and `app/Content/`.
