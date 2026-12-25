@@ -47,7 +47,7 @@ struct UnexpectedPage: View {
                 }
             }
             Section { ForEach(Array(help.steps.enumerated()), id: \.offset) { StepRow(number: $0.offset + 1, step: $0.element) } }
-            if !help.claims.isEmpty { ClaimsSection(claims: help.claims, relay: help.relay) }
+            if !help.claims.isEmpty { ClaimsSection(claims: help.claims) }
             Section {
                 NavigationLink(value: Route.requests(help.rk)) {
                     ListRow(lead: .symbol(.requests), title: "Other requests from \(help.relay)", second: count.text)

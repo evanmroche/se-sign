@@ -21,7 +21,7 @@ public struct ResultLine: View {
 
     /// The end of a sheet on the Mac. It has the check of the lists: only the card writes the mark.
     public init(sheet words: Words, symbol: Symbols? = nil) {
-        self.init(.init(symbol: symbol?.rawValue ?? CardText.symbol(words.tone), words: words))
+        self.init(.init(symbol: symbol ?? CardText.symbol(words.tone), words: words))
         inSheet = true
     }
 
@@ -68,14 +68,25 @@ public struct ResultLine: View {
     @ViewBuilder private var symbol: some View {
         let side = (inSheet ? Theme.Size.sheetSymbol : Theme.Size.resultSymbol) * scale
         if let name = result.symbol {
-            Image(systemName: name).resizable().scaledToFit().fontWeight(.medium)
-                .symbolEffect(.pulse, isActive: name == Symbols.touchKey.rawValue && !lessMotion)
+            Icon(name, .fit(side)).modifier(Pulse(isOn: name == .touchKey && !lessMotion))
                 .frame(width: side, height: side)
         } else if result.words.tone == .ok {
             AgentSignMoment(height: Theme.Size.approvedMark * scale)
         } else {
             LateSpinner().frame(width: side, height: side)
         }
+    }
+}
+
+/// Gets lighter and darker while the YubiKey waits for a touch.
+private struct Pulse: ViewModifier {
+    @State private var isLight = false
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content.opacity(isOn && isLight ? Theme.Opacity.notReady : 1)
+            .animation(isOn ? .easeInOut(duration: 0.8).repeatForever() : nil, value: isLight)
+            .onAppear { isLight = isOn }
     }
 }
 

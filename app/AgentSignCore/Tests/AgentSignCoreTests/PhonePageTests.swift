@@ -47,7 +47,7 @@ final class PhonePageTests: XCTestCase {
         XCTAssertEqual(p.unknownHostKey, "SHA256:x")
         XCTAssertNil(EntryPageModel(e, trusted: ["SHA256:x"], time: Self.time)?.unknownHostKey)
         p = try XCTUnwrap(EntryPageModel(Self.entry(.approved, .commit), time: Self.time))
-        XCTAssertEqual(p.groups.map(\.title), ["Checked on this iPhone", "Text that you sign"], "who asked is no text that you sign")
+        XCTAssertEqual(p.groups.map(\.title), ["Checked on this iPhone", "What you sign"], "nobody signs who asked")
         XCTAssertNil(EntryPageModel(HistoryEntry(date: Self.now, .event(.paired, "vm")), time: Self.time))
     }
 
@@ -122,12 +122,12 @@ final class PhonePageTests: XCTestCase {
         let commands = setup.pages.flatMap(\.steps).flatMap(\.commands).map(\.line)
         XCTAssertEqual(ServerSetup.Topic.allCases.map { setup.page($0).topic }, [.relay, .keys, .access])
         for p in setup.pages { XCTAssertLessThanOrEqual(p.steps.count, 4, "a page is short") }
-        for c in commands { XCTAssertTrue(guides.contains(c) || c.hasSuffix(" AAAA... iphone-agent-sign-login") || c.hasSuffix(" AAAA... iphone-agent-sign-git"), c) }
+        for c in commands { XCTAssertTrue(guides.contains(c), c) }
         for s in setup.pages.flatMap(\.steps) {
             for v in s.values { XCTAssertTrue(s.commands.contains { $0.line.contains(v.example) }, "\(v.example) is in no command of its step") }
         }
         for s in RelayPageModel.failingHelp("vm").flatMap(\.commands) { XCTAssertTrue(guides.contains(s.line), s.line) }
-        XCTAssertEqual(ServerSetup(source: URL(string: "https://example.com/a.git")).page(.relay).steps[0].commands.first?.line, "git clone https://example.com/a.git")
+        XCTAssertTrue(setup.page(.relay).steps.flatMap(\.commands).contains { $0.line.hasSuffix(" qrencode") }, "without it, there is no code to scan")
 
         XCTAssertTrue(guides.contains(UnexpectedHelp.whoAsked))
         XCTAssertTrue(guides.contains(UnexpectedHelp.endSession))
@@ -136,7 +136,7 @@ final class PhonePageTests: XCTestCase {
     }
 
     func testTheServerSetupUsesTheOwnersKey() {
-        let line = ServerSetup(relay: "lab-vm", keys: [.sshCA: "ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca"]).page(.access).steps[0].commands[0].line
+        let line = ServerSetup(relay: "lab-vm", accessKey: "ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca").page(.access).steps[0].commands[0].line
         XCTAssertTrue(line.hasPrefix("cert-authority,principals=\"agent-sign-lab-vm\","))
         XCTAssertTrue(line.hasSuffix(" ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca"))
         // An iPhone from a store may have no Mac beside it.

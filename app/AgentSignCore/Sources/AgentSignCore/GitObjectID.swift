@@ -4,6 +4,12 @@ import Foundation
 /// The ID of a signed commit or tag (design: "The ID of the signed commit"). git puts the signature
 /// into the object, so the ID exists only after the signature.
 public enum GitObjectID {
+    /// The ID of what a request asks to sign, with `signature` in it. Nil when it is no commit or tag.
+    static func of(_ r: SignRequest, signature: Data) -> String? {
+        guard let payload = r.payload.flatMap({ Data(base64Encoded: $0) }), let key = Data(base64Encoded: r.publicKey) else { return nil }
+        return signed(payload: payload, publicKey: key, signature: signature)
+    }
+
     /// `payload`: the commit or tag that was signed. `publicKey` and `signature`: SSH blobs, as in the
     /// Request and in the answer to it. Nil when git would not make an object from it.
     public static func signed(payload: Data, publicKey: Data, signature: Data) -> String? {

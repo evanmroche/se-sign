@@ -2,12 +2,9 @@ import AgentSignCore
 import SwiftUI
 
 private extension ServerSetup {
-    /// With the relay and the keys of this iPhone.
+    /// With the relay and the key of this iPhone.
     @MainActor static func mine(_ model: AppModel) -> ServerSetup {
-        let keys = [KeyKind.login: PhoneKey.login, .git: .git, .sshCA: .sshCA].compactMapValues(Keys.sshLine)
-        // A build with no address says nothing about it.
-        let source = (Bundle.main.object(forInfoDictionaryKey: "AgentSignSourceURL") as? String).flatMap(URL.init).flatMap { $0.scheme == "https" ? $0 : nil }
-        return ServerSetup(relay: model.engine.relays.first?.name, keys: keys, source: source)
+        ServerSetup(relay: model.engine.relays.first?.name, accessKey: Keys.sshLine(.sshCA))
     }
 }
 
@@ -19,7 +16,7 @@ struct ServerSetupView: View {
 struct ServerPageView: View {
     @EnvironmentObject private var model: AppModel
     let topic: ServerSetup.Topic
-    var body: some View { ServerTopicPage(setup: .mine(model), topic: topic) }
+    var body: some View { ServerTopicPage(setup: .mine(model), topic: topic) { model.path.append(.installKeys) } }
 }
 
 /// `Set up a server`: the list of the three pages.
@@ -49,6 +46,7 @@ struct ServerSetupPage: View {
 struct ServerTopicPage: View {
     let setup: ServerSetup
     let topic: ServerSetup.Topic
+    var showKeys: () -> Void = {}
 
     var body: some View {
         let page = setup.page(topic)
@@ -56,7 +54,11 @@ struct ServerTopicPage: View {
             BareSection {
                 NameText(page.title).textRole(.act).accessibilityAddTraits(.isHeader)
             }
-            Section { ForEach(Array(page.steps.enumerated()), id: \.offset) { StepRow(number: $0.offset + 1, step: $0.element) } }
+            Section {
+                ForEach(Array(page.steps.enumerated()), id: \.offset) { n, s in
+                    StepRow(number: n + 1, step: s, button: s == ServerSetup.installKeys ? "Show the steps" : nil, action: showKeys)
+                }
+            }
             if let next = topic.next {
                 Section { NavigationLink(value: Route.serverPage(next)) { ListRow(lead: .none, title: setup.page(next).title, second: setup.page(next).use) } } header: { ListHeader("Next") }
             }

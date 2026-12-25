@@ -10,15 +10,17 @@ final class CardViewTests: XCTestCase {
     private let checks = CheckHardeningTests()
     private var fingerprint: String { try! SSHPublicKey(blob: checks.core.hostBlob).fingerprint }
 
-    private struct Element {
+    struct Element {
         var id: String
         var label: String
         var frame: CGRect
         var isEnabled: Bool
     }
 
-    private struct Drawn {
+    struct Drawn {
         var size: CGSize
+        /// How it looks, without the system parts.
+        var picture: NSBitmapImageRep?
         var elements: [Element]
         func frame(_ id: String) -> CGRect? { elements.first { $0.id == id }?.frame }
     }
@@ -37,14 +39,19 @@ final class CardViewTests: XCTestCase {
 
     /// Draws the card with its own answers to `warningsSeen`, until it is quiet.
     private func draw(_ v: Review?, space: CGFloat = .infinity, said: ((Bool) -> Void)? = nil, change: (inout CardState) -> Void = { _ in }) -> Drawn {
+        let model = CardModel(v, relay: "build-vm", state: state(change: change), words: .mac)
+        let view = ApprovalCardView(model, space: space, actions: CardActions(warningsSeen: { said?($0) }))
+        return Self.draw(view)
+    }
+
+    /// Draws a view in a window that nobody sees, until it is quiet.
+    static func draw(_ view: some View) -> Drawn {
         let app = NSApplication.shared
         // SwiftUI makes its accessibility elements only for a reader.
         _ = app.perform(Selector(("accessibilitySetValue:forAttribute:")), with: true, with: "AXEnhancedUserInterface")
-        let model = CardModel(v, relay: "build-vm", state: state(change: change), words: .mac)
-        let view = ApprovalCardView(model, space: space, actions: CardActions(warningsSeen: { said?($0) })).environment(\.lessMotion, true)
         let window = NSWindow(contentRect: CGRect(x: -20_000, y: -20_000, width: 460, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: view)
+        let host = NSHostingView(rootView: view.environment(\.lessMotion, true))
         window.contentView = host
         window.setContentSize(host.fittingSize)
         window.orderFrontRegardless()
@@ -56,11 +63,13 @@ final class CardViewTests: XCTestCase {
             window.orderOut(nil)
             window.contentView = nil
         }
-        return Drawn(size: host.fittingSize, elements: elements(host, top: window.frame.maxY))
+        let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+        if let picture { host.cacheDisplay(in: host.bounds, to: picture) }
+        return Drawn(size: host.fittingSize, picture: picture, elements: elements(host, top: window.frame.maxY))
     }
 
     /// Every element in the order of a reader. The frames count from the top of the card.
-    private func elements(_ root: NSObject, top: CGFloat) -> [Element] {
+    private static func elements(_ root: NSObject, top: CGFloat) -> [Element] {
         var out: [Element] = []
         func ask(_ e: NSObject, _ name: String, _ getter: String? = nil) -> Any? {
             e.responds(to: Selector((getter ?? name))) ? e.value(forKey: name) : nil
@@ -107,6 +116,13 @@ final class CardViewTests: XCTestCase {
             XCTAssertNotNil(off.frame(id), id)
             XCTAssertEqual(off.frame(id), on.frame(id), id)
         }
+    }
+
+    func testTheKeyboardMovesNothing() {
+        let v = checks.login(pins: [fingerprint: "web-01"])
+        let off = draw(v), on = draw(v) { $0.hasKeyboard = true }
+        XCTAssertEqual(off.size, on.size)
+        for id in ["card.details", "card.deny", "card.approve"] { XCTAssertEqual(off.frame(id), on.frame(id), id) }
     }
 
     /// The first second, the low time, and an answer on its way must not change the height either.
@@ -204,10 +220,10 @@ final class CardViewTests: XCTestCase {
     }
 
     func testTheCountOfHiddenLines() {
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 3, drawn: 4, measured: 10, of: 10), 0)
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 200, drawn: 6, measured: 10, of: 10), 194)
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 1, drawn: 9, measured: 10, of: 10), 3)
-        XCTAssertEqual(MessageBlock.hiddenLines(of: 1, drawn: 50, measured: 3000, of: 6000), 94)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 3, limit: 6, drawn: 4, measured: 10, of: 10), 0)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 200, limit: 6, drawn: 6, measured: 10, of: 10), 194)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 1, limit: 6, drawn: 9, measured: 10, of: 10), 3)
+        XCTAssertEqual(FoldedText.hiddenLines(of: 1, limit: 6, drawn: 50, measured: 3000, of: 6000), 94)
     }
 
     func testFingerprintsAndHashesBreakInOnePlace() {
@@ -221,8 +237,7 @@ final class CardViewTests: XCTestCase {
     func testTheOrderOfVoiceOver() throws {
         let d = draw(checks.login())
         let order = ["SSH login, build-vm", "Log in to an unknown host as root", "Unknown host key. ", "I expect a new host", "From, dev on build-vm", "Host key, ", "Trust this key…",
-                     "Reported details", "Reported: Host, server", "Reported: started by Claude Code, which used ssh to log in.",
-                     "A program on build-vm can change these.", "Show details", "48 seconds left", "Deny", "Approve login"]
+                     "Reported details", "Reported: Agent, Claude Code, ~/project", "Reported: Host, server", "Show details", "48 seconds left", "Deny", "Approve login"]
         var from = 0
         for text in order {
             let i = try XCTUnwrap(d.elements[from...].firstIndex { $0.label.hasPrefix(text) }, "\(text) is missing, or comes too early: \(d.elements.map(\.label))")

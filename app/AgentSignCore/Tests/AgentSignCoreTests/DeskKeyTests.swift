@@ -339,10 +339,10 @@ final class DeskKeyTests: XCTestCase {
         func end() -> Words { DeskKeyManager.Outcome(ok: true, message: "", words: Words(.ok, "Made mac-git"), sync: r).end.words }
         XCTAssertNil(end().sentence)
         r.synced = ["vm", "build"]
-        XCTAssertEqual(end().sentence, "Sent to build and vm.")
+        XCTAssertNil(end().sentence, "nothing to do")
         r.failed = ["lab": "raw", "home": "key name mac-git is held by another device; the other keys were sent"]
         r.held = ["home": "mac-git"]
-        XCTAssertEqual(end().sentence, "Sent to build and vm. Not sent to lab. Agent Sign tries again every 30 seconds. Another device on home has a key named mac-git. Delete or rename one of them.")
+        XCTAssertEqual(end().sentence, "Not sent to lab. Agent Sign tries again every 30 seconds. Another device on home has a key named mac-git. Delete or rename one of them.")
         XCTAssertEqual(r.problem("lab"), "raw.")
         r.troubles = ["lab": .clock]
         XCTAssertEqual(r.problem("lab"), "The clock of this device or of lab is wrong.")

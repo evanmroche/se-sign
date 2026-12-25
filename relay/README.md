@@ -13,7 +13,7 @@ troubleshooting are in [../docs/operations.md](../docs/operations.md).
 | Command | What it does |
 |---------|--------------|
 | `agent-sign serve` | The daemon (systemd unit in `deploy/agent-sign.service`, LaunchAgent in `deploy/macos/`) |
-| `agent-sign pair` | Prints a one-time `agentsign://pair` link, the relay's `rk`, and a QR code if `qrencode` is installed. The link works once, for 10 minutes. |
+| `agent-sign pair` | Prints a one-time `agentsign://pair` link and the relay's `rk`. It also shows a code to scan when the package `qrencode` is installed. The link works once, for 10 minutes. |
 | `agent-sign unpair [device]` | Removes one device, or every device with no argument. Its pending requests fail. |
 | `agent-sign devices` | Lists the paired devices: key names, push, pairing time, version, last call, transport key fingerprint, and the last push error. After a restart, the last call shows `<time> or later` until the device calls again. |
 | `agent-sign status` | Prints 3 lines: `pending N` (the requests that wait for a device), the version, and the state of the updates |
@@ -37,40 +37,67 @@ first approval wins. The command prints `agent-sign: signed by <name>`.
 
 ## Build
 
-You need Go 1.26.12. An older Go, from 1.21, downloads that version by itself.
+Any computer with git and Go can build the relay, also the server itself. You need Go 1.26.12. An older Go,
+from 1.21, downloads that version by itself. On Debian 13, `sudo apt install git golang-go` is enough.
+
+From the root of the source:
 
 ```sh
-cd relay
-go vet ./... && go test -race ./...
-deploy/build.sh                  # dist/agent-sign-<release>-<commit>-linux-amd64/
-GOARCH=arm64 deploy/build.sh     # for an ARM server
+relay/deploy/build.sh                  # makes relay/dist/agent-sign-<release>-<commit>-linux-amd64/
+GOARCH=arm64 relay/deploy/build.sh     # for an ARM server
 ```
 
-`deploy/build.sh` refuses a tree with changes, unless `AGENT_SIGN_ALLOW_DIRTY=1`. The release is the
+`build.sh` refuses a tree with changes, unless `AGENT_SIGN_ALLOW_DIRTY=1`. The release is the
 version in the subject of the newest release commit, or `dev`. `AGENT_SIGN_RELEASE` and
 `AGENT_SIGN_COMMIT` set the two by hand. `GOOS=darwin` makes a folder for a Mac. The Linux bundle holds the
 binaries, the units, the updater, `install.sh`, `VERSION`, and `SHA256SUMS`.
 
 ## Install on a Linux server
 
-You need the relay's name, its https URL, the IP address of the reverse proxy, and the user that the
-agent runs as.
+The server needs systemd. The clients use `git`, `ssh-add`, and `ssh-keygen`. `qrencode` is optional: with it,
+`agent-sign pair` shows a code that the iPhone can scan. On Debian or Ubuntu:
+
+```sh
+sudo apt install git openssh-client curl qrencode
+```
+
+Find these four values before you start:
 
 - **Name:** 1 to 32 of `a-z`, `0-9`, and `-`. The name goes into every certificate. After a change
   of the name, each device must pair again.
 - **URL:** `https`, with no path. The relay itself speaks plain HTTP on port 7443, so a reverse
-  proxy must add TLS. The proxy must pass the path unchanged and must not redirect.
+  proxy must add TLS. The proxy must pass the path unchanged and must not redirect. The iPhone must trust
+  its certificate.
+- **Proxy IP:** the address from which the proxy calls the relay. The relay refuses every other address. It
+  is `127.0.0.1` when the proxy runs on the same server.
+- **User:** the account that the agent runs as. It must exist.
 
-1. Copy the bundle to the server and open a shell in that folder.
+With no proxy yet, these two run on the same server. Take one of them:
+
+- **Tailscale:** `sudo tailscale serve --bg --https=443 http://127.0.0.1:7443`. The URL is then
+  `https://<server>.<tailnet>.ts.net`.
+- **Caddy,** for a name of your own that points to the server. Put this into `/etc/caddy/Caddyfile`:
+
+  ```
+  signer.example.com {
+      reverse_proxy 127.0.0.1:7443
+  }
+  ```
+
+Then install:
+
+1. Copy the bundle to the server, for example with `scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:`.
+   Keep only one build in `relay/dist`. Open a shell in the copied folder.
 2. Install. The script checks `SHA256SUMS` first:
 
    ```sh
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
 
-3. Check it: `sudo agent-sign health` prints `ok`.
-4. Turn on push. See "Push" below.
-5. Pair: `sudo agent-sign pair`, then open the link in Agent Sign.
+3. Check it: `sudo agent-sign health` prints `ok`. Then check the way through the proxy:
+   `curl -s https://signer.example.com/v1/requests` must answer `{"error":"unauthorized","protocol":1}`.
+4. Turn on push. See "Push" below. You can also do this later.
+5. Pair: run `sudo agent-sign pair`. On the iPhone, scan the code or open the link. On the Mac, paste the link.
 6. Log in again as the agent user, or restart the service that runs the agent. `install.sh` added
    the user to the group `agent-sign`, and a new group counts only after a new login.
 7. As the agent user, point the clients at the relay:

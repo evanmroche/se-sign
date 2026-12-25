@@ -38,10 +38,9 @@ struct ActiveRow<Label: View>: View {
     var body: some View {
         let row = HStack(spacing: Theme.Space.m) {
             label
-            Image(.opensPage).font(TextRole.note.font()).imageScale(.small).foregroundStyle(Theme.Dot.idle)
+            Icon(.opensPage, .accessory, color: Theme.Dot.idle)
                 .rotationEffect(.degrees(isOpen == true ? 90 : 0))
                 .frame(width: Theme.Desk.chevron - Theme.Space.m)
-                .accessibilityHidden(true)
         }
         .padding(Theme.rowPadding)
         .frame(minHeight: Theme.Size.hitArea)
@@ -133,7 +132,8 @@ struct OpenFact: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Hairline()
+            // It ends where the text and the copy symbols end, as the line between two rows.
+            Hairline().padding(.trailing, Theme.rowPadding.trailing)
             HStack(alignment: .firstTextBaseline, spacing: Theme.Size.labelGap) {
                 Text(verbatim: label).textRole(.row, color: Theme.Ink.secondary).frame(width: Theme.Desk.factLabel, alignment: .leading)
                 VStack(alignment: .leading, spacing: 1) {
@@ -147,20 +147,18 @@ struct OpenFact: View {
                 if copies { CopyButton(value, name: label).padding(.vertical, -Theme.Space.s) }
             }
             .padding(.vertical, Theme.rowPadding.top)
-            .padding(.trailing, copies ? Theme.Space.xs : Theme.rowPadding.trailing)
+            .padding(.trailing, Theme.rowPadding.trailing)
         }
     }
 }
 
 /// What a program on the relay could change, in an open row. There is no bare page here, so it stands in a cut-out.
 struct OpenClaims: View {
-    let relay: String
     let rows: [ClaimRow]
-    @State private var open: Set<String> = []
 
     var body: some View {
         if !rows.isEmpty {
-            ClaimGroup(rows, relay: relay, isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })
+            ReportedDetails(rows)
                 .padding(.vertical, Theme.Space.s)
                 .padding(.horizontal, Theme.Space.m)
                 .background(Theme.cardPage, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
@@ -178,7 +176,7 @@ struct OpenButtons<Actions: View, Destructive: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Hairline()
+            Hairline().padding(.trailing, Theme.rowPadding.trailing)
             HStack(spacing: Theme.Space.s) {
                 actions
                 Spacer(minLength: Theme.Space.s)

@@ -96,6 +96,21 @@ public struct SampleState: Equatable {
     card.git.longsubject both off
     card.git.subjectblank both yes
     card.git.remote both yes
+    card.files.one both yes
+    card.files.kinds both yes
+    card.files.small iphone yes
+    card.files.many both yes
+    card.files.many.open both yes
+    card.files.long both yes
+    card.files.long.open both yes
+    card.files.hostile both yes
+    card.files.first both yes
+    card.files.merge both yes
+    card.files.details both yes
+    card.files.none both yes
+    card.files.toomany both yes
+    card.files.mismatch both yes
+    phase.approved.commitid both no
     card.login.trusted both yes
     card.login.details both yes
     card.login.hostcheck both yes
@@ -118,13 +133,16 @@ public struct SampleState: Equatable {
     card.access.phone.8h.on iphone yes
     card.access.desk mac yes
     card.access.desk.8h mac off
-    card.startedby.agent both yes
-    card.startedby.script both yes
-    card.startedby.shell both yes
-    card.startedby.unknown both yes
-    card.startedby.steps both yes
-    card.startedby.hostile both yes
-    card.startedby.long both yes
+    card.agent.command both yes
+    card.agent.shell both yes
+    card.agent.folder both yes
+    card.agent.long both yes
+    card.agent.details both yes
+    card.agent.hostile both yes
+    card.agent.program both yes
+    card.agent.none both yes
+    card.agent.longname both yes
+    card.agent.steps both no
     card.others both yes
     card.nocaller both yes
     card.more both yes
@@ -245,6 +263,7 @@ public struct SampleState: Equatable {
     home.keymissing iphone no
     home.nokeys iphone no
     home.norelay iphone no
+    home.install iphone no
     home.unpaired iphone no
     home.pushoff.new iphone no
     home.pushoff.denied iphone no
@@ -297,6 +316,7 @@ public struct SampleState: Equatable {
     detail.history.500 iphone no
     detail.history.old iphone no
     detail.history.entry iphone no
+    detail.history.commit iphone no
     detail.unexpected iphone no
     detail.unexpected.login iphone no
     detail.unexpected.git iphone no
@@ -317,7 +337,14 @@ public struct SampleState: Equatable {
     setup.step3 iphone no
     setup.step3.denied iphone no
     setup.done iphone no
+    setup.done.part iphone no
+    setup.done.all iphone no
+    install.keys iphone no
+    install.login iphone no
+    install.git iphone no
+    install.access iphone no
     setup.done.later iphone no
+    setup.paired.first iphone no
     sheet.pair iphone no
     sheet.pair.working iphone no
     sheet.paste iphone no
@@ -329,6 +356,7 @@ public struct SampleState: Equatable {
     pair.oldlink iphone no
     pair.offline iphone no
     pair.identity iphone no
+    pair.notconfirmed iphone no
     pair.full iphone no
     pair.keyheld iphone no
     pair.cannotsave iphone no
@@ -369,6 +397,13 @@ public struct SampleState: Equatable {
     desk.norelay mac no
     desk.norelay.notouchid mac no
     desk.norelay.noenclave mac no
+    desk.norelay.emptyyubikey mac no
+    desk.setup.relay mac no
+    desk.setup.try mac no
+    desk.setup.done mac no
+    desk.setup.skipped mac no
+    desk.setup.again mac no
+    desk.sample.ask mac yes
     desk.sample mac no
     desk.relays.empty mac no
     desk.relay.open mac no
@@ -412,7 +447,7 @@ public struct SampleState: Equatable {
     update.current mac no
     update.notarelease mac no
     update.available mac no
-    update.autooff mac no
+    update.preparing mac no
     update.behind mac no
     update.running mac no
     update.finish mac no
@@ -510,13 +545,14 @@ public struct SampleState: Equatable {
     desk.sheet.ykmake.running mac no
     desk.sheet.ykmake.done mac no
     desk.sheet.ykmake.failed mac no
+    desk.sheet.ykmake.empty mac no
     desk.sheet.ykload mac no
     desk.sheet.ykload.wrong mac no
     desk.sheet.ykload.blocked mac no
     desk.sheet.ykload.done mac no
     menu.ready mac no
     menu.waiting mac no
-    menu.access mac no
+    menu.waitingtrouble mac no
     menu.offline mac no
     menu.norelay mac no
     menu.empty mac no
@@ -524,10 +560,13 @@ public struct SampleState: Equatable {
     menu.updateready mac no
     menu.updating mac no
     menu.updateneeds mac no
+    icons.all both no
     icon.ready mac no
     icon.waiting mac no
     icon.trouble mac no
     icon.setup mac no
+    icon.update mac no
+    menu.update.ready mac no
     demo.list iphone no
     demo.card iphone no
     demo.card.unknown iphone no

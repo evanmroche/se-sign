@@ -104,7 +104,7 @@ struct SettingsPage: View {
             HStack {
                 Text(verbatim: title).textRole(.row)
                 Spacer(minLength: Theme.Space.s)
-                Image(.opensSafari).textRole(.note).accessibilityLabel("Opens in Safari")
+                Icon(.opensSafari, .accessory, color: Theme.Ink.secondary).accessibilityHidden(false).accessibilityLabel("Opens in Safari")
             }
         }
     }

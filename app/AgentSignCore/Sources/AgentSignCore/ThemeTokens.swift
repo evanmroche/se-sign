@@ -1,5 +1,5 @@
-/// The raw values of the look: colors as plain numbers, and the names of the symbols. There is no
-/// SwiftUI here, so the contrast test and other pure code can use them on every platform.
+/// The raw values of the look: colors as plain numbers. There is no SwiftUI here, so the contrast test
+/// and other pure code can use them on every platform.
 /// Screens use `Theme`, never these numbers.
 
 /// One sRGB color, as 0xRRGGBB.
@@ -108,66 +108,4 @@ public enum ThemeTokens {
                                            opacity: .init(light: 0.10, dark: 0.11, increasedContrast: 0.30))
     /// The inner edge of the desk card in the dark look, so that it stands out on a dark terminal.
     public static let cardEdge = TintToken(color: ColorToken(0xF5F5F7), opacity: .init(light: 0, dark: 0.16))
-}
-
-/// Every SF Symbol of the app, by meaning. One symbol has one meaning: the compiler refuses the
-/// same name twice. A wrong name draws nothing and gives no error, so SymbolTests loads each one.
-public enum Symbols: String, CaseIterable, Sendable {
-    // What a request asks for.
-    case login = "terminal"
-    /// A commit, and the key that signs it.
-    case commit = "signature"
-    case tag
-    /// SSH access, and its key.
-    case access = "key.radiowaves.forward"
-
-    // Things.
-    case relay = "server.rack"
-    case trustedHost = "pin"
-    case key
-    case yubiKey = "key.horizontal.fill"
-    case yubiKeyOut = "cable.connector.slash"
-    case touchKey = "hand.tap.fill"
-    case faceID = "faceid"
-    case touchID = "touchid"
-    case mac = "laptopcomputer"
-    case iPhone = "iphone"
-    /// A program on another machine.
-    case program = "macwindow"
-    case password = "ellipsis.rectangle"
-    case camera
-    case pushService = "cloud"
-
-    // Pages and lists.
-    case history = "clock.arrow.circlepath"
-    case requests = "list.bullet"
-    /// The first page of the desk window.
-    case overview = "square.grid.2x2"
-    case notifications = "bell"
-    case timeSensitive = "bell.badge"
-    case update = "arrow.down.to.line"
-    case settings = "gearshape"
-
-    // Results and states. StatusMark draws the last five.
-    case approved = "checkmark.circle.fill"
-    case denied = "minus.circle"
-    case expired = "hourglass"
-    /// The time left, when it is short.
-    case timeLeft = "clock"
-    case unknown = "questionmark.circle"
-    case notice = "exclamationmark.triangle.fill"
-    case danger = "exclamationmark.octagon.fill"
-    case working = "circle.fill"
-    case off = "circle"
-    case checking = "circle.dotted"
-
-    // Controls.
-    case copy = "doc.on.doc"
-    /// Takes the place of `copy` for a moment.
-    case copied = "checkmark"
-    case share = "square.and.arrow.up"
-    case add = "plus"
-    case opensPage = "chevron.right"
-    case unfold = "chevron.down"
-    case opensSafari = "arrow.up.right"
 }

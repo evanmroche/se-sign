@@ -118,6 +118,8 @@ public enum TimeLeft {
 /// them, because Approve waits for it.
 public enum CardFold: Hashable, Sendable {
     case message
+    /// The files that a commit changes.
+    case files
     /// The label of the row.
     case checked(String), claim(String)
 }
@@ -168,6 +170,8 @@ public struct CardState: Equatable, Sendable {
     public var trustedNow = false
     /// The end time in the certificate that was signed.
     public var accessUntil: Date?
+    /// The ID that git gives the commit or tag with this device's signature. It shows after the approval.
+    public var signedID: String?
     /// The footer needs its own `Close`: a panel, or a sheet without one.
     public var canClose = false
     /// With VoiceOver no card closes by itself.
@@ -217,7 +221,7 @@ public struct CheckedRow: Equatable, Codable, Sendable {
 /// review and the state, so the tests see what the owner sees. Views decide nothing.
 public struct CardModel: Equatable {
     public struct Header: Equatable {
-        public var symbol: String
+        public var symbol: Symbols
         public var kind: String
         /// Nil when no paired relay sent the request.
         public var relay: String?
@@ -288,12 +292,15 @@ public struct CardModel: Equatable {
         public var spoken: String
         public var look: Look
         public var isReady: Bool
+        /// The keys that press it while the desk card has the keyboard, for a small sign on it.
+        public var keys: [Key] = []
+        public enum Key: String, Sendable { case esc, enter }
         /// Only on Approve. The view leaves it out when there is no room.
-        public var symbol: String?
+        public var symbol: Symbols?
         /// Fixed, whatever the text says.
         public var identifier: String { "card.\(action.rawValue.lowercased())" }
 
-        init(_ action: Action, _ text: String, _ look: Look = .neutral, spoken: String? = nil, isReady: Bool = true, symbol: String? = nil) {
+        init(_ action: Action, _ text: String, _ look: Look = .neutral, spoken: String? = nil, isReady: Bool = true, symbol: Symbols? = nil) {
             self.action = action
             self.text = text
             self.spoken = spoken ?? text
@@ -305,10 +312,10 @@ public struct CardModel: Equatable {
 
     public struct Result: Equatable {
         /// Nil: the mark of an approval, or a spinner.
-        public var symbol: String?
+        public var symbol: Symbols?
         public var words: Words
 
-        init(symbol: String?, words: Words) {
+        init(symbol: Symbols?, words: Words) {
             self.symbol = symbol
             self.words = words
         }
@@ -321,7 +328,7 @@ public struct CardModel: Equatable {
             case .danger: s = .danger
             default: s = .notice
             }
-            self.init(symbol: s.rawValue, words: words)
+            self.init(symbol: s, words: words)
         }
     }
 
@@ -336,8 +343,6 @@ public struct CardModel: Equatable {
         public var result: Result?
         public var buttons: [Button] = []
         public var link: String?
-        /// The last line of the desk card: the keys that work now.
-        public var keys: String?
         /// What Return does now. Nil: nothing.
         public var returnKey: Button.Action?
         /// Seconds until the card closes by itself. Nil: it stays.
@@ -361,11 +366,11 @@ public struct CardModel: Equatable {
     /// The whole message, one item for each line. The view folds it after `foldedLines`.
     public private(set) var message: [String] = []
     public static let foldedLines = 6
+    /// The files that a commit changes. Nil: nobody knows, and the row `Changes` says so.
+    public private(set) var files: [FileLine]?
     /// The rows to draw now.
     public private(set) var checked: [CheckedRow] = []
     public private(set) var trustLink: String?
-    /// The gray line under a commit or tag.
-    public private(set) var gitLine: String?
     public private(set) var claims: [ClaimRow] = []
     /// The technical text of a refusal or an error, only with details on.
     public private(set) var reason: CheckedRow?
@@ -375,7 +380,7 @@ public struct CardModel: Equatable {
     /// Details are on.
     public private(set) var showsDetails: Bool
     private let opened: Set<CardFold>
-    public private(set) var footer = Footer()
+    public internal(set) var footer = Footer()
     /// The act on one line, for a small panel, a list or a title.
     public private(set) var oneLine: String
 
@@ -383,6 +388,14 @@ public struct CardModel: Equatable {
     public func isOpen(_ f: CardFold) -> Bool { showsDetails || opened.contains(f) }
 
     public var approve: Button? { footer.buttons.first { $0.action == .approve } }
+
+    /// Leaves only what an invented request can do: Deny. No Approve, no key to trust, and no link to the help.
+    mutating func becomeDemo() {
+        footer.buttons.removeAll { $0.action != .deny }
+        footer.link = nil
+        footer.closesAfter = nil
+        trustLink = nil
+    }
 
     /// `review`: nil while the request loads, and for one that nobody can check.
     public init(_ review: Review?, relay: String, state s: CardState, words w: DeviceWords) {
@@ -473,28 +486,28 @@ public struct CardModel: Equatable {
                 let until = clock(s.now.addingTimeInterval(TimeInterval(d)))
                 let long = Danger.access(d) != nil
                 grants.append(.init(seconds: d, isShown: d == picked, act: CardText.act(v, picked: d) ?? [],
-                                    rows: [Self.fromRow(v)].compactMap { $0 } + (long ? [] : Self.grantRows(until: until, relay: relay)),
+                                    rows: [Self.fromRow(v, details: details)].compactMap { $0 } + (long ? [] : Self.grantRows(until: until, relay: relay)),
                                     notice: long ? item(.longAccess(d), until: until) : nil))
             }
         }
         let named = notices.map(\.fact) + grants.filter(\.isShown).compactMap(\.notice?.fact)
         pinnedLine = named.count > 1 ? CardText.warnings(named.count) : named.first
 
-        // A commit has the title "Text that you sign" over its rows, and nobody signs this one.
-        if v.kind != .login, grants.isEmpty { from = Self.fromRow(v) }
+        // A commit has the title "What you sign" over its rows, and nobody signs this one.
+        if v.kind != .login, grants.isEmpty { from = Self.fromRow(v, details: details) }
         let rows = Self.rows(v, s, details: details)
         checked = rows.filter { details || !$0.detail }
         if case .git(let f)? = v.facts {
             message = Self.message(f)
-            gitLine = CardText.gitLine(isTag: f.tag != nil)
+            if case .files(let l) = f.files { files = l }
         }
         if case .login(let f)? = v.facts, f.host == .unknown, v.refusal == nil { trustLink = CardText.trustLink }
-        claims = v.claims.rows(v.kind, relay: v.relayName, showHost: Self.showsClaimedHost(v), details: details)
+        claims = v.claims.rows(v.kind, showHost: Self.showsClaimedHost(v), details: details)
 
         let more = Self.rows(v, s, details: true)
         hasDetails = Self.rows(v, s, details: false).filter { !$0.detail } != more
-            || v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: false) != v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: true)
-            || message.count > Self.foldedLines || act?.subject?.text.isCut == true
+            || v.claims.rows(v.kind, showHost: false, details: false) != v.claims.rows(v.kind, showHost: false, details: true)
+            || message.count > Self.foldedLines || files?.isEmpty == false || act?.subject?.text.isCut == true
             || more.contains { $0.value.isCut } || claims.contains { $0.cut.isCut }
     }
 
@@ -511,8 +524,8 @@ public struct CardModel: Equatable {
     }
 
     /// The device checked the signature of the relay over all of this.
-    static func fromRow(_ v: Review) -> CheckedRow? {
-        v.origin.map { .init("From", $0.text, "Signed with the key of \($0.relay)") }
+    static func fromRow(_ v: Review, details: Bool) -> CheckedRow? {
+        v.origin.map { .init("From", $0.text, details ? "Signed with the key of \($0.relay)" : nil) }
     }
 
     private static func grantRows(until: String, relay: String) -> [CheckedRow] {
@@ -528,7 +541,7 @@ public struct CardModel: Equatable {
     }
 
     private static func rows(_ v: Review, _ s: CardState, details: Bool) -> [CheckedRow] {
-        let from = v.kind == .login ? [fromRow(v)].compactMap { $0 } : []
+        let from = v.kind == .login ? [fromRow(v, details: details)].compactMap { $0 } : []
         switch v.facts {
         case .login(let f)?: return from + loginRows(f, v, s, details: details)
         case .git(let f)?: return gitRows(f)
@@ -563,7 +576,7 @@ public struct CardModel: Equatable {
         }
         out.append(.init("User", f.account, detail: true))
         if !f.namesHostKey, f.pin?.namedHostKey != true {
-            out.append(.init("Host check", "Basic", "This server does not name its key in the login. Agent Sign checked the server’s own proof."))
+            out.append(.init("Host check", "Basic", "This server does not name its key in the login. Agent Sign checked the server’s own proof.", detail: true))
         }
         if f.isCertificate {
             out.append(.init("Certificate", "The server sent one. Agent Sign checked the key in it, not who signed it.", detail: true))
@@ -579,14 +592,24 @@ public struct CardModel: Equatable {
     private static func gitRows(_ f: GitFacts) -> [CheckedRow] {
         var out: [CheckedRow] = []
         if let t = f.tag { out.append(.init("Points to", t.object, mono: true)) }
+        if f.tag == nil, let why = CardText.noFiles(f.files) { out.append(.init("Changes", why)) }
         if let who = f.author { out.append(.init(f.tag == nil ? "Author" : "Tagger", who)) }
-        // The notice has room for a short name only. The whole name must be here to open.
-        if let c = f.otherCommitter, CardText.short(c) != c { out.append(.init("Committer", c)) }
         if f.tag == nil {
-            out.append(f.parents > 1 ? .init("Merge", "\(f.parents) parents")
-                : .init("Merge", "No, \(f.parents) parent\(f.parents == 1 ? "" : "s")", detail: true))
+            // The notice has room for a short name only. The whole name must be here to open.
+            if let c = f.committer { out.append(.init("Committer", c, detail: f.otherCommitter.map { CardText.short($0) == $0 } ?? true)) }
+            switch f.parents {
+            case 0: out.append(.init("Parent", "First commit"))
+            // One parent is normal, so it stands with the details.
+            case 1: out.append(.init("Parent", f.parentIDs[0], mono: true, detail: true))
+            default:
+                out.append(.init("Parent", "\(f.parents) parents, compared with the first"))
+                // A commit can name very many.
+                out += f.parentIDs.prefix(8).enumerated().map { .init("Parent \($0 + 1)", $1, mono: true, detail: true) }
+                if f.parents > 8 { out.append(.init("More", "\(f.parents - 8) more parents", detail: true)) }
+            }
         }
-        if let tree = f.tree { out.append(.init("Tree", String(tree.prefix(10)), mono: true, detail: true)) }
+        if let tree = f.tree { out.append(.init("Tree", tree, mono: true, detail: true)) }
+        out.append(.init("Signed hash", f.signedHash, mono: true, detail: true))
         return out
     }
 
@@ -595,7 +618,7 @@ public struct CardModel: Equatable {
     private func makeFooter(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase, _ w: DeviceWords) -> Footer {
         var f = Footer()
         let until = s.accessUntil.map { CardText.clock($0, locale: s.locale, timeZone: s.timeZone) }
-        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, until: until, w) {
+        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, until: until, signedID: s.signedID, w) {
             // Only an approval draws the mark in place of a symbol.
             let symbol = phase == .approved ? nil : CardText.resultSymbol(phase, w) ?? CardText.symbol(words.tone)
             f.result = .init(symbol: symbol, words: words)
@@ -622,6 +645,7 @@ public struct CardModel: Equatable {
     var toggles: [Switch] { (notices + grants.filter(\.isShown).compactMap(\.notice)).compactMap(\.toggle) }
 
     private func right(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase) -> String? {
+        if s.typing { return CardText.stopTyping }
         if phase == .ready || phase == .notReady {
             if !s.choices.warningsSeen, pinnedLine != nil { return CardText.readWarning }
             if subjectUnread(s) { return v?.kind == .tag ? CardText.readTagName : CardText.readSubject }
@@ -687,23 +711,21 @@ public struct CardModel: Equatable {
     }
 
     private func addKeys(_ f: inout Footer, _ s: CardState, _ phase: RequestPhase) {
-        let keys: CardText.DeskKeys
-        if s.typing, phase.showsTime { f.keys = CardText.stopTyping; return }
+        guard s.hasKeyboard else { return }
+        // What Return is for. The button can still be off.
+        let enter: Button.Action?
         switch phase {
-        case .notReady, .ready:
-            keys = toggles.isEmpty ? .returnAndEsc : .escOnly
-        case .refused, .changed: keys = .refused
-        case .pin(let step): keys = step.hasField ? .pin : .escOnly
-        case .noYubiKey, .signFailed: keys = .escOnly
+        // Return never approves a card with a switch.
+        case .notReady, .ready: enter = toggles.isEmpty ? .approve : nil
+        case .refused, .changed: enter = .deny
+        case .pin(let step): enter = step.hasField ? .unlock : nil
+        case .noYubiKey, .signFailed: enter = nil
         default: return
         }
-        f.keys = CardText.deskKeys(keys, hasKeyboard: s.hasKeyboard)
-        guard s.hasKeyboard else { return }
-        switch keys {
-        case .returnAndEsc: f.returnKey = f.buttons.contains { $0.action == .approve && $0.isReady } ? .approve : nil
-        case .refused: f.returnKey = s.holds ? nil : .deny
-        case .pin: f.returnKey = s.holds ? nil : .unlock
-        case .escOnly: break
+        for i in f.buttons.indices {
+            let action = f.buttons[i].action
+            f.buttons[i].keys = (action == .deny ? [.esc] : []) + (action == enter ? [.enter] : [])
+            if action == enter, f.buttons[i].isReady, !s.holds { f.returnKey = enter }
         }
     }
 }

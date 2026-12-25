@@ -43,9 +43,11 @@ enum PageData {
 
     // MARK: History
 
-    /// The programs from the first one to the one that asked.
-    static func startedBy(_ kind: RequestKind, _ programs: [String]) -> [ClaimRow] {
-        ClaimRow.startedBy(Origin(programs.compactMap { Claim($0) }, for: kind, relay: "build-vm"))
+    /// `programs`: the first one first. `runs`: the command on the server.
+    static func reported(_ programs: String..., runs: String? = nil, repo: String? = nil, host: String? = nil) -> [ClaimRow] {
+        let origin = Origin(programs.compactMap { Claim($0) })
+        return [Claim(runs).map { ClaimRow("Command", $0, mono: true) }, Claim(repo).map { ClaimRow("Repo", $0) }, ClaimRow.agent(origin),
+                Claim(host).map { ClaimRow("Host", $0) }, ClaimRow.steps(origin)].compactMap { $0 }
     }
 
     static func entry(_ minutes: Double, _ act: String, _ result: HistoryEntry.Result, _ kind: RequestKind = .login, relay: String = "build-vm", reason: String? = nil,
@@ -59,17 +61,29 @@ enum PageData {
         (r.act, r.kind, r.reason, r.checked, r.unknownHostKey, r.rk) = (act, kind, reason, checked, unknown, id)
         r.granted = kind == .access ? 3600 : nil
         r.checkedTitle = CardText.checkedTitle(kind, .iPhone)
-        r.claims = claims ?? startedBy(kind, ["claude", "bash", kind == .commit ? "git" : "ssh"])
-        r.from = CheckedRow("From", "ops on \(relay)", "Signed with the key of \(relay)")
+        r.claims = claims ?? (kind == .commit ? reported("zsh", "claude", "bash", "git", repo: "github.com/example/widgets")
+            : reported("zsh", "claude", "bash", "ssh", runs: "systemctl restart nginx"))
+        r.from = CheckedRow("From", "ops on \(relay)")
         e.content = .request(r)
         return e
     }
 
     static let hostKey = "SHA256:Zm3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469"
     static let unknownHost = entry(21, "Log in to an unknown host as root", .denied, checked: [CheckedRow("User", "root"), CheckedRow("Host key", hostKey, mono: true)],
-                                   claims: [ClaimRow("Host", Claim("db-02")!)] + startedBy(.login, ["claude", "bash", "ssh"]), unknown: hostKey)
+                                   claims: reported("zsh", "claude", "bash", "ssh", host: "db-02"), unknown: hostKey)
     static let access = entry(5, "Let build-vm log in to your servers", .approved, .access, checked: [CheckedRow("Where", "Each server that trusts your SSH access key")],
-                              claims: startedBy(.access, ["claude", "bash", "agent-sign-unlock"]))
+                              claims: reported("zsh", "claude", "bash", "agent-sign-unlo"))
+
+    /// With the ID that git gives the signed commit.
+    static let commit: HistoryEntry = {
+        var e = entry(3, "Sign commit “Fix the pod timer drift”", .approved, .commit, checked: [
+            CheckedRow("Changes", "2 files changed"), CheckedRow("Author", "Ada Lovelace <ada@example.com>"),
+        ])
+        guard case .request(var r) = e.content else { return e }
+        r.signedID = "3f9c1e07ab52d64c8810f7e93b0a6d5c24e1f98b"
+        e.content = .request(r)
+        return e
+    }()
 
     static let history = [
         entry(3, "Sign commit “Fix the pod timer drift”", .approved, .commit),
@@ -282,6 +296,9 @@ final class HistorySamples: SampleSet {
             history("detail.history.old", Array(PageData.old)),
             page("detail.history.entry", back: "History") {
                 EntryPage(page: EntryPageModel(PageData.unknownHost, time: PageData.list)!, help: .history, details: "", trust: {})
+            },
+            page("detail.history.commit", back: "History") {
+                EntryPage(page: EntryPageModel(PageData.commit, time: PageData.list)!, help: .history, details: "", trust: nil)
             },
             help("detail.unexpected", PageData.unknownHost),
             help("detail.unexpected.login", PageData.entry(10, "Log in to web-01 as deploy", .approved, checked: [CheckedRow("Host", "web-01")])),

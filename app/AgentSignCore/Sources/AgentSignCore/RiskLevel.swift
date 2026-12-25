@@ -51,6 +51,8 @@ public enum Notice: Equatable {
     case blankSubject
     case strayMarks(Int)
     case remoteNotShown
+    /// The relay sent git objects that do not belong to this commit.
+    case filesDoNotMatch
 
     public var danger: Danger? {
         switch self {
@@ -122,6 +124,7 @@ public enum Notice: Equatable {
         if f.unusualFields.count > maxFields { out.append(.moreFields(f.unusualFields.count - maxFields)) }
         if let c = f.otherCommitter { out.append(.otherCommitter(author: f.author ?? "", committer: c)) }
         if f.strayMarks > 0 { out.append(.strayMarks(f.strayMarks)) }
+        if f.files == .mismatch { out.append(.filesDoNotMatch) }
         if f.remoteHidden { out.append(.remoteNotShown) }
         return out
     }

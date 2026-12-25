@@ -8,7 +8,7 @@ struct ListRow: View {
         case mark(Tone)
         case symbol(Symbols)
         /// By its system name, as the models of a request give it.
-        case symbolName(String)
+        case symbolName(Symbols)
         /// For a row that does something.
         case action(Symbols)
         case none
@@ -25,21 +25,28 @@ struct ListRow: View {
     var opens = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
-            leadView
-            VStack(alignment: .leading, spacing: 1) {
-                NameText(title).textRole(.row, color: isAction ? Theme.Ink.link : nil).fontWeight(isStrong ? .semibold : nil)
-                if let second { NameText(second).textRole(.note) }
-                if size.isAccessibilitySize, let trailing { trailingText(trailing) }
+        HStack(spacing: Theme.Size.leadGap) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
+                leadView
+                words
+                if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             if opens {
-                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
+                // In the middle, as the system draws it.
+                Icon(.opensPage, .accessory, color: Color(uiColor: .tertiaryLabel))
             }
         }
         .contentShape(Rectangle())
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            NameText(title).textRole(.row, color: isAction ? Theme.Ink.link : nil).fontWeight(isStrong ? .semibold : nil)
+            if let second { NameText(second).textRole(.note) }
+            if size.isAccessibilitySize, let trailing { trailingText(trailing) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     private var isAction: Bool { if case .action = lead { return true } else { return false } }
@@ -51,15 +58,11 @@ struct ListRow: View {
     @ViewBuilder private var leadView: some View {
         switch lead {
         case .mark(let tone): if let level = StatusMark.Level(tone) { StatusMark(level) } else { Color.clear.frame(width: column, height: 1) }
-        case .symbol(let s): symbol(s.rawValue, Theme.Ink.secondary)
-        case .symbolName(let s): symbol(s, Theme.Ink.secondary)
-        case .action(let s): symbol(s.rawValue, Theme.Ink.link)
+        case .symbol(let s): Icon(s, .row, color: Theme.Ink.secondary)
+        case .symbolName(let s): Icon(s, .row, color: Theme.Ink.secondary)
+        case .action(let s): Icon(s, .row, color: Theme.Ink.link)
         case .none: EmptyView()
         }
-    }
-
-    private func symbol(_ s: String, _ color: Color) -> some View {
-        Image(systemName: s).textRole(.value, color: color).fontWeight(.medium).frame(width: column).accessibilityHidden(true)
     }
 }
 

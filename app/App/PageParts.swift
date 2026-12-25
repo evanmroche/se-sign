@@ -108,7 +108,7 @@ struct FactLineRow: View {
     @ViewBuilder private var value: some View {
         let ink = fact.isBad ? Theme.Ink.danger : Theme.Ink.secondary
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
-            if fact.isBad { Image(.danger).textRole(.value, color: Theme.Dot.danger) }
+            if fact.isBad { Icon(.danger, .text, color: Theme.Dot.danger) }
             if fact.mono, fact.value.count > 32, !fact.value.contains(" ") {
                 MachineText(fact.value).foregroundStyle(ink)
             } else {
@@ -158,10 +158,9 @@ struct StateRow: View {
 /// `Reported details` between the groups, on the bare page and beside its rule.
 struct ClaimsSection: View {
     let claims: [ClaimRow]
-    let relay: String
 
     var body: some View {
-        BareSection { ClaimGroup(claims, relay: relay, isOpen: { _ in true }) }
+        BareSection { ReportedDetails(claims) }
     }
 }
 

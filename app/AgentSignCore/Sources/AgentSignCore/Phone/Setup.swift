@@ -40,15 +40,15 @@ public struct SetupModel: Equatable {
     /// Nil: nothing is left, so the last screen shows.
     public var current: SetupStep? { steps.first { $0.state == .now }?.step }
 
-    public static let keysText = "Keys are made on this iPhone and never leave it."
+    public static let keysText = "Your yes is signed with a key. Keys never leave this iPhone."
     public static let keys = PhoneKey.defaults.map { Key(name: $0.label, use: use($0.kind)) }
 
     /// What a kind of key is for.
     public static func use(_ kind: KeyKind?) -> String {
         switch kind {
-        case .login?, nil: return "Log in to servers"
-        case .git?: return "Sign commits and tags"
-        case .sshCA?: return "Let a relay log in for a time you pick"
+        case .login?, nil: return "Log in to your servers"
+        case .git?: return "Sign your commits and tags"
+        case .sshCA?: return "Let your server log in to others for a time you pick"
         }
     }
 

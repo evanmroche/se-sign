@@ -47,7 +47,11 @@ public struct GitSignatureCheck: RequestCheck {
             // Normal after a rebase or a cherry-pick of someone else's commit.
             otherCommitter: committer == author ? nil : committer.map(ShownText.oneLine),
             tree: obj.headers["tree"]?.first,
-            parents: obj.headers["parent"]?.count ?? 0,
+            parentIDs: obj.headers["parent"] ?? [],
+            // Its SHA-512 is the one in the data to sign.
+            files: FileList.of(payload, hash: sig.hash, objects: r.objects),
+            committer: committer.map(ShownText.oneLine),
+            signedHash: sig.hash.hex,
             unusualFields: obj.headers.filter { !GitObject.fixedHeaders.contains($0.key) }.sorted { $0.key < $1.key }
                 .map { .init(name: ShownText.clean($0.key, max: 64), count: $0.value.count) },
             strayMarks: ShownText.straySelectors(text),

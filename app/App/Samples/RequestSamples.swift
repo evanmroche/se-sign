@@ -21,9 +21,8 @@ final class RequestSamples: SampleSet {
                     .background(Theme.Fill.neutral)
             },
             Sample("banner.unpairedtap", ends: ["Close"]) {
-                let model = AppModel()
-                model.sayNotPaired()
-                return HomeView().environmentObject(model)
+                NavigationStack { HomePage(home: SampleHome.home()) }.tint(Theme.Ink.link)
+                    .sheet(isPresented: .constant(true)) { FitSheet { NoticePage(words: PhoneText.notPaired, button: "Pair a relay…", run: {}, close: {}) } }
             },
             trust("sheet.trust", ends: ["db-02"]),
             trust("sheet.trust.typed", typed: "db-02", ends: ["no warning"]),

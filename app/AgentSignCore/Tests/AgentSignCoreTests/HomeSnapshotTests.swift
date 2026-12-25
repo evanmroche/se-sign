@@ -62,8 +62,8 @@ final class HomeSnapshotTests: XCTestCase {
             ("home.nobanners", "Ready while open", .showRelay(rk: nil), { for i in $0.relays.indices { $0.relays[i].banners = .off } }),
             ("home.waiting1", "1 request waits", nil, { $0.waiting = [Self.waiting()] }),
             ("home.waiting3", "3 requests wait", nil, { $0.waiting = [Self.waiting(), Self.waiting("b"), Self.waiting("c")] }),
-            ("home.testends", "Opens until about 29 Jan 2027", .openTestFlight, { $0.app = AppLife(version: "1.4.0", ends: Self.now + 14 * Self.day) }),
-            ("home.profile", "Opens only until 18 Jan 2027", .showVersions, {
+            ("home.testends", "Opens until about 29\u{A0}Jan\u{A0}2027", .openTestFlight, { $0.app = AppLife(version: "1.4.0", ends: Self.now + 14 * Self.day) }),
+            ("home.profile", "Opens only until 18\u{A0}Jan\u{A0}2027", .showVersions, {
                 $0.app = AppLife(version: "1.4.0", channel: .xcode, ends: Self.now + 3 * Self.day, began: Self.now - 4 * Self.day)
             }),
             ("home.keysstale", "build-vm has an old key list", .sendKeys(rk: Self.relay("build-vm").id), first {
@@ -85,7 +85,7 @@ final class HomeSnapshotTests: XCTestCase {
             ("home.updateapp.appstore", "Update this app", .openAppStore, { $0.app = AppLife(version: "1.4.0", channel: .appstore) }),
             ("home.unpaired", "Pair build-vm again", .pair, first { $0.fault = Self.unpaired }),
             ("home.norelay", "Pair a relay", .pair, { $0.relays = [] }),
-            ("home.keymissing", "A key is missing", .makeKeys, { $0.keys.transport = nil }),
+            ("home.keymissing", "The connection key is missing", .makeKeys, { $0.keys.transport = nil }),
             ("home.nokeys", "A key is missing", .makeKeys, { $0.keys = PhoneKeys() }),
             ("home.unsafekey", "A key is not protected", .showKey("git"), {
                 $0.keys = Self.good
@@ -124,14 +124,14 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(text { $0.keys.signing[1].protection?.canBeCopied = true },
                        "The Git signing key can be copied out of this iPhone. Delete it and make a new one.")
         XCTAssertEqual(text { $0.relays[0].fault = Self.unpaired },
-                       "build-vm no longer knows this iPhone. It was removed there, or the clock of one of them is wrong.")
+                       "build-vm no longer knows this iPhone.")
         XCTAssertEqual(text { $0.relays[0].fault = Self.away }, "Is Tailscale or the VPN on? Is build-vm awake?")
         // An answer that is not a network error says why.
         XCTAssertEqual(text { $0.relays[0].fault = Self.fault("x", unsigned: true, status: 200) }, "The answer is not from build-vm.")
         XCTAssertEqual(text { $0.relays[0].fault = Self.fault("x", unsigned: true, status: 502) }, "build-vm is not answering behind its proxy.")
         for i in 0..<2 {
             XCTAssertEqual(text { h in for j in h.relays.indices { h.relays[j].banners = i == 0 ? .notPossible : .notAsked } },
-                           ["No relay can send banners to this iPhone.", "Banners are off for all relays."][i] + " Keep this app open while your agent works.")
+                           ["No relay can send banners.", "Banners are off."][i] + " Keep this app open while your agent works.")
         }
         XCTAssertEqual(text {
             $0.relays[0].relay.keysStale = true
@@ -163,13 +163,6 @@ final class HomeSnapshotTests: XCTestCase {
             $0.waiting = [Self.waiting()]
             $0.waiting[0].end = .init(.expired, at: Self.now)
         }, "home.ready")
-    }
-
-    func testTheSecondLine() {
-        XCTAssertEqual(Self.ready().statusLine, "Ann’s iPhone, 2 relays")
-        XCTAssertEqual(Self.ready { $0.relays = [Self.relay("vm")] }.statusLine, "Ann’s iPhone, 1 relay")
-        XCTAssertEqual(Self.ready { $0.relays[0].fault = Self.away }.statusLine, "Ann’s iPhone, 1 of 2 relays")
-        XCTAssertEqual(Self.ready { $0.relays = [] }.statusLine, "Ann’s iPhone, no relays")
     }
 
     /// Before the first unlock after a restart, the keychain cannot be read. That is no missing key.
@@ -206,6 +199,22 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertNil(setup(.off, .denied)?.current, "no banners, so the answer of iOS does not matter")
         XCTAssertEqual(setup(.off, .denied)?.noticesDenied, false)
         XCTAssertNil(setup(.on, nil)?.current)
+    }
+
+    /// The connection key has no row, so the status names it.
+    func testAMissingConnectionKeyHasItsName() {
+        let h = Self.ready { $0.keys.transport = nil }
+        XCTAssertEqual(h.status.title, "The connection key is missing")
+        XCTAssertEqual(h.status.buttons.map(\.action), [.makeKeys])
+        XCTAssertNil(h.keyRows.first { $0.text != nil })
+    }
+
+    /// The row stays until the owner says that each key is installed. A key that is gone does not count.
+    func testTheKeysToInstall() {
+        XCTAssertNil(Self.ready().installText)
+        XCTAssertEqual(Self.ready { $0.keysToInstall = ["login", "git"] }.installText, "2 keys are not installed yet")
+        XCTAssertEqual(Self.ready { $0.keysToInstall = ["login", "login-old"] }.installText, "1 key is not installed yet")
+        XCTAssertNil(Self.ready { ($0.keysToInstall, $0.keyReading) = (["login"], .failed) }.installText)
     }
 
     func testASetupWithNoRelayHasNoLastScreen() {
@@ -310,7 +319,7 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(text { $0.fault = Self.away }, "Cannot reach. Last answer 07:59")
         XCTAssertEqual(text { ($0.fault, $0.lastAnswer) = (Self.away, Self.now - Self.day) }, "Cannot reach. Last answer 14 Jan 2027, 08:00")
         XCTAssertEqual(text { ($0.fault, $0.lastAnswer) = (Self.away, nil) }, "Cannot reach. Never answered")
-        XCTAssertEqual(text { $0.relay.keysStale = true }, "Has an old key list. Agent Sign sends it again.")
+        XCTAssertEqual(text { $0.relay.keysStale = true }, "Has an old key list")
         XCTAssertEqual(text { $0.fault = Self.unpaired }, "Does not know this iPhone. Pair it again.")
         XCTAssertEqual(text { $0.fault = Self.fault("x", unsigned: true, status: 200) }, "The answer is not from vm.")
         XCTAssertEqual(text { $0.status = RelayStatus(version: "2", commit: "", protocolNumber: 99) }, "Runs a newer Agent Sign. Update this app.")

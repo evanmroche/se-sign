@@ -8,7 +8,6 @@ final class DeviceCardSamples: SampleSet {
     override var samples: [Sample] {
         [
             .card("phase.faceid.canceled") { SampleCard(R.commit(), left: 26) },
-            .card("refused.unpaired", ends: ["Open Agent Sign"]) { SampleCard(nil, .notPaired) },
         ]
     }
 }

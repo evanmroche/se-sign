@@ -21,35 +21,29 @@ public struct ServerSetup {
     public let pages: [Page]
     public func page(_ t: Topic) -> Page { pages.first { $0.topic == t }! }
 
-    /// `relay`: the name of a paired relay, for the certificate. `keys`: the public key lines, by kind.
-    /// `source`: where the source of Agent Sign is. Without them, the pages show the examples of the guides.
-    public init(relay: String? = nil, keys: [KeyKind: String] = [:], source: URL? = nil) {
-        let name = relay ?? "build-vm"
-        func key(_ k: KeyKind, _ comment: String) -> String { keys[k] ?? "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-\(comment)" }
-        let build = source.map { [HelpStep.Command("git clone \($0.absoluteString)", "Get the source:"), .init("relay/deploy/build.sh", "Then, in its folder:")] }
-            ?? [.init("relay/deploy/build.sh")]
-        var first = HelpStep("Build it", "On a computer with Go, in the folder of the Agent Sign source.")
-        first.commands = build
+    /// `relay`: the name of a paired relay. `accessKey`: the public key line of the SSH access key. Nil: the
+    /// examples of the guides.
+    public init(relay: String? = nil, accessKey: String? = nil) {
         pages = [
             Page(topic: .relay, title: "Install the relay", use: "The program on your server that sends requests", steps: [
-                first,
+                HelpStep("Build it", "On a computer with Go. For an ARM server, set GOARCH=arm64.",
+                         .init("git clone https://github.com/evanmroche/agent-sign.git"), .init("cd agent-sign"), .init("relay/deploy/build.sh")),
                 HelpStep("Copy it to the server", nil, .init("scp -r relay/dist/agent-sign-*-linux-amd64 build-vm:")),
-                HelpStep("On the server, install it", "In the copied folder. Put your own values into the command.",
-                         .init("sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent"),
-                         values: ["build-vm": "a name for the relay", "https://signer.example.com": "its address, which this iPhone can reach",
-                                  "10.0.0.2": "the IP address of your reverse proxy", "agent": "the user that the agent runs as"]),
+                HelpStep("On the server, install it", nil, .init("sudo apt install git openssh-client curl qrencode", "On Debian or Ubuntu, get the tools:"),
+                         .init("sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent", "In the copied folder, with your own values:"),
+                         values: ["build-vm": "a name for the relay", "https://signer.example.com": "its https address, which this iPhone can reach",
+                                  "10.0.0.2": "the IP address of your proxy, or 127.0.0.1 on the same server", "agent": "the user that the agent runs as"]),
                 HelpStep("Check it, then pair", nil, .init("sudo agent-sign health", "This prints ok:"), .init("sudo agent-sign pair", "Then scan the code that this shows:")),
             ]),
             Page(topic: .keys, title: "Login key and git key", use: "Log in to servers, sign commits", steps: [
-                HelpStep("On each server, add the login key", "Add this line to ~/.ssh/authorized_keys of the user that you log in as.", .init(key(.login, "login"))),
-                HelpStep("On GitHub, add the git key", "In Settings, SSH and GPG keys, as a signing key.", .init(key(.git, "git"))),
+                Self.installKeys,
                 HelpStep("On the relay, connect the agent", "Log in again as the user of the agent first.",
                          .init("export SSH_AUTH_SOCK=/run/agent-sign/agent.sock"), .init("agent-sign-git-setup")),
                 HelpStep("Try it", "In a repo that you do not need. The request comes to this iPhone.", .init("git commit --allow-empty -S -m \"Test\"")),
             ]),
             Page(topic: .access, title: "SSH access", use: "Let an agent log in for a time that you pick", steps: [
                 HelpStep("On the server, trust the access key", "Add this line to ~/.ssh/authorized_keys of the user that the agent logs in as.",
-                         .init("cert-authority,principals=\"agent-sign-\(name)\",from=\"10.0.0.30\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding \(key(.sshCA, "ca"))"),
+                         .init(Self.trustLine(relay: relay, key: accessKey)),
                          values: ["10.0.0.30": "the IP address of the relay"]),
                 HelpStep("On the relay, install the helper", "As root, in the folder contrib of the source. Then set HostName in 50-agent-sign.conf to the server.",
                          .init("install -m 0755 vm/agent-sign-unlock vm/agent-sign-lock /usr/local/bin/"),
@@ -61,5 +55,14 @@ public struct ServerSetup {
                 HelpStep("Try it", "As the user of the agent. Approve on this iPhone, then log in.", .init("agent-sign-unlock"), .init("ssh server")),
             ]),
         ]
+    }
+
+    /// The app has a page with the steps for each key.
+    public static let installKeys = HelpStep("Install your keys", "On each server, and on GitHub.")
+
+    /// The line that lets a server accept the certificates of a relay. Its address is an example.
+    public static func trustLine(relay: String?, key: String?) -> String {
+        "cert-authority,principals=\"agent-sign-\(relay ?? "build-vm")\",from=\"10.0.0.30\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding "
+            + (key ?? "ecdsa-sha2-nistp256 AAAA... iphone-agent-sign-ca")
     }
 }

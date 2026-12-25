@@ -4,6 +4,7 @@ import SwiftUI
 /// A command that the owner types on another machine, on a line of its own. The copied text is
 /// one line, whatever the breaks here.
 public struct CommandRow: View {
+    @Environment(\.dynamicTypeSize) private var size
     /// The width of the text, and of ten letters. Each letter is as wide as the others.
     @State private var width: CGFloat = 0
     @State private var ten: CGFloat = 0
@@ -18,7 +19,9 @@ public struct CommandRow: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
+        // In large text the command needs the whole width.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: Theme.Space.s))
+        layout {
             Text(verbatim: Self.drawn(command, longest: width > 0 && ten > 0 ? Int(width / ten * 10 + 0.01) : 28))
                 .accessibilityLabel(Text(verbatim: command))
                 .textRole(.value, mono: true)

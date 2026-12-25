@@ -126,7 +126,7 @@ func TestServeProcess(t *testing.T) {
 		}
 		pub, _ := base64.RawURLEncoding.DecodeString(link.Query().Get("key"))
 		sum := sha256.Sum256(pub)
-		if want := fmt.Sprintf("rk is %x.", sum[:8]); !strings.Contains(string(out), want) {
+		if want := fmt.Sprintf("Relay ID (rk): %x\n", sum[:8]); !strings.Contains(string(out), want) {
 			t.Fatalf("pair: no %q in %q", want, out)
 		}
 	}

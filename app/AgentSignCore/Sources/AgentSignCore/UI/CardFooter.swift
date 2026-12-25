@@ -23,14 +23,16 @@ public struct CardButton: View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         Button(action: action) {
             HStack(spacing: Theme.Space.s) {
-                if showsSymbol, let s = button.symbol { Image(systemName: s).fontWeight(.medium).accessibilityHidden(true) }
+                if showsSymbol, let s = button.symbol { Icon(s, .button) }
                 Text(verbatim: button.text).multilineTextAlignment(.center)
             }
             .textRole(.button, color: ink)
-            .padding(.horizontal, Theme.Space.m)
+            // The room of the sign is there on both sides from the start, so the text never moves.
+            .padding(.horizontal, mayHaveKey ? Theme.Size.keyRoom : Theme.Space.m)
             .padding(.vertical, Theme.Space.s)
             .frame(maxWidth: .infinity, minHeight: Theme.Size.button)
             .background(fill, in: shape)
+            .overlay(alignment: .trailing) { signs }
             .overlay {
                 if button.look == .outline {
                     shape.strokeBorder(Theme.controlBorder, lineWidth: 1.5)
@@ -49,7 +51,28 @@ public struct CardButton: View {
         #endif
         .modifier(FocusRing(isOn: isFocused, radius: Theme.Radius.control))
         .accessibilityLabel(Text(verbatim: button.spoken))
+        .accessibilityHint(Text(verbatim: CardText.keyHint(button.keys)))
         .accessibilityIdentifier(identifier)
+    }
+
+    private var mayHaveKey: Bool {
+        #if os(macOS)
+        return [.deny, .approve, .unlock].contains(button.action)
+        #else
+        return false
+        #endif
+    }
+
+    /// The keys that press this button now: small, and in the color of its text.
+    @ViewBuilder private var signs: some View {
+        if !button.keys.isEmpty {
+            HStack(spacing: Theme.Space.s) {
+                ForEach(button.keys, id: \.self) { Text(verbatim: $0 == .esc ? "esc" : "\u{21A9}\u{FE0E}") }
+            }
+            .textRole(.note, color: ink)
+            .padding(.trailing, Theme.Space.s)
+            .accessibilityHidden(true)
+        }
     }
 
     private var ink: Color {
@@ -76,19 +99,18 @@ public struct CardFooter<Extra: View>: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.lessMotion) private var lessMotion
     private let footer: CardModel.Footer
-    /// A small panel has no line for the keys.
-    private let isSmall: Bool
     private let focused: CardControl?
     /// A gray line under the buttons of the iPhone.
     private let note: String?
     private let extra: Extra
     private let press: (CardModel.Button.Action) -> Void
     private let openLink: () -> Void
+    /// Buttons that stand after those of the model. Only the demo has some.
+    private var others: [AnyView] = []
 
-    public init(_ footer: CardModel.Footer, isSmall: Bool = false, focused: CardControl? = nil, note: String? = nil,
+    public init(_ footer: CardModel.Footer, focused: CardControl? = nil, note: String? = nil,
                 press: @escaping (CardModel.Button.Action) -> Void, openLink: @escaping () -> Void, @ViewBuilder extra: () -> Extra) {
         self.footer = footer
-        self.isSmall = isSmall
         self.focused = focused
         self.note = note
         self.press = press
@@ -96,31 +118,25 @@ public struct CardFooter<Extra: View>: View {
         self.extra = extra()
     }
 
+    func with(_ others: [AnyView]) -> Self {
+        var f = self
+        f.others = others
+        return f
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             Hairline()
             ZStack(alignment: .top) {
                 if footer.time == nil { smallest.hidden() }
-                VStack(spacing: 0) {
-                    content
-                    if let keys = footer.keys, hasKeys { lastLine(keys) }
-                }
-                .id(footer.result?.words.fact ?? "")
-                .transition(.opacity)
+                content
+                    .id(footer.result?.words.fact ?? "")
+                    .transition(.opacity)
             }
             .frame(minHeight: Theme.Size.footerMin, alignment: .top)
             if let note { lastLine(note) }
         }
         .animation(.easeInOut(duration: 0.2), value: footer.result?.words.fact)
-    }
-
-    /// The full card of the Mac has room for the line also when it is empty.
-    private var hasKeys: Bool {
-        #if os(macOS)
-        !isSmall
-        #else
-        false
-        #endif
     }
 
     private func lastLine(_ s: String) -> some View {
@@ -132,7 +148,7 @@ public struct CardFooter<Extra: View>: View {
             .padding(.top, Theme.Space.s)
     }
 
-    /// The room of the time line, the two buttons, and the line for the keys.
+    /// The room of the time line, and the two buttons.
     private var smallest: some View {
         VStack(spacing: 0) {
             timeLine("0 s left").padding(.top, Theme.Space.m)
@@ -143,7 +159,6 @@ public struct CardFooter<Extra: View>: View {
             }
             .dynamicTypeSize(Theme.TextLimit.button)
             .padding(.top, Theme.Size.buttonGap)
-            if hasKeys { lastLine(" ") }
         }
     }
 
@@ -165,7 +180,7 @@ public struct CardFooter<Extra: View>: View {
                 }
             }
             extra
-            if !footer.buttons.isEmpty {
+            if !footer.buttons.isEmpty || !others.isEmpty {
                 buttons.padding(.top, footer.result == nil ? Theme.Size.buttonGap : Theme.Space.m)
             }
         }
@@ -193,7 +208,7 @@ public struct CardFooter<Extra: View>: View {
     private func timeText(_ time: String) -> some View {
         HStack(spacing: Theme.Space.xs) {
             // Never red: a hurry is not a danger.
-            if footer.isShort { Image(.timeLeft).accessibilityHidden(true) }
+            if footer.isShort { Icon(.timeLeft, .text) }
             Text(verbatim: time).monospacedDigit()
         }
         .textRole(.value, color: footer.isShort ? Theme.Ink.primary : Theme.Ink.secondary)
@@ -231,7 +246,7 @@ public struct CardFooter<Extra: View>: View {
     private func row(symbols: Bool) -> some View {
         #if os(iOS)
         // Deny has a fixed width beside Approve, so Approve has room for its text.
-        let narrow = footer.buttons.last?.action == .approve
+        let narrow = footer.buttons.last?.action == .approve || (!footer.buttons.isEmpty && !others.isEmpty)
         #else
         let narrow = false
         #endif
@@ -240,12 +255,14 @@ public struct CardFooter<Extra: View>: View {
             ForEach(footer.buttons, id: \.identifier) { b in
                 one(b, symbol: symbols).modifier(DenyWidth(isOn: narrow && b.action == .deny))
             }
+            ForEach(others.indices, id: \.self) { others[$0] }
         }
     }
 
     private var stacked: some View {
         VStack(spacing: Theme.Space.s) {
             ForEach(footer.buttons, id: \.identifier) { one($0, symbol: false) }
+            ForEach(others.indices, id: \.self) { others[$0] }
         }
     }
 

@@ -70,9 +70,10 @@ extension CardModel {
         out += times.filter(\.isEnabled).map { .time($0.seconds) }
         out += grants.filter(\.isShown).compactMap(\.notice?.toggle).filter(\.isEnabled).map { .toggle($0.danger) }
         if message.count > Self.foldedLines, !isOpen(.message) { out.append(.fold(.message)) }
+        if (files?.count ?? 0) > ChangedFilesView.folded, !isOpen(.files) { out.append(.fold(.files)) }
         out += checked.filter { $0.value.isCut && !isOpen(.checked($0.label)) }.map { .fold(.checked($0.label)) }
         if trustLink != nil { out.append(.trust) }
-        out += claims.filter { $0.cut.isCut && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
+        out += claims.filter { ($0.isCommand ? $0.value.text.count > 150 : $0.cut.isCut) && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
         if hasDetails { out.append(.details) }
         if footer.link != nil { out.append(.unexpected) }
         return out + footer.buttons.filter(\.isReady).map { .button($0.action) }
@@ -102,6 +103,7 @@ public struct ApprovalCardView<Extra: View>: View {
     private let note: String?
     private let actions: CardActions
     private let extra: Extra
+    private var demo: DemoLook?
 
     /// `isSmall`: the small panel of the Mac (`RequestPhase.usesSmallPanel`).
     /// `space`: the most height that the card may have. It is only as high as it needs to be.
@@ -122,11 +124,14 @@ public struct ApprovalCardView<Extra: View>: View {
     public var body: some View {
         CardStack(space: space) {
             VStack(alignment: .leading, spacing: 0) {
-                header
-                    .padding(.horizontal, Theme.Size.cardPadding)
-                    .padding(.top, Theme.Size.cardPadding)
-                    .padding(.bottom, Theme.Size.headerToAct)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.header = $0 }
+                VStack(spacing: 0) {
+                    if demo != nil { DemoBand() }
+                    header
+                        .padding(.horizontal, Theme.Size.cardPadding)
+                        .padding(.top, demo == nil ? Theme.Size.cardPadding : Theme.Space.m)
+                        .padding(.bottom, Theme.Size.headerToAct)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.header = $0 }
                 if isCompact { pinned }
             }
             if isSmall {
@@ -141,7 +146,8 @@ public struct ApprovalCardView<Extra: View>: View {
                 if isCompact || hasMiddle { scrollingPart.layoutValue(key: CardStack.Scrolls.self, value: true) }
                 if !hasMiddle, !isCompact, hasTop { Color.clear.frame(height: Theme.Space.l) }
             }
-            CardFooter(model.footer, isSmall: isSmall, focused: focused, note: note, press: actions.press, openLink: actions.unexpected) { extra }
+            CardFooter(model.footer, focused: focused, note: note, press: actions.press, openLink: actions.unexpected) { extra }
+                .with(demo?.buttons ?? [])
                 .padding(.horizontal, Theme.Size.cardPadding)
                 .padding(.bottom, Theme.Size.cardPadding)
                 .accessibilityFocused($spokenFocus, equals: .footer)
@@ -200,7 +206,7 @@ public struct ApprovalCardView<Extra: View>: View {
 
     private var header: some View {
         let kind = HStack(spacing: Theme.Space.s) {
-            Image(systemName: model.header.symbol).textRole(.kind, color: Theme.Ink.secondary).fontWeight(.medium)
+            Icon(model.header.symbol, .cardHeader, color: Theme.Ink.secondary)
             Text(verbatim: model.header.kind).textRole(.kind)
         }
         return ViewThatFits(in: .horizontal) {
@@ -217,11 +223,11 @@ public struct ApprovalCardView<Extra: View>: View {
         }
         .dynamicTypeSize(Theme.TextLimit.header)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: model.header.spoken))
+        .accessibilityLabel(Text(verbatim: demo == nil ? model.header.spoken : "\(model.header.kind), Demo"))
     }
 
     @ViewBuilder private var relay: some View {
-        if let name = model.header.relay { Text(verbatim: Theme.drawnName(name)).textRole(.groupHeader) }
+        if let name = demo == nil ? model.header.relay : "Demo" { Text(verbatim: Theme.drawnName(name)).textRole(.groupHeader) }
     }
 
     private var hasTop: Bool { model.act != nil || !model.notices.isEmpty || !model.times.isEmpty }
@@ -265,7 +271,7 @@ public struct ApprovalCardView<Extra: View>: View {
             ForEach(lines.indices, id: \.self) { NameText(lines[$0]).textRole(.act) }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: lines.joined(separator: " ")))
+        .accessibilityLabel(Text(verbatim: (demo == nil ? "" : "Demo. ") + lines.joined(separator: " ")))
         .accessibilityAddTraits(.isHeader)
         .accessibilityFocused($spokenFocus, equals: .act)
     }
@@ -289,7 +295,7 @@ public struct ApprovalCardView<Extra: View>: View {
         return s
     }
 
-    private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil || model.gitLine != nil }
+    private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil }
     private var hasMiddle: Bool { openedSubject != nil || model.from != nil || hasChecked || model.reason != nil || !model.claims.isEmpty || model.hasDetails }
 
     private var scrollingPart: some View {
@@ -298,16 +304,17 @@ public struct ApprovalCardView<Extra: View>: View {
                 VStack(alignment: .leading, spacing: Theme.Size.blockGap) {
                     if isCompact { top }
                     if let s = openedSubject { subject(s) }
+                    if hasChecked { checked }
+                    // In a commit the text and the files come first.
                     if let from = model.from {
                         VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
                             GroupHeader(model.fromTitle)
                             FactGroup([from])
                         }
                     }
-                    if hasChecked { checked }
                     if let reason = model.reason { FactGroup([reason], isOpen: { _ in true }) }
                     if !model.claims.isEmpty {
-                        ClaimGroup(model.claims, relay: model.header.relay ?? "", focused: focused,
+                        ClaimGroup(model.claims, focused: focused,
                                    isOpen: { model.isOpen(.claim($0.label)) }, showAll: { actions.open(.claim($0.label)) })
                     }
                     if model.hasDetails {
@@ -338,11 +345,13 @@ public struct ApprovalCardView<Extra: View>: View {
                 if !model.message.isEmpty {
                     MessageBlock(model.message, isOpen: model.isOpen(.message), isFocused: focused == .fold(.message)) { actions.open(.message) }
                 }
+                if let files = model.files {
+                    ChangedFilesView(files, isOpen: model.isOpen(.files), isFocused: focused == .fold(.files)) { actions.open(.files) }
+                }
                 if !model.checked.isEmpty || model.trustLink != nil {
                     FactGroup(model.checked, link: model.trustLink, focused: focused, isOpen: { model.isOpen(.checked($0.label)) },
                               showAll: { actions.open(.checked($0.label)) }, openLink: actions.trust)
                 }
-                if let line = model.gitLine { NameText(line).textRole(.note) }
             }
         }
     }
@@ -352,6 +361,12 @@ extension ApprovalCardView where Extra == EmptyView {
     public init(_ model: CardModel, isSmall: Bool = false, space: CGFloat = .infinity, focused: CardControl? = nil, note: String? = nil,
                 actions: CardActions) {
         self.init(model, isSmall: isSmall, space: space, focused: focused, note: note, actions: actions) { EmptyView() }
+    }
+
+    /// The card of the demo, with its band.
+    init(_ model: CardModel, look: DemoLook, space: CGFloat, actions: CardActions) {
+        self.init(model, space: space, actions: actions)
+        demo = look
     }
 }
 
@@ -413,6 +428,19 @@ struct CardStack: Layout {
             view.place(at: CGPoint(x: bounds.minX, y: y), proposal: .init(width: bounds.width, height: height))
             y += height
         }
+    }
+}
+
+/// Gives the first view the room that there is, and the second one the height that the first wants.
+struct WantedHeight: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(proposal)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
+        let wanted = subviews[0].sizeThatFits(.init(width: bounds.width, height: nil)).height
+        subviews[1].place(at: bounds.origin, proposal: .init(width: 0, height: wanted))
     }
 }
 

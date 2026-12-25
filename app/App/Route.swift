@@ -23,6 +23,8 @@ enum Route: Hashable {
     case failingBanners(String)
     /// Every relay and its banners.
     case relays
+    /// The keys that the owner puts on the servers and on GitHub, and the steps for one of them, by its raw name.
+    case installKeys, installKey(String)
 
     /// The request that the owner did not expect.
     enum Unexpected: Hashable {
@@ -52,6 +54,8 @@ struct RoutePage: View {
         case .serverSetup: ServerSetupView()
         case .serverPage(let topic): ServerPageView(topic: topic)
         case .failingBanners(let rk): FailingBannersView(rk: rk)
+        case .installKeys: InstallKeysView()
+        case .installKey(let name): InstallKeyView(name: name)
         case .relays: RelaysView()
         }
     }

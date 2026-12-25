@@ -109,7 +109,7 @@ public struct TrustForm: View {
             // With a name from known_hosts, the sentence stands under the title.
             if key.knownAs.isEmpty { NameText(Texts.effect).textRole(.note) }
         } else if let host = key.claimed {
-            ClaimGroup([.init("Host", host)], relay: key.relay).padding(.top, Theme.Space.s)
+            ClaimGroup([.init("Host", host)]).padding(.top, Theme.Space.s)
         }
     }
 
@@ -141,20 +141,18 @@ public struct TrustForm: View {
 
     @ViewBuilder private var buttons: some View {
         #if os(macOS)
+        // The whole name stands in the field. Here a long one is cut in its middle.
         HStack(spacing: Theme.Space.s) {
             Spacer(minLength: 0)
-            CardButton(.init(.cancel, "Cancel"), action: cancel).fixedSize()
-            CardButton(button, identifier: "trust.save", action: submit).fixedSize(horizontal: isShort, vertical: false)
+            Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+            let save = Button(action: submit) { Text(verbatim: button.text).lineLimit(1).truncationMode(.middle) }
+                .accessibilityIdentifier("trust.save").accessibilityLabel(Text(verbatim: button.text))
+            if button.look == .primary { save.mainButton().disabled(!mayTrust) } else { save.disabled(!mayTrust) }
         }
         #else
         SheetButton(button.text, button.look == .neutral ? .neutral : .primary, isReady: button.isReady, action: submit).accessibilityIdentifier("trust.save")
         #endif
     }
-
-    #if os(macOS)
-    /// A long name needs the whole width, and more than one line.
-    private var isShort: Bool { button.text.count <= 40 }
-    #endif
 
     /// Return in a field does the same as the button, and nothing while the button is off.
     private func submit() {
@@ -192,7 +190,7 @@ private struct NoteLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            if let symbol = CardText.symbol(words.tone) { Image(systemName: symbol).accessibilityHidden(true) }
+            if let symbol = CardText.symbol(words.tone) { Icon(symbol, .text) }
             NameText(words.fact)
         }
         .textRole(.value, color: ink)

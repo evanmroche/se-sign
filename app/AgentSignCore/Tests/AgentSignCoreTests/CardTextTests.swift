@@ -277,11 +277,11 @@ final class CardTextTests: XCTestCase {
         guard case .request(let q) = back.content else { return XCTFail("no request") }
         XCTAssertEqual(q.act, "Sign commit “Fix it”")
         XCTAssertEqual(q.from?.value.whole, "dev on build-vm")
-        XCTAssertEqual(q.claims.first { $0.label == "Started by" }?.origin?.programs.count, 3)
-        XCTAssertEqual(q.checkedTitle, "Text that you sign")
-        XCTAssertEqual(q.checked.map(\.label), ["Author", "Merge", "Tree"])
-        XCTAssertLessThan(q.checked[0].value.whole.count, 2100)
-        XCTAssertEqual(q.claims.map(\.label), ["Repo", "Folder", "Started by", "Steps", "Command"])
+        XCTAssertEqual(q.claims.first { $0.label == "Steps" }?.steps?.programs.count, 3)
+        XCTAssertEqual(q.checkedTitle, "What you sign")
+        XCTAssertEqual(q.checked.map(\.label), ["Changes", "Author", "Committer", "Parent", "Tree", "Signed hash"])
+        XCTAssertLessThan(q.checked[1].value.whole.count, 2100)
+        XCTAssertEqual(q.claims.map(\.label), ["Repo", "Agent", "Folder", "Steps", "Command"])
         XCTAssertEqual(CardText.history(back).second, "Approved, build-vm")
         XCTAssertEqual(CardText.history(back, withKey: true).second, "Approved with git, build-vm")
     }

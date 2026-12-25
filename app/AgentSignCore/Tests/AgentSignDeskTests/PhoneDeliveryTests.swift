@@ -376,7 +376,7 @@ final class PhoneDeliveryTests: XCTestCase {
         apply(Plan.blocked(.init(settings: ["AGENT_SIGN_TEAM_ID": "T", "AGENT_SIGN_BUNDLE_ID": "b"]))!, .buildPhone)
         XCTAssertEqual(self.part.reason, .notChosen)
         r.parts.append(.init(id: "desk", name: "Agent Sign Desk", kind: .desk, state: .current))
-        XCTAssertEqual(Plan.overall(r, automatic: true).title, "Everything is up to date (1.5.0)")
+        XCTAssertEqual(Plan.overall(r, automatic: true).title, "Everything that this Mac updates is up to date (1.5.0)")
         // A relay that went back, and one that did not install it.
         for (text, want) in [("the relay at \(new) did not stay up. Rolled back.", Plan.Reason.wentBack), ("no space", .failed)] {
             r = .init()

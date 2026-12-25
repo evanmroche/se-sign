@@ -33,22 +33,36 @@ public struct ClaimRow: Equatable, Codable, Sendable {
     public var mono: Bool
     /// Only with details on.
     public var detail: Bool
-    /// The row says which program asked, or shows its steps. `value` has it as text, for a copy.
-    public var origin: Origin?
+    /// The gray line under the value.
+    public var second: Claim?
+    /// The programs of the row `Steps`. `value` has them as text, for a copy.
+    public var steps: Origin?
 
-    public init(_ label: String, _ value: Claim, mono: Bool = false, detail: Bool = false, origin: Origin? = nil) {
+    public init(_ label: String, _ value: Claim, second: Claim? = nil, mono: Bool = false, detail: Bool = false, steps: Origin? = nil) {
         self.label = label
         self.value = value
+        self.second = second
         self.mono = mono
         self.detail = detail
-        self.origin = origin
+        self.steps = steps
     }
 
-    /// Which program asked, and with details every program.
-    public static func startedBy(_ o: Origin) -> [ClaimRow] {
-        [Claim(o.text).map { ClaimRow("Started by", $0, origin: o) },
-         Claim(o.programs.map(\.text).joined(separator: ", ")).map { ClaimRow(Origin.steps, $0, detail: true, origin: o) }].compactMap { $0 }
+    /// The label of the command that a login runs on the server. A long one folds by its drawn lines.
+    static let command = "Command"
+    var isCommand: Bool { mono && label == Self.command && !detail }
+
+    /// The program that asked, if it says something. `folder`: where it works.
+    public static func agent(_ o: Origin, folder: Claim? = nil) -> ClaimRow? {
+        o.main.flatMap { m in Claim(m.name).map { ClaimRow(m.isAgent ? "Agent" : "Program", $0, second: folder) } }
     }
+
+    /// Every program, only with details on.
+    public static func steps(_ o: Origin) -> ClaimRow? {
+        Claim(o.programs.map(\.text).joined(separator: ", ")).map { ClaimRow(Origin.steps, $0, detail: true, steps: o) }
+    }
+
+    /// For a copy and an export.
+    public var text: String { second.map { "\(value.text), \($0.text)" } ?? value.text }
 
     /// The value as the card first draws it.
     public var cut: CutText { CutText(value.text) }
@@ -85,10 +99,13 @@ public struct RelayClaims: Equatable, Sendable {
     public var programs: [Claim] = []
     /// An account name that is not plain. `RequestOrigin` has a plain one.
     public var account: Claim?
+    /// The whole command line of the program that asked.
     public var command: Claim?
+    /// The command that a login runs on the server.
+    public var runs: Claim?
+    /// "/home/ops", when the account is a plain name.
+    private var homes: [String] = []
     public var others: [Claim] = []
-    /// True for the claims of a request, also when the relay named no program.
-    private var ofRequest = false
 
     public init() {}
 
@@ -109,9 +126,11 @@ public struct RelayClaims: Equatable, Sendable {
         // The relay sends the newest program first.
         programs = (r.caller?.chain ?? []).prefix(Self.maxPrograms).reversed().compactMap { Claim($0, max: Self.maxName) }
         account = r.caller?.user.flatMap { HostName.isPlainUser($0) ? nil : Claim($0, max: Self.maxName) }
-        command = Claim(r.caller?.cmdline)
+        command = r.caller?.cmdline.flatMap(Self.line)
         others = (r.others ?? []).compactMap { Claim($0, max: Self.maxName) }
-        ofRequest = true
+        if let user = r.caller?.user, HostName.isPlainUser(user) {
+            homes = user == "root" ? ["/root", "/var/root"] : ["/home/\(user)", "/Users/\(user)"]
+        }
     }
 
     /// "mac-desk, ipad", at most 4 names.
@@ -128,21 +147,41 @@ public struct RelayClaims: Equatable, Sendable {
         return names.joined(separator: ", ")
     }
 
-    /// The rows in their order. `showHost`: the host in the command says something new.
-    func rows(_ kind: RequestKind, relay: String, showHost: Bool, details: Bool) -> [ClaimRow] {
+    /// A command on one line. A line break ends a command in a shell, so it must not look like a space.
+    static func line(_ command: String) -> Claim? {
+        Claim(command.trimmingCharacters(in: .newlines).replacingOccurrences(of: "\n", with: " ↵ "))
+    }
+
+    /// The folder in short, "~/widgets". Nil when it says nothing: the home folder, or the name that `Repo` shows.
+    private func shortFolder(_ kind: RequestKind) -> Claim? {
+        guard var path = directory?.text, path != "/" else { return nil }
+        if kind == .commit || kind == .tag {
+            guard let remote, Self.last(remote.text) != Self.last(path) else { return nil }
+        }
+        if homes.contains(path) { return nil }
+        if let home = homes.first(where: { path.hasPrefix($0 + "/") }) { path = "~" + path.dropFirst(home.count) }
+        return Claim(path)
+    }
+
+    private static func last(_ path: String) -> Substring? { path.split(separator: "/").last }
+
+    /// The rows in their order, the same on both devices. `showHost`: the host in the command says something new.
+    func rows(_ kind: RequestKind, showHost: Bool, details: Bool) -> [ClaimRow] {
         var out: [ClaimRow] = []
         func add(_ label: String, _ c: Claim?, mono: Bool = false, detail: Bool = false) {
-            if let c, details || !detail { out.append(.init(label, c, mono: mono, detail: detail)) }
+            if let c { out.append(.init(label, c, mono: mono, detail: detail)) }
         }
+        let isGit = kind == .commit || kind == .tag, origin = Origin(programs)
+        if kind == .login { add(ClaimRow.command, runs, mono: true) }
+        if isGit { add("Repo", repo) }
+        if let row = ClaimRow.agent(origin, folder: shortFolder(kind)) { out.append(row) }
         if showHost { add("Host", host) }
-        if kind == .commit || kind == .tag {
-            add("Repo", repo)
-            add("Folder", folder, detail: true)
-        }
         add("Account", account)
-        if ofRequest { out += ClaimRow.startedBy(.init(programs, for: kind, relay: relay)).filter { details || !$0.detail } }
-        add("Command", command, mono: true, detail: true)
         add("Also asked", alsoAsked)
-        return out
+        if isGit { add("Folder", folder, detail: true) }
+        if let row = ClaimRow.steps(origin) { out.append(row) }
+        // The other one is the command on the server.
+        add(kind == .login ? "ssh command" : ClaimRow.command, command, mono: true, detail: true)
+        return out.filter { details || !$0.detail }
     }
 }

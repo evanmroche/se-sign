@@ -153,6 +153,8 @@ public enum Theme {
         public static let groupHeaderGap: CGFloat = 6
         public static let buttonGap: CGFloat = 10
         public static let timeButtonGap: CGFloat = 8
+        /// Room in a button for the sign of a key, on the Mac.
+        public static let keyRoom: CGFloat = 24
         /// The least height of the part of the card that scrolls. With less room, everything
         /// between the header and the footer scrolls.
         public static let cardMiddle: CGFloat = 88
@@ -167,7 +169,7 @@ public enum Theme {
         public static let cardWidth: CGFloat = 460, smallPanelWidth: CGFloat = 360, trustSheetWidth: CGFloat = 440
         public static let button: CGFloat = 36, timeButton: CGFloat = 32
         public static let hitArea: CGFloat = 28
-        public static let footerMin: CGFloat = 82
+        public static let footerMin: CGFloat = 74
         public static let switchTrack = CGSize(width: 38, height: 22)
         #else
         public static let leadGap: CGFloat = 11
@@ -202,11 +204,16 @@ public enum Theme {
 
     // MARK: Names
 
-    /// The name of a relay, host, or device as it is drawn: it never breaks at a hyphen (U+2011
-    /// takes its place). For drawing only. Give VoiceOver, the clipboard, a search, and every
+    private static let longName = 16
+
+    /// The name of a relay, host, or device as it is drawn: a name of 16 characters or less never breaks
+    /// at a hyphen (U+2011 takes its place). For drawing only. Give VoiceOver, the clipboard, a search, and every
     /// comparison the real name, and never use it for a command or a monospaced value.
     public static func drawnName(_ name: String) -> String {
-        name.replacingOccurrences(of: "-", with: "\u{2011}")
+        // A long name must break somewhere, and after a hyphen is better than inside a number.
+        name.split(separator: " ", omittingEmptySubsequences: false).map { word in
+            word.replacingOccurrences(of: "-", with: word.count > longName ? "\u{2011}\u{200B}" : "\u{2011}")
+        }.joined(separator: " ")
     }
 
     // MARK: Settings
@@ -317,19 +324,6 @@ extension View {
     }
 }
 
-// MARK: - Symbols
-
-extension Image {
-    public init(_ symbol: Symbols) { self.init(systemName: symbol.rawValue) }
-}
-
-extension Label where Title == Text, Icon == Image {
-    /// The title is shown as it is, with no Markdown and no translation.
-    public init(_ title: String, symbol: Symbols) {
-        self.init { Text(verbatim: title) } icon: { Image(symbol) }
-    }
-}
-
 // MARK: - Environment
 
 private struct LessMotionKey: EnvironmentKey {
@@ -429,7 +423,7 @@ public struct DetailsToggle: View {
         } label: {
             HStack(spacing: 4) {
                 Text(on ? "Hide details" : "Show details")
-                Image(systemName: "chevron.down").rotationEffect(.degrees(on ? 180 : 0))
+                Icon(.unfold, .accessory).rotationEffect(.degrees(on ? 180 : 0))
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Theme.Ink.link)

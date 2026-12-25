@@ -48,14 +48,16 @@ enum DeskTab: String, CaseIterable, Identifiable {
     }
 
     /// The number beside the name.
-    func count(_ desk: DeskSnapshot) -> Int? {
+    func count(_ desk: DeskSnapshot, now: Date = Date()) -> Int? {
+        func cannotRead(_ file: String) -> Bool { desk.unreadableFile.map { ($0 as NSString).lastPathComponent == "\(file).json" } == true }
         switch self {
         case .overview, .history: return nil
-        case .relays: return desk.relays.count
-        case .keys: return desk.keys.count
-        case .hosts: return Set(desk.hosts.map(\.name)).count
+        // 0 says that they are gone. A file that cannot be read says nothing.
+        case .relays: return cannotRead("relays") ? nil : desk.relays.count
+        case .keys: return cannotRead("keys") ? nil : desk.keys.count
+        case .hosts: return cannotRead("pins") ? nil : Set(desk.hosts.map(\.name)).count
         case .updates:
-            let open = FleetText.count(desk.fleet)
+            let open = FleetText.count(desk.fleet, ListTime(now: now, locale: .current, timeZone: .current))
             return open == 0 ? nil : open
         }
     }
@@ -67,7 +69,7 @@ final class DeskNavigation: ObservableObject {
     @Published var tab: DeskTab
     /// The IDs of the open rows, of every page.
     @Published var open: Set<String>
-    /// The page of the relays shows the sheet, and sets this back.
+    /// The window shows the sheet over any page, and sets this back.
     @Published var wantsPairing = false
     /// The end of an update that the overview has shown. It says it until the window closes.
     @Published var seenUpdate: Date?
@@ -89,7 +91,7 @@ final class DeskNavigation: ObservableObject {
         switch place {
         case .overview: tab = .overview
         case .setup:
-            UserDefaults.standard.set(false, forKey: DeskSettings.setupSkippedKey)
+            DeskSettings.startSetup()
             tab = .overview
         case .history: tab = .history
         case .relays: tab = .relays
@@ -207,7 +209,7 @@ private struct SidebarRow: View {
         // The system draws the selection blue then, else gray.
         let onBlue = hasKeyboard && window == .key
         HStack(spacing: Theme.Space.s) {
-            Image(tab.symbol).foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary).frame(width: Theme.Size.leadColumn).accessibilityHidden(true)
+            Icon(tab.symbol, .sidebar, color: onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary)
             Text(verbatim: tab.title).foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.primary)
             Spacer(minLength: 0)
             if let count { Text(verbatim: "\(count)").monospacedDigit().foregroundStyle(onBlue ? Theme.Fill.onAccent : Theme.Ink.secondary) }
@@ -220,13 +222,14 @@ private struct SidebarRow: View {
 struct DeskWindowView: View {
     @ObservedObject var model: DeskModel
     @ObservedObject var navigation: DeskNavigation
+    @Environment(\.now) private var now
     @FocusState private var inSidebar: Bool
 
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: Binding { navigation.tab } set: { navigation.tab = $0 ?? navigation.tab }) {
                 ForEach(DeskTab.allCases) { tab in
-                    SidebarRow(tab: tab, count: tab.count(model.snapshot), hasKeyboard: inSidebar && tab == navigation.tab).tag(tab)
+                    SidebarRow(tab: tab, count: tab.count(model.snapshot, now: now()), hasKeyboard: inSidebar && tab == navigation.tab).tag(tab)
                 }
             }
             .focused($inSidebar)
@@ -234,6 +237,9 @@ struct DeskWindowView: View {
             .navigationSplitViewColumnWidth(Theme.Desk.sidebar)
         } detail: {
             page.background(Theme.background)
+        }
+        .sheet(isPresented: $navigation.wantsPairing) {
+            PairSheet(desk: model.snapshot, actions: model.actions) { navigation.wantsPairing = false }.environmentObject(navigation)
         }
         // Else the first row of the page has the keyboard.
         .onAppear { inSidebar = true }

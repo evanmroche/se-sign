@@ -52,20 +52,18 @@ public extension RowLabel where Trailing == EmptyView {
     }
 }
 
-/// The symbol of a row, in the size of its text.
+/// The icon of a row.
 public struct RowSymbol: View {
-    private let name: String
+    private let symbol: Symbols
     private let color: Color
 
-    public init(_ name: String, color: Color = Theme.Ink.secondary) {
-        self.name = name
+    public init(_ symbol: Symbols, color: Color = Theme.Ink.secondary) {
+        self.symbol = symbol
         self.color = color
     }
 
-    public init(_ symbol: Symbols, color: Color = Theme.Ink.secondary) { self.init(symbol.rawValue, color: color) }
-
     public var body: some View {
-        Image(systemName: name).textRole(.row, color: color).accessibilityHidden(true)
+        Icon(symbol, .row, color: color)
     }
 }
 

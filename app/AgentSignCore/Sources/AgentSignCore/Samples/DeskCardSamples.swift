@@ -74,13 +74,13 @@ final class DeskCardSamples: SampleSet {
     override var samples: [Sample] {
         let commit = Self.commit, access = Self.access
         return [
-            sample("card.access.desk", ends: ["Return approves. Esc denies"]) { DeskSample(access(), keyboard: true) },
-            sample("card.access.desk.8h", ends: ["I want 8 hours of access", "Esc denies"]) {
+            sample("card.access.desk", ends: ["Approve for 15 min", "esc"]) { DeskSample(access(), keyboard: true) },
+            sample("card.access.desk.8h", ends: ["I want 8 hours of access", "esc"]) {
                 DeskSample(access(), left: 44, keyboard: true) { $0.actions.pick(8 * 3600) }
             },
             sample("card.arming.typing", ends: ["Stop typing to answer"]) { DeskSample(commit(), left: 52, typing: true) },
-            sample("desk.card.clicked", ends: ["Return approves. Esc denies"]) { DeskSample(commit(), keyboard: true) },
-            sample("desk.card.tall", ends: ["Return approves. Esc denies"]) {
+            sample("desk.card.clicked", ends: ["esc"]) { DeskSample(commit(), keyboard: true) },
+            sample("desk.card.tall", ends: ["esc"]) {
                 let lines = (1...60).map { "Line \($0) of a long message." }.joined(separator: "\n")
                 var s = DeskSample(R.commit("Fix the pod timer drift\n\n\(lines)"), keyboard: true, details: true)
                 s.space = DeskPlace.space(DeskSample.smallScreen)
@@ -90,6 +90,12 @@ final class DeskCardSamples: SampleSet {
             Sample("desk.card.scene.dark") { Scene(isTerminal: true) { DeskSample(commit()).view } },
             sample("refused.revoked", ends: ["ssh refuses it too"]) { DeskSample(Self.revoked(), .refused, left: 50, keyboard: true) },
             sample("refused.noyubikey", ends: ["needs the key yk-git"]) { DeskSample(commit(), .noYubiKey(key: "yk-git"), left: 46, keyboard: true) },
+            sample("desk.sample.ask", ends: ["it signs nothing"]) {
+                let (request, review) = DeskSampleRequest.make(now: Sample.now)
+                var s = DeskSample(review, left: 55, keyboard: true)
+                (s.card.request, s.card.relay) = (request, DeskSampleRequest.relay.name)
+                return s
+            },
             sample("desk.sample", ends: ["Nothing was signed"]) {
                 let (request, review) = DeskSampleRequest.make(now: Sample.now)
                 var s = DeskSample(review, .ended(.sample))
@@ -107,7 +113,7 @@ final class DeskPINSamples: SampleSet {
             sample(id, ends: ends) { DeskSample(DeskCardSamples.commit(), .pin(step), left: left, keyboard: true) }
         }
         return [
-            pin("pin.first", .first, ends: ["then you touch it", "Return unlocks. Esc denies"]),
+            pin("pin.first", .first, ends: ["then you touch it", "esc"]),
             pin("pin.reload", .reload, left: 31, ends: ["can have forgotten its PIN"]),
             pin("pin.wrong", .wrong, ends: ["locks after 3 wrong PINs"]),
             pin("pin.blocked", .blocked, left: 29, ends: ["yk-load"]),

@@ -10,24 +10,15 @@ struct RequestSheet: View {
     /// What a link on the notification card asked for.
     var page: Store.Page = .request
     /// The height of the whole sheet at its largest.
-    var room: CGFloat = Self.largest
+    var room: CGFloat = CardSheetPage<EmptyView>.largest
 
-    @State private var height: CGFloat = 0
     @State private var key: HostKeyToTrust?
     @State private var openedPage = false
 
     var body: some View {
-        SheetFrame("", height: height) { bar in
-            RequestCard(controller, space: room - bar, note: model.showsCloseHint ? CardText.closingDoesNotDeny : nil,
+        CardSheetPage(room: room, close: { model.closeSheet() }) { space, fit in
+            RequestCard(controller, space: space, note: model.showsCloseHint ? CardText.closingDoesNotDeny : nil,
                         open: { $0 == .trust ? openTrust() : model.help(controller) }, onHeight: fit)
-                .frame(maxHeight: .infinity, alignment: .top)
-                // The card brings its own margin.
-                .padding(.top, -Theme.Space.s)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { model.closeSheet() }.accessibilityIdentifier("sheet.close")
-                    }
-                }
         }
         .onChange(of: controller.card.trustLink != nil, initial: true) {
             // The checks must name the key first.
@@ -45,14 +36,36 @@ struct RequestSheet: View {
         controller.isCovered = true
         key = k
     }
+}
+
+/// `Close`, and a card under it, in a sheet that is as high as both.
+struct CardSheetPage<Card: View>: View {
+    @State private var height: CGFloat = 0
+    var room: CGFloat = Self.largest
+    /// From `Close` to the card. The real card brings its own margin, which is more than enough.
+    var gap: CGFloat = -Theme.Space.s
+    let close: () -> Void
+    /// Gets the room for the card, and what to call with the height that the card wants.
+    @ViewBuilder let card: (CGFloat, @escaping (CGFloat) -> Void) -> Card
+
+    var body: some View {
+        SheetFrame("", height: height, limit: room + 1) { bar in
+            card(room - bar, fit)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, gap)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Close", action: close).accessibilityIdentifier("sheet.close") }
+                }
+        }
+    }
 
     private func fit(_ card: CGFloat) {
-        let new = ceil(card) - Theme.Space.s
+        let new = ceil(card) + gap
         if abs(new - height) > 1 { height = new }
     }
 
     /// The screen without its safe areas and the gap over a sheet of full height.
-    private static var largest: CGFloat {
+    static var largest: CGFloat {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         guard let w = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first else { return .infinity }
         return w.bounds.height - w.safeAreaInsets.top - w.safeAreaInsets.bottom - Theme.Space.m

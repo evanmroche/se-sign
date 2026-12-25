@@ -31,7 +31,7 @@ struct EmptyPage: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label(words.fact, symbol: symbol)
+            Label(words.fact, symbol: symbol, in: .empty)
         } description: {
             Text(verbatim: words.sentence ?? "").foregroundStyle(Theme.Ink.secondary)
         }
@@ -195,7 +195,7 @@ struct RemoveHostForm: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(.copied).textRole(.button, color: Theme.Ink.link).opacity(isPicked ? 1 : 0).accessibilityHidden(true)
+                Icon(.copied, .button, color: Theme.Ink.link).opacity(isPicked ? 1 : 0).accessibilityHidden(true)
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.rowPadding.top)

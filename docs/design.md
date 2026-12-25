@@ -105,7 +105,7 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 - The app shows the relay name and the address, and asks the owner to confirm. The page of the relay shows
   `rk`.
 - The app and the desk refuse a relay whose name another paired relay has with another `rk`. The
-  owner must forget the old one first.
+  owner must remove the old one first.
 
 `POST /v1/pair` carries no phone signature. The code authenticates it. Body:
 
@@ -399,28 +399,35 @@ A pairing code stays usable after a `409`, and nothing changes.
 The app keeps two kinds of text apart. What the device checked or set itself stands on the card. What a
 program on the relay can change stands apart from it, under `Reported details`: the programs that led to the
 request, the command, the folder, the repo's remote, the host in the command, and the names of other
-devices. Under them the card says `A program on <relay> can change these.` This is so in the history and the
-help too. A reported detail can raise the risk level. It never lowers the level, and it never removes a
+devices. This is so in the history and the help too. A reported detail can raise the risk level. It never lowers the level, and it never removes a
 warning.
 
-The row **From** says who asks: `<user> on <relay>`, and `Signed with the key of <relay>` under it. It stands
+The row **From** says who asks: `<user> on <relay>`. The details add `Signed with the key of <relay>`. It stands
 with what the device checked, for two reasons. The device verified the signature of the relay over the
 answer. And the relay reads the user from the kernel (`SO_PEERCRED`), so the program that asks cannot change
 it. A relay that someone took over can still send another user. The user stands there only as a plain name:
 `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, at most 32 characters, with a `$` at the end or not. With any other
 name, the row has the relay alone, and the name is a reported detail.
 
-**Started by** says which program asked, and under it what the program did, for example `Claude Code` and
-`used git to make this commit`. The app picks the program from `chain`, which can have up to 32 names:
+The row **Agent** names the coding agent that asked. The app looks for one that it knows, anywhere in `chain`,
+which can have up to 32 names, and shows its usual name, for example `Claude Code`. Without a known agent, the
+row is **Program**, with the first program that is not a shell, `git`, `ssh`, a helper of Agent Sign, or a part
+of the system such as `sshd`, `sudo` or `tmux`. With none of these there is no row. The folder of the request
+stands under the name, but not when the row **Repo** says it already. The details have the row **Steps** with
+every program, the first one first. A program can choose its own name, so all of this is a reported detail.
 
-1. A coding agent that the app knows, anywhere in the chain. It gets its usual name.
-2. Else the first program that is not a shell, `git`, `ssh`, a helper of Agent Sign, or a part of the system
-   such as `sshd`, `sudo` or `tmux`. It shows with its own name.
-3. Else `A person or script in a shell`.
-4. With no chain, `Not known`.
+For a login, the row **Command** has the command that runs on the server. The app reads it from the command line
+of `ssh`. The relay sends that line with spaces between the arguments, so the app reads it only when there is
+one way to do so:
 
-The details have the row **Steps** with every program, the first one first. A program can choose its own name,
-so all of this is a reported detail.
+- The first word is `ssh`, and every option before the command is one that `ssh` has.
+- No option changes what runs: `-N`, `-s`, `-W`, `-O`, `-Q`, `-G`, `-V`, and `-o` with a command in it.
+- An `-o` has the form `name=value`, and its name is not one whose value can hold a space.
+- The user in the command line, if there is one, is the user in the signed login.
+- The relay did not cut the line at its limit.
+
+In all other cases there is no row, and the details have the whole line as **ssh command**. The row takes nothing
+away and raises no level. A line break in it shows as `↵`, because the shell reads it as the end of a command.
 
 The same code (`AgentSignCore`) runs the checks in the service extension (banner text), the content
 extension (card), the app (its request list), and the desk.
@@ -482,8 +489,8 @@ These warn:
 | **Unusual SSH service** | The service is not `ssh-connection` |
 
 A login with plain `publickey` does not name the host key in the signed data. This is normal for OpenSSH
-before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the card shows a
-gray **Host check** row and no warning.
+before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the details
+have a **Host check** row, and there is no warning.
 
 "Trusting a host key" says how the owner names a host.
 
@@ -505,10 +512,15 @@ gray **Host check** row and no warning.
    are fine. A U+FE0E or U+FE0F with no emoji before it is not refused, but it gets a warning row.
 
 The card says `Sign this commit` or `Sign this tag`. The subject or the tag name follows in quotes, so it
-cannot pass as a text of Agent Sign. The card says that the agent chose this text, and that Agent Sign does
-not see which files changed.
+cannot pass as a text of Agent Sign. The rows stand under `What you sign`.
 
-- **Commit:** the **Message**, **Author**, and **Merge** (the number of parents) for a merge.
+- **Commit:** the **Message**, the **Changes**, and the **Author**. **Parent** shows for a first commit and for a
+  merge. The details show the parents, the tree and the committer in full, and the **Signed hash**: the SHA-512
+  that the key signs.
+- **Changes** has the number of files and the first 5 paths, each with what happened to it, for example `Added`
+  or `Now executable`. Without a checked list it says `Not shown`, or `Not shown: too many changes`. **Show all**
+  opens the rest. A long path loses its middle, never its end, and the details
+  show it in full.
 - **Tag:** the **Message**, the full object ID in **Points to**, and **Tagger**.
 - The message folds after 6 lines. With details on, or after **Show all**, all of it shows.
 - A subject over 120 characters shows its first 120 characters and a warning. Approve stays off until the
@@ -516,10 +528,12 @@ not see which files changed.
 - **Red, with a switch:** a commit whose subject starts with `Agent Sign release: `. The updaters can
   install it.
 - **Warnings:** each extra header, a committer that differs from the author, and a tag on something that is
-  not a commit. Also a blank first line, stray emoji marks, and a remote that cannot be shown.
+  not a commit. Also a blank first line, stray emoji marks, a remote that cannot be shown, and a file list that
+  does not match the commit.
+- After the relay confirms an approval of this device, the card shows the first 10 characters of the ID of the
+  signed commit or tag. The history has the whole ID.
 
-The card does not show the parent hashes, the dates, or the diff. The details show the first 10 characters
-of the tree hash.
+The card does not show the dates or the contents of the files.
 
 The **Repo** row is a reported detail. It shows `remote` as host and path, for example
 `github.com/acme/widgets`. Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd`
@@ -951,6 +965,34 @@ the relay on its own Mac, then itself, then the iPhone app.
 - The desk's client for App Store Connect can only read, and only `/v1/apps/{id}`, `/v1/builds`, and
   `/v1/buildUploads/{id}`.
 
+### The prepared version of the desk
+
+The desk can build its own next version before the owner clicks. The click then only replaces the app and
+restarts.
+
+- **Checks.** `Check for updates automatically` is on at first. When it is off, the desk contacts the
+  source only after a click, and `Install updates automatically` is off too.
+- **When.** After a good check that offers a release for the desk. This Mac must be on power, or have more
+  than 30% battery. No start while the desk works on a request, and none while a key change runs. The
+  build has background priority. A build that failed starts again after the waits of a failed check.
+- **How.** The same steps as an install, up to the replacement: the release is checked again, a clean
+  extract is built, and the new app passes the self-check. There is no other way to a prepared version.
+- **Where.** In a folder next to the installed app, as each build. `staged.json` in the desk's folder
+  names it, with the commit and the SHA-256 of the whole bundle: each path, its type, its mode, and its
+  content or link target. The desk writes this file last. A folder that no file names is deleted at start.
+- **One.** There is at most one prepared version. A newer release replaces it. A version that crashed
+  before is never prepared.
+- **Before the replacement,** the desk checks the release against the pinned keys again. It compares the
+  commit and the hash, and it checks the code signature. When the hash or the signature is wrong, it
+  deletes the folder and builds again. It compares the hash one more time when it holds the gate, directly
+  before the swap.
+- **Limit.** The folder and `staged.json` belong to the user, as the installed app does. A program that
+  runs as the user can change all of them. The hash finds damage and a change to the bundle alone.
+- Relays build on their own machine, so the desk cannot prepare them.
+
+`Update ready` shows only when the last check was good, a part is behind, the desk's own version is
+prepared or current, and the update does not start by itself.
+
 ## Adding a method
 
 A method is one kind of thing the phone signs: an SSH login, a git signature, and later
@@ -1223,6 +1265,8 @@ client does.
   press and no mouse press. The desk reads only how long ago the last input was, not which key it was.
 - Return approves only when the card has the keyboard, is ready, and has no switch. Esc denies. A key that
   repeats does not count.
+- While the card has the keyboard, the button that Return presses has a small Return sign, and Deny has `esc`.
+  On a card with a switch, no button has the Return sign.
 - When the card gets the keyboard, the focus is on **Deny**, or on the PIN field when the card has one. In
   the PIN field, Return unlocks.
 - A click on a switch or a time acts at once and approves nothing.
@@ -1295,7 +1339,7 @@ The name of a key tells its kind. The checks find the kind from the name.
   device holds a key name, the desk tries only every 5 minutes, because the owner must solve that.
 - The desk can remove a YubiKey key from Agent Sign and leave it on the YubiKey. It deletes the key
   from the YubiKey only when the setting **Allow deleting keys from the YubiKey** is on. The
-  setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
+  setting is off by default, and turns off again after a YubiKey delete that worked. A YubiKey delete also
   asks for the PIN.
 
 ## Offline fallback

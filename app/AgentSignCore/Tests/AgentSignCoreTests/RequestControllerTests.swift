@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import XCTest
@@ -749,6 +750,27 @@ final class RequestControllerTests: XCTestCase {
         XCTAssertEqual(c.phase, .approved)
         XCTAssertEqual(world.results, [.approved])
         XCTAssertEqual(world.haptics, [.error, .success])
+    }
+
+    /// The card and the history have the ID that git makes from the text and this signature.
+    func testTheIDOfTheSignedCommit() async throws {
+        let payload = Data(world.checks.commit().utf8)
+        var r = world.core.request(key: "git", data: world.core.sshsig(hash: Data(SHA512.hash(data: payload))), publicKey: world.core.gitBlob,
+                                   payload: payload, expires: 1_048)
+        r.created = 988
+        var done = r
+        done.state = "approved"
+        world.answerReply = .success(done)
+        let c = await world.ready(r)
+        XCTAssertNil(c.card.footer.result)
+        c.approve()
+        await world.attempts[0].finish(.success(signature), world)
+        XCTAssertEqual(c.phase, .approved)
+        let id = try XCTUnwrap(GitObjectID.signed(payload: payload, publicKey: world.core.gitBlob, signature: signature))
+        XCTAssertEqual(c.card.footer.result?.words.sentence, "The commit is signed.\nCommit \(id.prefix(10))")
+        guard case .request(let q)? = world.entries.first?.content else { return XCTFail("no entry") }
+        XCTAssertEqual(q.signedRow, CheckedRow("Commit", id, mono: true))
+        XCTAssertTrue(CardText.export(world.entries).contains("  Commit: \(id)\n"))
     }
 
     /// After the signature is out, "expired" cannot mean "nothing was signed".

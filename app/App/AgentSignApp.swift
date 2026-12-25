@@ -33,12 +33,8 @@ struct RootView: View {
     }
 
     var body: some View {
-        let home = model.home()
-        NavigationStack(path: $model.path) {
-            Group {
-                if let setup = home.setup { SetupView(home: home, setup: setup) } else { HomeView() }
-            }
-            .navigationDestination(for: Route.self) { RoutePage(route: $0) }
+        Group {
+            if model.showsDemo { DemoView() } else { pages }
         }
         .sheet(item: Binding(get: { shown }, set: { if $0 == nil { close() } }), onDismiss: { model.screens.closed() }) { s in
             switch s {
@@ -50,9 +46,19 @@ struct RootView: View {
         .tint(Theme.Ink.link)
     }
 
+    private var pages: some View {
+        let home = model.home()
+        return NavigationStack(path: $model.path) {
+            Group {
+                if let setup = home.setup { SetupView(home: home, setup: setup) } else { HomeView() }
+            }
+            .navigationDestination(for: Route.self) { RoutePage(route: $0) }
+        }
+    }
+
     private func page(_ n: AppNotice) -> some View {
         FitSheet(n.title) {
-            NoticePage(words: n.words, button: n.button?.title, run: {
+            NoticePage(words: n.words, detail: n.detail, button: n.button?.title, run: {
                 close()
                 if let b = n.button { model.perform(b.action) }
             }, close: close)
@@ -68,6 +74,7 @@ struct RootView: View {
     @ViewBuilder private func page(_ s: AppSheet) -> some View {
         switch s {
         case .card(let c, let page): RequestSheet(controller: c, page: page)
+        case .demo(let run): DemoSheet(run: run, end: { model.endDemo() }, close: close)
         case .scan: ScanView()
         case .paste:
             FitSheet("Pairing link") {
@@ -84,11 +91,13 @@ struct RootView: View {
                     Task { await model.setBanners(on, rk: relay.rk) }
                 }
             }
-        case .paired(let relay, let isFirst):
-            FitSheet { PairedPage(relay: relay.name, keys: isFirst ? PublicKeyRow.all(model.keys) : [], tryIt: {
-                close()
-                model.path = [.serverSetup]
-            }, done: close) }
+        case .paired(let relay):
+            FitSheet {
+                PairedPage(relay: relay.name, hasKeysToInstall: model.home().installText != nil, install: {
+                    close()
+                    model.path = [.installKeys]
+                }, done: close)
+            }
         case .newKey: NewKeySheet()
         case .deleteKey(let k): DeleteKeySheet(key: k)
         case .replaceKeys(let only): ReplaceKeysSheet(only: only)
@@ -107,8 +116,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         // No actions: Approve and Deny live in the long-press card, which can use Face ID. A
         // notification action runs in the background, where the Secure Enclave refuses Face ID.
-        center.setNotificationCategories([UNNotificationCategory(identifier: Banners.category, actions: [], intentIdentifiers: [],
-                                                                 hiddenPreviewsBodyPlaceholder: CardText.Banner.hidden, options: [])])
+        center.setNotificationCategories(Set([(Banners.category, CardText.Banner.hidden), (DemoBanner.category, DemoBanner.hidden)].map {
+            UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: $1, options: [])
+        }))
         return true
     }
 
@@ -144,6 +154,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// A tap on the banner, or a link on the notification card.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
+        if DemoBanner.isOwn(response.notification.request) {
+            Task { @MainActor in AppModel.shared.startDemo() }
+            return completionHandler()
+        }
         switch PushWire.open(response.notification.request.content.userInfo) {
         case .request(let relay, let rid, _):
             // The card wrote down which link it was. No record: the request.

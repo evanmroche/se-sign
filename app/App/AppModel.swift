@@ -8,6 +8,8 @@ import UIKit
 enum AppSheet: @preconcurrency Identifiable {
     /// `page`: what a link on the notification card asked for.
     case card(RequestController, page: Store.Page)
+    /// A card of the demo.
+    case demo(DemoRun)
     /// The camera, for the code of a relay.
     case scan
     /// The same with a pasted link.
@@ -15,8 +17,8 @@ enum AppSheet: @preconcurrency Identifiable {
     case pair(PairingLink)
     /// The question after a pairing: may this relay send banners?
     case banners(Relay, BannerOffer)
-    /// The end of a pairing after the setup. `isFirst`: no server knows the keys yet.
-    case paired(Relay, isFirst: Bool)
+    /// The end of a pairing after the setup.
+    case paired(Relay)
     case newKey
     case deleteKey(PhoneKey)
     /// Nil: every key. Else the keys that failed the last time.
@@ -29,11 +31,12 @@ enum AppSheet: @preconcurrency Identifiable {
     var id: String {
         switch self {
         case .card(let c, _): return Self.card(rk: c.relay.rk, c.requestID)
+        case .demo: return Self.demo
         case .scan: return "scan"
         case .paste: return "paste"
         case .pair(let l): return "pair \(l.code)"
         case .banners(let r, _): return "banners \(r.rk)"
-        case .paired(let r, _): return "paired \(r.rk)"
+        case .paired(let r): return "paired \(r.rk)"
         case .newKey: return "newKey"
         case .deleteKey(let k): return "deleteKey \(k.raw)"
         case .replaceKeys: return "replaceKeys"
@@ -43,12 +46,15 @@ enum AppSheet: @preconcurrency Identifiable {
         }
     }
 
+    static let demo = "demo"
     static func card(rk: String, _ rid: String) -> String { "card \(rk) \(rid)" }
 }
 
 /// The result of something the owner did, and at most one next step.
 struct AppNotice {
     var words: Words
+    /// The raw text of iOS, for the owner who wants it.
+    var detail: String?
     var button: HomeStatus.Button?
     /// For the bar: what the owner did.
     var title: String?
@@ -71,8 +77,12 @@ final class AppModel: ObservableObject {
     @Published var notices: NoticeSettings?
     @Published var screens = ScreenQueue<AppSheet, AppNotice>()
     @Published var path: [Route] = []
-    /// Opens the demo. Nil: this build has none, so no button offers it.
-    var openDemo: (() -> Void)?
+    /// The demo is on the screen, in place of everything else.
+    @Published var showsDemo = false
+    /// A real request ended the demo. The home screen says it once.
+    @Published var demoWasStopped = false
+    /// Opens the demo. Nil: no button offers it.
+    private(set) var openDemo: (() -> Void)?
 
     /// The cards that the owner closed with no answer. They do not open again by themselves.
     var closedCards: Set<String> = []
@@ -84,7 +94,11 @@ final class AppModel: ObservableObject {
         Keys.finishReplacing()
         reloadKeys()
         engine.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &watches)
-        engine.$waiting.sink { [weak self] in self?.showCount($0) }.store(in: &watches)
+        engine.$waiting.sink { [weak self] in
+            self?.showCount($0)
+            self?.stopDemo(for: $0)
+        }.store(in: &watches)
+        openDemo = { [weak self] in self?.startDemo() }
     }
 
     /// Everything that the home screen and its pages show now.
@@ -164,6 +178,7 @@ final class AppModel: ObservableObject {
         case .tryAgain: Task { await refresh() }
         case .sendAddress(let rk): Task { await engine.sendAddress(rk: rk) }
         case .sendKeys(let rk): Task { await engine.sendKeys(to: rk) }
+        case .installKeys: path = [.installKeys]
         case .showRelay(let rk): path = [rk.map { .relay($0) } ?? .relays]
         }
     }
@@ -172,7 +187,9 @@ final class AppModel: ObservableObject {
         if let u = URL(string: link) { UIApplication.shared.open(u) }
     }
 
-    func say(_ words: Words, _ button: HomeStatus.Button? = nil, title: String? = nil) { screens.say(AppNotice(words: words, button: button, title: title)) }
+    func say(_ words: Words, _ button: HomeStatus.Button? = nil, detail: String? = nil, title: String? = nil) {
+        screens.say(AppNotice(words: words, detail: detail, button: button, title: title))
+    }
 }
 
 /// Runs the engine while the app is in front. Outside of the home screen, so a picture of that screen

@@ -8,9 +8,9 @@ final class SettingsSamples: SampleSet {
         [
             settings("settings.general", .general, ends: ["other devices only."]),
             settings("settings.general.shortcuttaken", .general, on: [DeskSettings.shortcutKey: true], taken: true,
-                     ends: ["uses this shortcut."]),
-            settings("settings.yubikey", .yubiKey, on: [DeskSettings.allowYubiKeyDeleteKey: true], ends: ["12345678", "window closes."]),
-            settings("settings.yubikey.noykman", .yubiKey, ends: ["window closes."]) { $0 = .init(count: 1, hasYkman: false) },
+                     ends: ["Show request in the menu."]),
+            settings("settings.yubikey", .yubiKey, on: [DeskSettings.allowYubiKeyDeleteKey: true], ends: ["12345678", "cannot be undone."]),
+            settings("settings.yubikey.noykman", .yubiKey, ends: ["Install ykman first."]) { $0 = .init(count: 1, hasYkman: false) },
             settings("settings.yubikey.two", .yubiKey, ends: ["delete keys."]) { $0 = .init(count: 2, hasYkman: true) },
             settings("settings.yubikey.out", .yubiKey, ends: ["Not plugged in"]) { $0 = .init(hasYkman: true) },
         ]

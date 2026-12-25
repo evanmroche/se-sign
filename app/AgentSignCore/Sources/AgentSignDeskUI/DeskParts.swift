@@ -28,7 +28,8 @@ extension Theme {
 /// rows that open, in their order, for the arrow keys.
 struct DeskPage<Action: View, Top: View, Content: View>: View {
     @FocusState private var focused: String?
-    /// The width that the scroll bar leaves. The title takes the same, so that both have the same edges.
+    /// The whole width of the page. The content keeps it when a scroll bar takes some of it: the bar then
+    /// stands in the margin, and no edge moves.
     @State private var width: CGFloat?
     private let title: String
     private let rows: [String]
@@ -58,17 +59,16 @@ struct DeskPage<Action: View, Top: View, Content: View>: View {
             .frame(minHeight: Theme.Size.hitArea)
             .padding(.bottom, Theme.Space.m)
             .modifier(PageWidth())
-            .frame(width: width)
-            .frame(maxWidth: .infinity, alignment: .leading)
             if Top.self != EmptyView.self {
-                top.padding(.bottom, Theme.Space.l).modifier(PageWidth()).frame(width: width).frame(maxWidth: .infinity, alignment: .leading)
+                top.padding(.bottom, Theme.Space.l).modifier(PageWidth())
             }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Theme.Space.xl) { content }
                         .padding(.bottom, Theme.Space.xl)
                         .modifier(PageWidth())
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                        .frame(width: width)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
                 .environment(\.rowFocus, RowFocus(focused: $focused) { from, step in
                     guard let i = rows.firstIndex(of: from), rows.indices.contains(i + step) else { return }
@@ -78,6 +78,7 @@ struct DeskPage<Action: View, Top: View, Content: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
@@ -158,17 +159,28 @@ struct DeskRows<Item, Row: View>: View {
 struct EmptyPage: View {
     let symbol: Symbols
     let title: String
-    let text: String
+    /// Only the way out of here, if it is not the button.
+    var text: String?
+    /// The one thing to do here.
+    var button: String?
+    var action: () -> Void = {}
 
     var body: some View {
-        VStack(spacing: Theme.Space.xs) {
-            Image(symbol).font(.system(size: 30)).foregroundStyle(Theme.Dot.idle).accessibilityHidden(true).padding(.bottom, Theme.Space.xs)
-            Text(verbatim: title).textRole(.resultTitle)
-            Text(verbatim: text).textRole(.note)
+        VStack(spacing: Theme.Space.l) {
+            words
+            if let button { Button(action: action) { Text(verbatim: button) }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent) }
         }
-        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.top, 100)
+    }
+
+    private var words: some View {
+        VStack(spacing: Theme.Space.xs) {
+            Icon(symbol, .empty, color: Theme.Dot.idle).padding(.bottom, Theme.Space.xs)
+            Text(verbatim: title).textRole(.resultTitle)
+            if let text { Text(verbatim: text).textRole(.note) }
+        }
+        .multilineTextAlignment(.center)
         .accessibilityElement(children: .combine)
     }
 }
@@ -221,7 +233,7 @@ struct NoticeNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            Image(.notice).foregroundStyle(Theme.Dot.warning).accessibilityHidden(true)
+            Icon(.notice, .text, color: Theme.Dot.warning)
             NameText(text)
         }
         .textRole(.value, color: Theme.Ink.warning)

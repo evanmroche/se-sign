@@ -9,14 +9,13 @@ public struct BannerWay: View {
         let name, does: String
     }
 
-    @ScaledMetric(relativeTo: .body) private var column: CGFloat = Theme.Size.leadColumn
     private let stations: [Station]
 
     public init(relay: String) {
         stations = [
-            Station(symbol: .relay, name: relay, does: "Seals the request"),
-            Station(symbol: .notifications, name: "Apple", does: "Delivers it. Cannot open it"),
-            Station(symbol: .iPhone, name: "This iPhone", does: "Opens it and checks it"),
+            Station(symbol: .relay, name: relay, does: "Locks the request, so that only this iPhone can read it"),
+            Station(symbol: .notifications, name: "Apple", does: "Delivers it. Cannot read it"),
+            Station(symbol: .iPhone, name: "This iPhone", does: "Unlocks it and checks it"),
         ]
     }
 
@@ -34,7 +33,7 @@ public struct BannerWay: View {
     private func row(_ s: Station, isLast: Bool) -> some View {
         HStack(alignment: .top, spacing: Theme.Size.leadGap) {
             VStack(spacing: Theme.Space.xs) {
-                Image(s.symbol).textRole(.row, color: Theme.Ink.secondary).frame(width: column)
+                Icon(s.symbol, .row, color: Theme.Ink.secondary)
                 if !isLast { Theme.hairline.frame(width: 2).frame(maxHeight: .infinity) }
             }
             VStack(alignment: .leading, spacing: 1) {

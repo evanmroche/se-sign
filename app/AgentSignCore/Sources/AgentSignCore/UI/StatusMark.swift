@@ -60,7 +60,7 @@ public struct StatusMark: View {
         case .checking: return place == .menu ? 12 : (place == .title ? 16 : 13)
         case .notice, .danger:
             switch place {
-            case .menu: return 12
+            case .menu: return 11
             case .row: return mac ? 14 : 16
             case .title: return mac ? 16 : 19
             }
@@ -112,7 +112,7 @@ public struct StatusMark: View {
             let dash = [0, .pi * (size - line) / 10]
             Circle().strokeBorder(level.color, style: StrokeStyle(lineWidth: line, lineCap: .round, dash: dash))
         case .notice, .danger:
-            Image(level.symbol).resizable().scaledToFit().foregroundStyle(level.color)
+            Icon(level.symbol, .fit(size), color: level.color)
         }
     }
 }

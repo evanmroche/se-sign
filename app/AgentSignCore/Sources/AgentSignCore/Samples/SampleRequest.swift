@@ -78,9 +78,15 @@ enum SampleRequest {
 
     // MARK: Git
 
-    static func commitText(_ message: String, author: String = author, committer: String? = nil, parents: Int = 1, extra: String = "") -> String {
-        let date = "1800006000 +0000"
-        return "tree \(objectID)\n" + String(repeating: "parent \(objectID)\n", count: parents)
+    /// The changes of a commit of the samples: a file that changed, and a new one.
+    private static let usual = SampleChange(old: ["Sources/PodTimer.swift": .file(1), "README.md": .file(1)],
+                                            new: ["Sources/PodTimer.swift": .file(2), "README.md": .file(1), "Tests/PodTimerTests.swift": .file(3)])
+
+    static func commitText(_ message: String, author: String = author, committer: String? = nil, parents: Int = 1, extra: String = "",
+                           change: SampleChange? = nil) -> String {
+        let date = "1800006000 +0000", change = change ?? usual
+        let first = parents > 0 ? change.parent.map { "parent \($0)\n" } ?? "" : ""
+        return "tree \(change.tree)\n" + first + String(repeating: "parent \(objectID)\n", count: max(0, parents - 1))
             + "author \(author) \(date)\ncommitter \(committer ?? author) \(date)\n\(extra)\n\(message)\n"
     }
 
@@ -97,6 +103,7 @@ enum SampleRequest {
         w.string(Data(SHA512.hash(data: p)))
         var r = request("git", Data("SSHSIG".utf8) + w.data)
         r.payload = p.base64EncodedString()
+        if payload.hasPrefix("tree \(usual.tree)\n") { r.objects = usual.objects }
         r.remote = "git@github.com:example/widgets.git"
         r.caller = .init(user: "ops", cmdline: "git commit -S", cwd: "/home/ops/widgets", chain: ["agent-sign-git", "git", "bash", "claude", "zsh"])
         return r
@@ -110,6 +117,11 @@ enum SampleRequest {
 
     static func commit(_ message: String = "Fix the pod timer drift", change: (inout SignRequest) -> Void = { _ in }) -> Review {
         git(commitText(message), change: change)
+    }
+
+    /// A commit with these changes. `parents`: 0 for a first commit.
+    static func commit(_ change: SampleChange, _ message: String = GitCardSamples.message, parents: Int = 1) -> Review {
+        git(commitText(message, parents: parents, change: change)) { $0.objects = change.objects }
     }
 
     // MARK: SSH access

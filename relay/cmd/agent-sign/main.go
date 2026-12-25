@@ -347,13 +347,16 @@ func control(sock, line string) error {
 	}
 	fmt.Println(r.Link)
 	fmt.Println("The link works once, for 10 minutes.")
-	fmt.Printf("This relay's rk is %s. The device must show the same rk.\n", r.RK)
+	// The link has the rk, so the device checks it by itself. It shows it later as "Relay ID".
+	fmt.Printf("Relay ID (rk): %s\n", r.RK)
 	if q, err := exec.LookPath("qrencode"); err == nil {
 		qc := exec.Command(q, "-t", "ansiutf8", r.Link)
 		qc.Stdout, qc.Stderr = os.Stdout, os.Stderr
 		if err := qc.Run(); err != nil {
 			fmt.Fprintln(os.Stderr, "qrencode:", err)
 		}
+	} else {
+		fmt.Println("To show a code that the iPhone can scan, install the package qrencode. Then run this command again.")
 	}
 	return nil
 }

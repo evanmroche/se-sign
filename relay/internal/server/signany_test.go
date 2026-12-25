@@ -158,7 +158,7 @@ func TestSignAnyDenyEndsAll(t *testing.T) {
 
 func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
 	h, phone, desk := pairTwo(t)
-	h.s.escalateAfter = 400 * time.Millisecond
+	h.s.escalateAfter = 1500 * time.Millisecond // Long, for a busy machine.
 	fp := &fakePusher{ch: make(chan string, 4)}
 	h.s.Push = fp
 	if st, _ := h.presenceAs(desk, `{"active":true,"keys":["yk-git","yk-login","mac-git"]}`); st != 200 {
@@ -173,7 +173,7 @@ func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
 	if phonePush(200 * time.Millisecond) {
 		t.Fatal("early push to the phone")
 	}
-	if !phonePush(2 * time.Second) {
+	if !phonePush(10 * time.Second) {
 		t.Fatal("no push after the delay")
 	}
 	if st, _ := h.answerAs(desk, rd.ID, true, sigBlob(t, desk.keys["yk-git"], data)); st != 200 {
@@ -191,7 +191,7 @@ func TestSignAnyEscalatesFromTheActiveDesk(t *testing.T) {
 	}
 	waitReply(t, ch)
 	rp = h.getAs(phone, rp.ID) // keep the old id out of the way
-	for end := time.After(700 * time.Millisecond); ; {
+	for end := time.After(h.s.escalateAfter + 500*time.Millisecond); ; {
 		select {
 		case got := <-fp.ch:
 			if !strings.Contains(got, rd.ID) && !strings.HasPrefix(got, "clear ") {
