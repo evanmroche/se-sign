@@ -153,6 +153,16 @@ final class CardViewTests: XCTestCase {
         XCTAssertEqual(said(checks.login(pins: [fingerprint: "web-01"]), 200), true, "no notice")
     }
 
+    /// Two buttons of one width need room for the longer text twice. Else they stand one under the other.
+    func testARowOfEqualButtonsAsksForItsLongestText() {
+        func width(_ v: some View) -> CGFloat { NSHostingView(rootView: v).fittingSize.width }
+        let row = SharedRow(gap: 10) {
+            Color.clear.frame(width: 40, height: 10)
+            Color.clear.frame(width: 100, height: 10)
+        }
+        XCTAssertEqual(width(row.fixedSize()), 210)
+    }
+
     func testTheRuleForTheRoom() {
         let h = CardFit.Heights(header: 40, top: 200, footer: 110)
         XCTAssertEqual(CardFit(h, middle: 88, space: 438), .full)
