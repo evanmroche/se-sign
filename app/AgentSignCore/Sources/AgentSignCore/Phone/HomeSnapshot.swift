@@ -171,7 +171,7 @@ public struct HomeSnapshot: Equatable {
 
     public struct WaitingRow: Equatable, Identifiable {
         public var id: String
-        public var symbol: String
+        public var symbol: Symbols
         /// `danger` for High and Refused, `notice` for Notice, else `plain`: no mark.
         public var tone: Tone
         public var act: String

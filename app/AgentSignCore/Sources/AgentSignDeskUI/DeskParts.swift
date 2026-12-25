@@ -176,7 +176,7 @@ struct EmptyPage: View {
 
     private var words: some View {
         VStack(spacing: Theme.Space.xs) {
-            Image(symbol).font(.system(size: 30)).foregroundStyle(Theme.Dot.idle).accessibilityHidden(true).padding(.bottom, Theme.Space.xs)
+            Icon(symbol, .empty, color: Theme.Dot.idle).padding(.bottom, Theme.Space.xs)
             Text(verbatim: title).textRole(.resultTitle)
             if let text { Text(verbatim: text).textRole(.note) }
         }
@@ -233,7 +233,7 @@ struct NoticeNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            Image(.notice).foregroundStyle(Theme.Dot.warning).accessibilityHidden(true)
+            Icon(.notice, .text, color: Theme.Dot.warning)
             NameText(text)
         }
         .textRole(.value, color: Theme.Ink.warning)

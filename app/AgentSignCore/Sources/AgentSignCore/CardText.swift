@@ -208,23 +208,22 @@ public enum CardText {
         }
     }
 
-    /// The SF Symbol of a kind.
-    public static func symbol(_ k: RequestKind) -> String {
+    public static func symbol(_ k: RequestKind) -> Symbols {
         switch k {
-        case .login: return "terminal"
-        case .commit: return "signature"
-        case .tag: return "tag"
-        case .access: return "key.radiowaves.forward"
-        case .unknown: return "questionmark.circle"
+        case .login: return .login
+        case .commit: return .commit
+        case .tag: return .tag
+        case .access: return .access
+        case .unknown: return .unknown
         }
     }
 
-    public static func symbol(_ t: Tone) -> String? {
+    public static func symbol(_ t: Tone) -> Symbols? {
         switch t {
-        case .ok: return "checkmark.circle.fill"
-        case .gray: return "minus.circle"
-        case .notice: return "exclamationmark.triangle.fill"
-        case .danger: return "exclamationmark.octagon.fill"
+        case .ok: return .approved
+        case .gray: return .denied
+        case .notice: return .notice
+        case .danger: return .danger
         case .plain, .busy: return nil
         }
     }
@@ -700,28 +699,28 @@ public enum CardText {
     public static let notPairedAct = "Not from a paired relay"
 
     /// The symbol of a result line, when it is not the one of its tone.
-    static func resultSymbol(_ p: RequestPhase, _ w: DeviceWords) -> String? {
+    static func resultSymbol(_ p: RequestPhase, _ w: DeviceWords) -> Symbols? {
         switch p {
-        case .waitingForOwner(.biometry): return w.biometry == .faceID ? "faceid" : "touchid"
-        case .waitingForOwner(.password): return "ellipsis.rectangle"
-        case .waitingForOwner(.yubiKey): return "hand.tap.fill"
-        case .timeUp, .expired: return "hourglass"
+        case .waitingForOwner(.biometry): return w.biometry == .faceID ? .faceID : .touchID
+        case .waitingForOwner(.password): return .password
+        case .waitingForOwner(.yubiKey): return .touchKey
+        case .timeUp, .expired: return .expired
         // The relay gives the name of the other device, not its kind. The usual pair is a Mac and
         // an iPhone.
-        case .elsewhere(_, let on): return w.isMac == (on == nil) ? "laptopcomputer" : "iphone"
-        case .pin(.first), .pin(.reload): return "key.horizontal.fill"
-        case .noYubiKey: return "cable.connector.slash"
-        case .notPaired: return "questionmark.circle"
+        case .elsewhere(_, let on): return w.isMac == (on == nil) ? .mac : .iPhone
+        case .pin(.first), .pin(.reload): return .yubiKey
+        case .noYubiKey: return .yubiKeyOut
+        case .notPaired: return .notKnown
         default: return nil
         }
     }
 
     /// The symbol on Approve: what the owner uses next.
-    static func symbol(_ x: RequestPhase.Waiting, _ w: DeviceWords) -> String {
+    static func symbol(_ x: RequestPhase.Waiting, _ w: DeviceWords) -> Symbols {
         switch x {
-        case .biometry: return w.biometry == .faceID ? "faceid" : "touchid"
-        case .password: return "ellipsis.rectangle"
-        case .yubiKey: return "key.horizontal.fill"
+        case .biometry: return w.biometry == .faceID ? .faceID : .touchID
+        case .password: return .password
+        case .yubiKey: return .yubiKey
         }
     }
 

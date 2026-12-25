@@ -123,7 +123,7 @@ private struct AlarmBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                Image(.danger).imageScale(.large).accessibilityHidden(true)
+                Icon(.danger, .button)
                 NameText(words.fact)
             }
             .textRole(.resultTitle, color: Theme.Ink.danger)

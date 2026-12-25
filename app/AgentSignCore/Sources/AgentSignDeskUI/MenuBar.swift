@@ -80,7 +80,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             image.isTemplate = true
             return image
         }
-        let symbol = NSImage(systemSymbolName: Symbols.key.rawValue, accessibilityDescription: nil)
+        let symbol = Symbols.key.picture(size: 14)
         symbol?.isTemplate = true
         return symbol
     }

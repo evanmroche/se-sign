@@ -274,7 +274,7 @@ private struct SetupStep<More: View>: View {
 
     @ViewBuilder private var mark: some View {
         switch state {
-        case .done: Image(.approved).resizable().scaledToFit().foregroundStyle(Theme.Dot.ok)
+        case .done: Icon(.approved, .fit(Theme.Space.xl), color: Theme.Dot.ok)
         case .now: digit(Theme.Fill.onStrong).background(Theme.Fill.strong, in: Circle())
         case .later, .skipped: digit(Theme.Ink.secondary).overlay(Circle().strokeBorder(Theme.Dot.idle, lineWidth: 1.5))
         }

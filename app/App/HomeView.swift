@@ -53,7 +53,7 @@ struct HomePage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: Route.settings) { Image(.settings).foregroundStyle(Theme.Ink.link) }.accessibilityLabel("Settings")
+                NavigationLink(value: Route.settings) { Icon(.settings, .bar, color: Theme.Ink.link) }.accessibilityLabel("Settings")
             }
         }
     }

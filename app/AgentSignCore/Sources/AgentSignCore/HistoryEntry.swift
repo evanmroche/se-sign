@@ -143,15 +143,15 @@ public extension CardText {
         }
     }
 
-    static func symbol(_ r: HistoryEntry.Result) -> String {
+    static func symbol(_ r: HistoryEntry.Result) -> Symbols {
         switch r {
-        case .approved, .approvedOn: return "checkmark.circle.fill"
-        case .denied, .deniedOn: return "minus.circle"
-        case .expired, .noAnswer: return "hourglass"
-        case .notKnown: return "questionmark.circle"
-        case .ended, .leftTo: return "minus.circle"
-        case .refused: return "exclamationmark.octagon.fill"
-        case .failed, .notConfirmed, .noTouch, .noYubiKey, .noMorePINs, .notFetched: return "exclamationmark.triangle.fill"
+        case .approved, .approvedOn: return .approved
+        case .denied, .deniedOn: return .denied
+        case .expired, .noAnswer: return .expired
+        case .notKnown: return .notKnown
+        case .ended, .leftTo: return .ended
+        case .refused: return .danger
+        case .failed, .notConfirmed, .noTouch, .noYubiKey, .noMorePINs, .notFetched: return .notice
         }
     }
 

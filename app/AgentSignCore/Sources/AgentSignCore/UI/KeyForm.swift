@@ -97,7 +97,7 @@ public struct KeyForm: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(.copied).textRole(.button, color: Theme.Ink.link).opacity(k == kind ? 1 : 0).accessibilityHidden(true)
+                        Icon(.copied, .button, color: Theme.Ink.link).opacity(k == kind ? 1 : 0)
                     }
                     .padding(.horizontal, Theme.Space.l)
                     .padding(.vertical, Theme.rowPadding.top)

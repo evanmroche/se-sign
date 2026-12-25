@@ -92,7 +92,7 @@ public final class DemoController: ObservableObject {
         switch phase {
         case .open: break
         case .asking: card.footer.result?.words.sentence = DemoPrompt.reason
-        case .over(let end): card.footer.result = .init(symbol: end.symbol.rawValue, words: end.words)
+        case .over(let end): card.footer.result = .init(symbol: end.symbol, words: end.words)
         }
         return (card, ready)
     }

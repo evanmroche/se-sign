@@ -53,7 +53,6 @@ struct ScanView: View {
 /// what the camera sees.
 struct ScanPage<Camera: View>: View {
     @Environment(\.dynamicTypeSize) private var size
-    @ScaledMetric(relativeTo: .title) private var symbol: CGFloat = Theme.Size.resultSymbol
     let isDenied: Bool
     let problem: String?
     @ViewBuilder let camera: Camera
@@ -104,8 +103,7 @@ struct ScanPage<Camera: View>: View {
 
     private var denied: some View {
         VStack(spacing: Theme.Space.s) {
-            Image(.camera).resizable().scaledToFit().frame(width: symbol * 1.5, height: symbol * 1.5)
-                .foregroundStyle(Theme.Ink.secondary).padding(.bottom, Theme.Space.s).accessibilityHidden(true)
+            Icon(.camera, .empty, color: Theme.Ink.secondary).padding(.bottom, Theme.Space.s)
             NameText("The camera is off").textRole(.status).accessibilityAddTraits(.isHeader)
             NameText("Turn it on, or paste the link.").textRole(.value, color: Theme.Ink.secondary)
         }
@@ -125,7 +123,7 @@ struct ScanPage<Camera: View>: View {
                 VStack(alignment: large ? .leading : .center, spacing: Theme.Space.xs) {
                     if let problem {
                         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                            Image(.notice).accessibilityHidden(true)
+                            Icon(.notice, .text)
                             NameText(problem)
                         }
                         .textRole(.noticeTitle, color: Theme.Ink.warning)

@@ -260,9 +260,9 @@ private struct SetupStepRow<Content: View>: View {
 
     @ViewBuilder private var mark: some View {
         switch state {
-        case .done where isOff: Image(.denied).resizable().scaledToFit().foregroundStyle(Theme.Dot.idle)
-        case .done: Image(.approved).resizable().scaledToFit().foregroundStyle(Theme.Dot.ok)
-        case .now where isNotice: Image(.notice).resizable().scaledToFit().foregroundStyle(Theme.Dot.warning)
+        case .done where isOff: Icon(.denied, .fit(badge), color: Theme.Dot.idle)
+        case .done: Icon(.approved, .fit(badge), color: Theme.Dot.ok)
+        case .now where isNotice: Icon(.notice, .fit(badge), color: Theme.Dot.warning)
         case .now: Circle().fill(Theme.Ink.primary).overlay { digit(Theme.surface) }
         case .later, .skipped: Circle().strokeBorder(Theme.controlBorder, lineWidth: 1.5).overlay { digit(Theme.Ink.secondary) }
         }
@@ -277,13 +277,12 @@ private extension SetupStepRow where Content == EmptyView {
 
 /// A key and what it is for.
 private struct KeyLine: View {
-    @ScaledMetric(relativeTo: .subheadline) private var column: CGFloat = Theme.Size.leadColumn
     let symbol: Symbols
     let name, use: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-            LeadSymbol(name: symbol.rawValue, color: Theme.Ink.secondary, column: column)
+            Icon(symbol, .row, color: Theme.Ink.secondary)
             VStack(alignment: .leading, spacing: 0) {
                 NameText(name).textRole(.value)
                 NameText(use).textRole(.note)
@@ -300,7 +299,7 @@ private struct StatusNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            Image(.notice).textRole(.value, color: Theme.Dot.warning).accessibilityHidden(true)
+            Icon(.notice, .text, color: Theme.Dot.warning)
             NameText(text).textRole(.value)
         }
     }
@@ -371,8 +370,8 @@ struct PairedHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Image(.approved).resizable().scaledToFit().frame(width: mark, height: mark).foregroundStyle(Theme.Dot.ok)
-                .padding(.bottom, Theme.Space.s).accessibilityHidden(true)
+            Icon(.approved, .fit(mark), color: Theme.Dot.ok)
+                .padding(.bottom, Theme.Space.s)
             NameText("\(relay) is paired").textRole(role).accessibilityAddTraits(.isHeader)
             if let text { NameText(text).textRole(.row, color: Theme.Ink.secondary) }
         }

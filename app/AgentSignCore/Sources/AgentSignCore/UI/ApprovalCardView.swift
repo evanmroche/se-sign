@@ -206,7 +206,7 @@ public struct ApprovalCardView<Extra: View>: View {
 
     private var header: some View {
         let kind = HStack(spacing: Theme.Space.s) {
-            Image(systemName: model.header.symbol).textRole(.kind, color: Theme.Ink.secondary).fontWeight(.medium)
+            Icon(model.header.symbol, .cardHeader, color: Theme.Ink.secondary)
             Text(verbatim: model.header.kind).textRole(.kind)
         }
         return ViewThatFits(in: .horizontal) {

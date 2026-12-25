@@ -8,7 +8,7 @@ struct ListRow: View {
         case mark(Tone)
         case symbol(Symbols)
         /// By its system name, as the models of a request give it.
-        case symbolName(String)
+        case symbolName(Symbols)
         /// For a row that does something.
         case action(Symbols)
         case none
@@ -33,7 +33,7 @@ struct ListRow: View {
             }
             if opens {
                 // In the middle, as the system draws it.
-                Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
+                Icon(.opensPage, .accessory, color: Color(uiColor: .tertiaryLabel))
             }
         }
         .contentShape(Rectangle())
@@ -58,33 +58,11 @@ struct ListRow: View {
     @ViewBuilder private var leadView: some View {
         switch lead {
         case .mark(let tone): if let level = StatusMark.Level(tone) { StatusMark(level) } else { Color.clear.frame(width: column, height: 1) }
-        case .symbol(let s): symbol(s.rawValue, Theme.Ink.secondary)
-        case .symbolName(let s): symbol(s, Theme.Ink.secondary)
-        case .action(let s): symbol(s.rawValue, Theme.Ink.link)
+        case .symbol(let s): Icon(s, .row, color: Theme.Ink.secondary)
+        case .symbolName(let s): Icon(s, .row, color: Theme.Ink.secondary)
+        case .action(let s): Icon(s, .row, color: Theme.Ink.link)
         case .none: EmptyView()
         }
-    }
-
-    private func symbol(_ s: String, _ color: Color) -> some View {
-        LeadSymbol(name: s, color: color, column: column)
-    }
-}
-
-/// A symbol in its column. A wide one, as the one for commits, gets smaller, so it never touches the text.
-struct LeadSymbol: View {
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 17
-    @ScaledMetric(relativeTo: .body) private var lift: CGFloat = 6
-    let name: String
-    let color: Color
-    let column: CGFloat
-
-    var body: some View {
-        Image(systemName: name).resizable().scaledToFit().fontWeight(.medium).foregroundStyle(color)
-            .frame(width: min(side * 1.15, column), height: side)
-            .frame(width: column)
-            // The middle of the symbol is at the middle of the capitals.
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + lift }
-            .accessibilityHidden(true)
     }
 }
 

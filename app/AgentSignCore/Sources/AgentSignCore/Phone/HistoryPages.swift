@@ -48,7 +48,7 @@ public struct EntryPageModel {
 
     public let act: String
     public let tone: Tone
-    public let symbol: String
+    public let symbol: Symbols
     public let result: String
     /// The full time, and what it means.
     public let second: String

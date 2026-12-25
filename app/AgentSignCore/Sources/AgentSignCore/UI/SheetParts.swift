@@ -71,7 +71,7 @@ public struct FieldNote: View {
 
     public var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            if isError { Image(.danger).textRole(.value, color: Theme.Dot.danger).accessibilityHidden(true) }
+            if isError { Icon(.danger, .text, color: Theme.Dot.danger) }
             NameText(text).textRole(.value, color: isError ? Theme.Ink.danger : Theme.Ink.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,7 +105,7 @@ public struct SheetButton: View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         Button(action: action) {
             HStack(spacing: Theme.Space.s) {
-                if isRunning { ProgressView().tint(ink) } else if let symbol { Image(symbol).fontWeight(.medium).accessibilityHidden(true) }
+                if isRunning { ProgressView().tint(ink) } else if let symbol { Icon(symbol, .button) }
                 NameText(title).multilineTextAlignment(.center)
             }
             .textRole(.button, color: ink)

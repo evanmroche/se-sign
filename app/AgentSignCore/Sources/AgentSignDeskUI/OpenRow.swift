@@ -38,10 +38,9 @@ struct ActiveRow<Label: View>: View {
     var body: some View {
         let row = HStack(spacing: Theme.Space.m) {
             label
-            Image(.opensPage).font(TextRole.note.font()).imageScale(.small).foregroundStyle(Theme.Dot.idle)
+            Icon(.opensPage, .accessory, color: Theme.Dot.idle)
                 .rotationEffect(.degrees(isOpen == true ? 90 : 0))
                 .frame(width: Theme.Desk.chevron - Theme.Space.m)
-                .accessibilityHidden(true)
         }
         .padding(Theme.rowPadding)
         .frame(minHeight: Theme.Size.hitArea)

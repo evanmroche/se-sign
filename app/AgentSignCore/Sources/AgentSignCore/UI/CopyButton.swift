@@ -38,8 +38,8 @@ public struct CopyButton: View {
         } label: {
             // Both symbols keep their room, so the text beside them does not move.
             ZStack {
-                Image(.copy).opacity(copied ? 0 : 1)
-                Image(.copied).opacity(copied ? 1 : 0)
+                Icon(.copy, .control).opacity(copied ? 0 : 1)
+                Icon(.copied, .control).opacity(copied ? 1 : 0)
             }
             .textRole(.note, color: Theme.Ink.link)
             .frame(minWidth: Theme.Size.hitArea, minHeight: Theme.Size.hitArea)

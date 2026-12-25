@@ -8,7 +8,6 @@ struct ChangedFilesView: View {
     /// The most characters of a path before its middle is left out.
     private static let maxPath = 90
     @Environment(\.dynamicTypeSize) private var size
-    @ScaledMetric(relativeTo: .footnote) private var column = Theme.Size.leadColumn
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
     private let files: [FileLine]
     private let isOpen: Bool
@@ -61,7 +60,7 @@ struct ChangedFilesView: View {
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                symbol(f).frame(width: column)
+                symbol(f)
                 // Long words stand under the path, so that they take no room from it.
                 let isLong = f.word.count > 17
                 VStack(alignment: .leading, spacing: 0) {
@@ -85,7 +84,7 @@ struct ChangedFilesView: View {
         }
     }
 
-    private func symbol(_ f: FileLine) -> some View { Image(f.symbol).textRole(.note).imageScale(.medium) }
+    private func symbol(_ f: FileLine) -> some View { Icon(f.symbol, .cardRow, color: Theme.Ink.secondary) }
     private func word(_ f: FileLine) -> some View { Text(verbatim: f.word).textRole(.note) }
 }
 #endif

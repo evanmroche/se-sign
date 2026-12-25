@@ -33,7 +33,7 @@ struct EmptyPage: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label(words.fact, symbol: symbol)
+            Label(words.fact, symbol: symbol, in: .empty)
         } description: {
             Text(verbatim: words.sentence ?? "")
         }

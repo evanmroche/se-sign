@@ -221,7 +221,7 @@ public struct CheckedRow: Equatable, Codable, Sendable {
 /// review and the state, so the tests see what the owner sees. Views decide nothing.
 public struct CardModel: Equatable {
     public struct Header: Equatable {
-        public var symbol: String
+        public var symbol: Symbols
         public var kind: String
         /// Nil when no paired relay sent the request.
         public var relay: String?
@@ -296,11 +296,11 @@ public struct CardModel: Equatable {
         public var keys: [Key] = []
         public enum Key: String, Sendable { case esc, enter }
         /// Only on Approve. The view leaves it out when there is no room.
-        public var symbol: String?
+        public var symbol: Symbols?
         /// Fixed, whatever the text says.
         public var identifier: String { "card.\(action.rawValue.lowercased())" }
 
-        init(_ action: Action, _ text: String, _ look: Look = .neutral, spoken: String? = nil, isReady: Bool = true, symbol: String? = nil) {
+        init(_ action: Action, _ text: String, _ look: Look = .neutral, spoken: String? = nil, isReady: Bool = true, symbol: Symbols? = nil) {
             self.action = action
             self.text = text
             self.spoken = spoken ?? text
@@ -312,10 +312,10 @@ public struct CardModel: Equatable {
 
     public struct Result: Equatable {
         /// Nil: the mark of an approval, or a spinner.
-        public var symbol: String?
+        public var symbol: Symbols?
         public var words: Words
 
-        init(symbol: String?, words: Words) {
+        init(symbol: Symbols?, words: Words) {
             self.symbol = symbol
             self.words = words
         }
@@ -328,7 +328,7 @@ public struct CardModel: Equatable {
             case .danger: s = .danger
             default: s = .notice
             }
-            self.init(symbol: s.rawValue, words: words)
+            self.init(symbol: s, words: words)
         }
     }
 
