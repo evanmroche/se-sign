@@ -16,6 +16,10 @@ public enum PhoneText {
     /// The relays know only the connection key from before.
     public static let pairAgain = Words(.notice, "Pair each relay again", "This iPhone has a new connection key.")
 
+    public static let keyIsGone = Words(.plain, "This key is gone")
+    /// The owner made the missing keys.
+    public static let newKeys = Words(.ok, "New keys made", "Install them on your servers and GitHub. Until then, logins fail.")
+
     /// Why a pasted or opened link is no good. `error`: from `PairingLink`.
     public static func badLink(_ error: Error) -> Words {
         switch "\(error)" {
@@ -25,15 +29,17 @@ public enum PhoneText {
         }
     }
 
+    public static let whyBanners = "A request waits for 60 seconds only. A banner tells you at once."
+
     /// Under the title of the question about banners.
     public static func bannerOffer(_ o: BannerOffer, relay: String) -> Words {
         switch o {
-        case .direct: return Words(.plain, "Banners from \(relay)", "\(relay) sends them itself, through Apple. It gets the push address of this iPhone.")
+        case .direct: return Words(.plain, "Banners from \(relay)", whyBanners)
         case .olderRelay:
             return Words(.notice, "Banners from \(relay)",
-                         "\(relay) sends them itself, through Apple. It gets the push address of this iPhone. Until you update \(relay), Apple sees its name and the ID of each request.")
+                         "\(whyBanners) Until you update \(relay), Apple can read its name and the ID of each request.")
         case .notPossible:
-            return Words(.gray, "\(relay) cannot send banners", "Keep this app open while your agent works. A request waits for 60 seconds only.")
+            return Words(.gray, "\(relay) cannot send banners", "Keep this app open while your agent works.")
         }
     }
 }

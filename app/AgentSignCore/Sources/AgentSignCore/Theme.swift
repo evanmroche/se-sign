@@ -202,11 +202,16 @@ public enum Theme {
 
     // MARK: Names
 
-    /// The name of a relay, host, or device as it is drawn: it never breaks at a hyphen (U+2011
-    /// takes its place). For drawing only. Give VoiceOver, the clipboard, a search, and every
+    private static let longName = 16
+
+    /// The name of a relay, host, or device as it is drawn: a name of 16 characters or less never breaks
+    /// at a hyphen (U+2011 takes its place). For drawing only. Give VoiceOver, the clipboard, a search, and every
     /// comparison the real name, and never use it for a command or a monospaced value.
     public static func drawnName(_ name: String) -> String {
-        name.replacingOccurrences(of: "-", with: "\u{2011}")
+        // A long name must break somewhere, and after a hyphen is better than inside a number.
+        name.split(separator: " ", omittingEmptySubsequences: false).map { word in
+            word.replacingOccurrences(of: "-", with: word.count > longName ? "\u{2011}\u{200B}" : "\u{2011}")
+        }.joined(separator: " ")
     }
 
     // MARK: Settings

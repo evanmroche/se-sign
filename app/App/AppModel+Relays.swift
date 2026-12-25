@@ -105,7 +105,7 @@ extension AppModel {
             let done = try await engine.pair(link, transport: Keys.publicPoint(.transport))
             screens.show(.banners(done.relay, done.offer))
             // The setup has a last screen of its own.
-            if Store.setup?.isOpen != true { screens.show(.paired(done.relay, isFirst: engine.relays.count == 1)) }
+            if Store.setup?.isOpen != true { screens.show(.paired(done.relay)) }
             screens.close(AppSheet.pair(link).id)
             return nil
         } catch {

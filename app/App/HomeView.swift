@@ -56,7 +56,7 @@ struct HomePage: View {
     private var status: some View {
         let s = home.status
         let buttons = s.buttons.filter { hasDemo || $0.action != .tryDemo }
-        return StatusHeader(StatusMark.Level(s.tone), s.title, lines: [home.statusLine], text: s.text,
+        return StatusHeader(StatusMark.Level(s.tone), s.title, text: s.text,
                             steps: buttons.map { b in .init(b.title) { act(b.action) } })
             .padding(.vertical, Theme.Space.xs)
     }
@@ -108,7 +108,12 @@ struct HomePage: View {
         }
     }
 
-    private var relays: some View {
+    /// With no relay, the status has the button.
+    @ViewBuilder private var relays: some View {
+        if !home.relays.isEmpty || home.status.id != "home.norelay" { relaySection }
+    }
+
+    private var relaySection: some View {
         Section {
             ForEach(home.relayRows) { r in
                 NavigationLink(value: Route.relay(r.id)) { ListRow(lead: .mark(r.tone), title: r.name, second: r.text) }
@@ -127,6 +132,9 @@ struct HomePage: View {
                     NavigationLink(value: Route.key(k.id)) {
                         ListRow(lead: k.text == nil ? .symbol(k.symbol) : .mark(k.tone), title: k.name, second: k.text)
                     }
+                }
+                if let text = home.installText {
+                    NavigationLink(value: Route.installKeys) { ListRow(lead: .mark(.notice), title: "Install the keys", second: text) }
                 }
                 if home.canAddKey { Button(action: newKey) { ListRow(lead: .action(.add), title: "New key…") } }
             } header: {

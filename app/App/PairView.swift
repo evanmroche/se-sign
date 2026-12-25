@@ -15,6 +15,9 @@ struct PairView: View {
                 model.path = [.relay(rk)]
             }, openSettings: {
                 if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
+            }, scan: {
+                model.closeSheet()
+                model.screens.show(.scan, first: true)
             }, close: { model.closeSheet() })
         }
     }
@@ -103,15 +106,17 @@ private struct PasteControl: UIViewRepresentable {
 /// The end of a pairing after the setup.
 struct PairedPage: View {
     let relay: String
-    let keys: [PublicKeyRow]
-    var tryIt: () -> Void = {}
+    let hasKeysToInstall: Bool
+    let install: () -> Void
     let done: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            PairedHeader(relay: relay, isFirst: !keys.isEmpty)
-            if !keys.isEmpty { InstallKeys(relay: relay, keys: keys, tryIt: tryIt) }
-            SheetButton("Done", action: done)
+            PairedHeader(relay: relay, text: hasKeysToInstall ? InstallKeysPage.why : nil, role: .act)
+            VStack(spacing: Theme.Space.s) {
+                if hasKeysToInstall { SheetButton("Install the keys", action: install) }
+                SheetButton("Done", hasKeysToInstall ? .neutral : .primary, action: done)
+            }
         }
     }
 }

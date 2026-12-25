@@ -23,16 +23,18 @@ struct FitSheet<Content: View>: View {
                 page
             }
         }
-        .presentationDetents(height > 0 ? [.height(fit), .large] : [.medium, .large], selection: $detent)
+        .presentationDetents(height == 0 ? [.medium, .large] : fits ? [.height(fit), .large] : [.large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.cardPage)
         .onChange(of: fit) {
             // A sheet that the owner dragged to full height stays there.
-            if detent != .large { detent = .height(fit) }
+            if !fits { detent = .large } else if detent != .large { detent = .height(fit) }
         }
     }
 
     private var fit: CGFloat { height + bar }
+    /// A taller sheet than the screen would end over the lower edge.
+    private var fits: Bool { fit < UIScreen.main.bounds.height * 0.8 }
 
     private var page: some View {
         ScrollView {
@@ -52,6 +54,7 @@ struct FitSheet<Content: View>: View {
 /// How something that the owner did ended, and at most one next step.
 struct NoticePage: View {
     let words: Words
+    var detail: String?
     let button: String?
     let run: () -> Void
     let close: () -> Void
@@ -59,10 +62,30 @@ struct NoticePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             ResultLine(.init(words))
+            if let detail {
+                DisclosureGroup {
+                    LongDetail(text: detail)
+                } label: {
+                    Text("Technical reason").textRole(.value, color: Theme.Ink.link).fontWeight(.medium)
+                }
+                .tint(Theme.Ink.link)
+            }
             VStack(spacing: Theme.Space.s) {
                 if let button { SheetButton(button, action: run) }
                 SheetButton("Close", .neutral, action: close)
             }
         }
+    }
+}
+
+/// A raw text of iOS, as it came.
+private struct LongDetail: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text).textRole(.note, mono: true).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, Theme.Space.s)
     }
 }

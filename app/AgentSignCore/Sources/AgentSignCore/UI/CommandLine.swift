@@ -16,7 +16,9 @@ public struct CommandRow: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
+        // In large text the command needs the whole width.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
             Text(verbatim: Self.drawn(command, longest: size.isAccessibilitySize ? 12 : 28))
                 .accessibilityLabel(Text(verbatim: command))
                 .textRole(.value, mono: true)

@@ -14,12 +14,11 @@ final class PairProblemTests: XCTestCase {
              .tryAgain, "Pair"),
             (.nameTaken(relay: "build-vm", rk: "r1"), "You already paired another relay named build-vm. Remove that one first if this one replaces it.", nil,
              .showRelay("r1"), "Show it"),
-            (.oldLink, "This link was used already, or is older than 10 minutes. Run this again and scan the new code:", "sudo agent-sign pair", .close, "Close"),
+            (.oldLink, "This link was used already, or is older than 10 minutes. Run this on your server for a new code:", "sudo agent-sign pair", .scan, "Scan the code"),
             (.notReached, "Cannot reach build-vm. Is Tailscale or the VPN on?", nil, .tryAgain, "Try again"),
             (.relay(.noAnswer(after: 15)), "Cannot reach build-vm. Is Tailscale or the VPN on?", nil, .tryAgain, "Try again"),
-            (.wrongRelay, "The answer is not from build-vm. Do not pair. Run this again on the server:", "sudo agent-sign pair", .close, "Close"),
             (.full, "build-vm has 4 devices already. To see them and remove one, run this on build-vm:", "sudo agent-sign devices", .close, "Close"),
-            (.keyHeld("login"), "Another device on build-vm already has this key. Remove it there first.", nil, .close, "Close"),
+            (.keyHeld("login"), "Another device on build-vm already has this key. To see it and remove it, run this on build-vm:", "sudo agent-sign devices", .close, "Close"),
             (.cannotSave, "build-vm could not save the pairing. Check its disk.", nil, .tryAgain, "Try again"),
             (.noKeys, "raw text.", nil, .tryAgain, "Try again"),
         ]
@@ -31,24 +30,37 @@ final class PairProblemTests: XCTestCase {
             XCTAssertEqual(p.button, button, fact)
             XCTAssertEqual(p.words.tone, .danger)
         }
-        XCTAssertTrue(problem(.oldLink, .mac).words.fact.hasSuffix("Run this again and paste the new link:"))
+        XCTAssertTrue(problem(.oldLink, .mac).words.fact.hasSuffix("for a new link:"))
+        XCTAssertEqual(problem(.oldLink, .mac).step, .close, "the Mac has no scanner")
     }
 
     /// A proxy on the way can have paired its own keys. Then every device must go.
     func testAPairingThatWasNotConfirmed() {
         let p = problem(.notConfirmed)
-        XCTAssertTrue(p.words.fact.hasPrefix("The pairing was not confirmed. "))
-        XCTAssertEqual(p.words.command, "sudo agent-sign unpair")
+        XCTAssertEqual(p.alarm?.tone, .danger)
+        XCTAssertEqual(p.alarm?.fact, "The pairing was not confirmed")
+        XCTAssertEqual(p.alarm?.command, "sudo agent-sign unpair")
+        XCTAssertNil(p.restart, "every device must go first")
         XCTAssertEqual(p.step, .close, "the same link must not go out again")
+    }
+
+    /// Another computer answered. The way out and a new start are two things, and the first has no command.
+    func testAnAnswerFromAnotherComputer() {
+        let p = problem(.wrongRelay)
+        XCTAssertEqual(p.alarm?.fact, "Another computer answered, not build-vm")
+        XCTAssertNil(p.alarm?.command)
+        XCTAssertEqual(p.step, .close)
+        XCTAssertEqual(p.restart?.fact, "Start again on the server")
+        XCTAssertEqual(p.restart?.command, "sudo agent-sign pair")
     }
 
     /// After a call the owner must look for a strange device. With no call, or with a command that shows
     /// or removes all of them, there is nothing more to say.
     func testWhoMustLookForAStrangeDevice() {
-        for t in [PairTrouble.oldLink, .deviceTaken, .notReached, .wrongRelay, .cannotSave, .keyHeld("x"), .relay(.offline), .other("x")] {
+        for t in [PairTrouble.oldLink, .deviceTaken, .notReached, .wrongRelay, .cannotSave, .relay(.offline), .other("x")] {
             XCTAssertTrue(problem(t).mayHaveArrived, "\(t)")
         }
-        for t in [PairTrouble.noKeys, .badDeviceName, .nameTaken(relay: "a", rk: "b"), .full, .notConfirmed, .badLink] {
+        for t in [PairTrouble.noKeys, .badDeviceName, .nameTaken(relay: "a", rk: "b"), .full, .keyHeld("x"), .notConfirmed, .badLink] {
             XCTAssertFalse(problem(t).mayHaveArrived, "\(t)")
         }
     }

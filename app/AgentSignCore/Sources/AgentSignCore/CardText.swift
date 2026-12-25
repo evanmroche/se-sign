@@ -865,9 +865,9 @@ public enum CardText {
 
     public enum Keys {
         public static func notMade(_ reason: String) -> Words { Words(.danger, "The keys were not made", reason) }
-        public static func pushDidNotStart(_ text: String) -> Words {
-            Words(.notice, "Push did not start", "iOS gave this reason: \(text). Agent Sign tries again when you open it.")
-        }
+        /// The reason of iOS is for the details: it says nothing to most owners.
+        public static let pushDidNotStart = Words(.notice, "Banners do not work yet",
+                                                  "You see requests only while this app is open.")
         public static let ownerCheckFailed = Words(.notice, "The owner check failed", "Nothing was deleted.")
         public static func notDeleted(_ key: String, _ reason: String) -> Words { Words(.danger, "\(key) was not deleted", reason) }
         public static let anotherChange = Words(.notice, "Another key change is running", "Wait for it to end.")
