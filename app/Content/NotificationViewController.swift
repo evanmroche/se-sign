@@ -28,17 +28,35 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         #if DEBUG && targetEnvironment(simulator)
         if let sample = info["sample"] as? String { return add(.init(notification: id, relay: SampleController.relay, rid: sample)) }
         #endif
+        if notification.request.content.categoryIdentifier == DemoBanner.category {
+            // A push with this category shows no card.
+            return DemoBanner.isOwn(notification.request) ? showDemo() : showNoRequest(isLocked: false)
+        }
         switch PushWire.open(info) {
         case .request(let relay, let rid, let exp):
             let cached = (info["signed"] as? Data).flatMap { try? JSONDecoder().decode(SignedResponse.self, from: $0) }
             add(.init(notification: id, relay: relay, rid: rid, exp: exp, cached: cached))
         case let other:
-            // It must not take the place of a request.
-            guard cards.current == nil else { return }
-            let card = NoRequestCard(isLocked: other == .unreadable) { [weak self] in self?.openApp() }
-            mount(card.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] in self?.setHeight($0) }
-                .fixedSize(horizontal: false, vertical: true))
+            showNoRequest(isLocked: other == .unreadable)
         }
+    }
+
+    private func showNoRequest(isLocked: Bool) {
+        // It must not take the place of a request.
+        guard cards.current == nil else { return }
+        let card = NoRequestCard(isLocked: isLocked) { [weak self] in self?.openApp() }
+        mount(card.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] in self?.setHeight($0) }
+            .fixedSize(horizontal: false, vertical: true))
+    }
+
+    /// The card of the demo. A real request takes its place.
+    private func showDemo() {
+        guard cards.current == nil else { return }
+        let run = DemoRun(showDetails: UserDefaults.appGroup.bool(forKey: Theme.showDetailsKey))
+        mount(DemoCard(run, space: space, end: { [weak self] in
+            DemoBanner.remove()
+            self?.extensionContext?.dismissNotificationContentExtension()
+        }, onHeight: { [weak self] in self?.setHeight($0) }))
     }
 
     private func add(_ i: NotificationCards.Item) {
