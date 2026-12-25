@@ -5,21 +5,26 @@ extension AppModel {
     // MARK: Requests
 
     /// A tap on a row.
-    func open(_ r: WaitingRequest) { show(ApprovalController(relay: r.relay, request: r.request), .request) }
+    func open(_ r: WaitingRequest) { show(RequestController(relay: r.relay, request: r.request), .request) }
 
     /// A tap on a banner, or a link on the notification card.
     func open(rid: String, rk: String, page: Store.Page) {
         guard let relay = Store.relay(rk: rk) else { return sayNotPaired() }
-        show(ApprovalController(relay: relay, requestID: rid), page)
+        if page == .unexpected { return path = [.unexpected(.request(rk: rk, rid: rid))] }
+        show(RequestController(relay: relay, requestID: rid), page)
     }
 
     func sayNotPaired() { say(PhoneText.notPaired, .init(title: "Pair a relay…", action: .pair)) }
 
     /// A card never replaces the open one. It waits for it.
-    private func show(_ c: ApprovalController, _ page: Store.Page) {
+    private func show(_ c: RequestController, _ page: Store.Page) {
         c.canClose = true
         c.onFinished = { [weak self, weak c] in
             if let c { self?.finished(c) }
+        }
+        // The app is open already: the home screen shows what is wrong with a key.
+        c.onAction = { [weak self, weak c] in
+            if $0 == .openApp, let c { self?.close(c) }
         }
         c.start()
         screens.show(.card(c, page: page), first: true)
@@ -27,7 +32,7 @@ extension AppModel {
     }
 
     /// Closes only this card. After an answer, the oldest request that still waits comes next.
-    private func finished(_ c: ApprovalController) {
+    private func finished(_ c: RequestController) {
         let id = AppSheet.card(rk: c.relay.rk, c.requestID)
         screens.close(id)
         Task { await refresh() }
@@ -40,6 +45,14 @@ extension AppModel {
             return other != id && !closedCards.contains(other)
         }
         if let next { open(next) }
+    }
+
+    private func close(_ c: RequestController) { screens.close(AppSheet.card(rk: c.relay.rk, c.requestID)) }
+
+    /// "Did not expect this?" on a card, which has ended then.
+    func help(_ c: RequestController) {
+        close(c)
+        path = [.unexpected(.request(rk: c.relay.rk, rid: c.requestID))]
     }
 
     /// The owner closed the sheet that is open. For a card, this answers nothing.

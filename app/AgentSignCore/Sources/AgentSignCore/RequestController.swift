@@ -90,6 +90,11 @@ public final class RequestController: ObservableObject {
     public var waiting: Int { get { state.waiting } set { state.waiting = newValue } }
     public var canClose: Bool { get { state.canClose } set { state.canClose = newValue } }
     public var voiceOver: Bool { get { state.voiceOver } set { state.voiceOver = newValue } }
+    /// A sheet is open over the card, so the card must not close by itself under it.
+    public var isCovered = false {
+        // The owner needs time to look at the card again.
+        didSet { if oldValue, !isCovered { cameBack() } }
+    }
 
     private let services: RequestServices
     private let words: DeviceWords
@@ -215,6 +220,8 @@ public final class RequestController: ObservableObject {
     }
 
     public func openSubject() { state.choices.subjectOpened = true }
+    /// "Show all" of another long text.
+    public func open(_ f: CardFold) { state.choices.opened.insert(f) }
     public func showDetails(_ on: Bool) { state.choices.showDetails = on }
     /// False while the end of the last notice was not on the screen.
     public func warningsSeen(_ seen: Bool) { state.choices.warningsSeen = seen }
@@ -382,7 +389,7 @@ public final class RequestController: ObservableObject {
     private func tick() {
         let now = services.now()
         if let endedAt {
-            if let s = card.footer.closesAfter, now.timeIntervalSince(endedAt) >= s { finish() }
+            if !isCovered, let s = card.footer.closesAfter, now.timeIntervalSince(endedAt) >= s { finish() }
             return
         }
         showTime()

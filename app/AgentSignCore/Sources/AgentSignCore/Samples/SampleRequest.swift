@@ -36,7 +36,11 @@ enum SampleRequest {
     }
 
     static func review(_ r: SignRequest, pins: [String: String] = [:], info: [String: PinInfo] = [:]) -> Review {
-        Checks.review(r, relay: relay, context: CheckContext(keyBlobs: [r.key: mine], hostPins: pins, pinInfo: info, now: Sample.now))
+        Checks.review(r, relay: relay, context: context(r, pins: pins, info: info))
+    }
+
+    static func context(_ r: SignRequest, pins: [String: String] = [:], info: [String: PinInfo] = [:]) -> CheckContext {
+        CheckContext(keyBlobs: [r.key: mine], hostPins: pins, pinInfo: info, now: Sample.now)
     }
 
     // MARK: Login

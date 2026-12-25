@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 enum AppSheet: @preconcurrency Identifiable {
     /// `page`: what a link on the notification card asked for.
-    case card(ApprovalController, page: Store.Page)
+    case card(RequestController, page: Store.Page)
     case pair(PairingLink)
     /// The question after a pairing: may this relay send banners?
     case banners(Relay, BannerOffer)

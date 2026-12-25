@@ -29,8 +29,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         // No actions: Approve and Deny live in the long-press card, which can use Face ID. A
         // notification action runs in the background, where the Secure Enclave refuses Face ID.
-        center.setNotificationCategories([UNNotificationCategory(identifier: "SIGN_REQUEST", actions: [],
-                                                                 intentIdentifiers: [], options: [])])
+        center.setNotificationCategories([UNNotificationCategory(identifier: Banners.category, actions: [], intentIdentifiers: [],
+                                                                 hiddenPreviewsBodyPlaceholder: CardText.Banner.hidden, options: [])])
         return true
     }
 
