@@ -26,23 +26,45 @@ public struct Claim: Equatable, Hashable, Codable, Sendable {
     }
 }
 
-/// One row under "<relay> says (not checked)".
+/// One row under "Reported details".
 public struct ClaimRow: Equatable, Codable, Sendable {
     public var label: String
     public var value: Claim
     public var mono: Bool
     /// Only with details on.
     public var detail: Bool
+    /// The programs of `Started by`, the first one first. `value` has them as text, for a copy.
+    public var chain: [Claim]?
 
-    public init(_ label: String, _ value: Claim, mono: Bool = false, detail: Bool = false) {
+    public init(_ label: String, _ value: Claim, mono: Bool = false, detail: Bool = false, chain: [Claim]? = nil) {
         self.label = label
         self.value = value
         self.mono = mono
         self.detail = detail
+        self.chain = chain
     }
 
     /// The value as the card first draws it.
     public var cut: CutText { CutText(value.text) }
+}
+
+/// Who asked, as the relay knows it. The relay signs its answer, and it reads the account from the
+/// kernel, so the program that asks cannot change either. This is the only way for a text of the relay
+/// into a `CheckedRow`, and only a plain account name passes.
+public struct RequestOrigin: Equatable, Sendable {
+    public let relay: String
+    /// Nil when the relay gave none, or one that is not plain. An odd one is a claim.
+    public let account: String?
+
+    /// Use it only for an answer that is signed with the pinned key of `relay`. Nil when the request
+    /// names another relay.
+    init?(_ r: SignRequest, relay: Relay) {
+        guard r.rk == relay.rk else { return nil }
+        self.relay = relay.name
+        account = r.caller?.user.flatMap { HostName.isPlainUser($0) ? $0 : nil }
+    }
+
+    public var text: String { account.map { "\($0) on \(relay)" } ?? relay }
 }
 
 /// Everything in a request that nobody but the relay vouches for.
@@ -55,7 +77,8 @@ public struct RelayClaims: Equatable, Sendable {
     public var directory: Claim?
     /// The program chain, oldest first.
     public var programs: [Claim] = []
-    public var user: Claim?
+    /// An account name that is not plain. `RequestOrigin` has a plain one.
+    public var account: Claim?
     public var command: Claim?
     public var others: [Claim] = []
 
@@ -63,6 +86,8 @@ public struct RelayClaims: Equatable, Sendable {
 
     /// The longest name of a program, a user or a device.
     static let maxName = 64
+    /// The most programs of a chain. A relay sends 5.
+    static let maxPrograms = 32
 
     /// The repo of a commit or tag: the remote, or the folder when there is none to show.
     var repo: Claim? { remote ?? directory }
@@ -74,19 +99,14 @@ public struct RelayClaims: Equatable, Sendable {
         remote = Claim(r.remote.flatMap(GitRemote.display))
         directory = Claim(r.caller?.cwd)
         // The relay sends the newest program first.
-        programs = (r.caller?.chain ?? []).reversed().compactMap { Claim($0, max: Self.maxName) }
-        user = Claim(r.caller?.user, max: Self.maxName)
+        programs = (r.caller?.chain ?? []).prefix(Self.maxPrograms).reversed().compactMap { Claim($0, max: Self.maxName) }
+        account = r.caller?.user.flatMap { HostName.isPlainUser($0) ? nil : Claim($0, max: Self.maxName) }
         command = Claim(r.caller?.cmdline)
         others = (r.others ?? []).compactMap { Claim($0, max: Self.maxName) }
     }
 
-    /// "agent > bash > ssh, as ops". Without `all`, the 4 programs next to the request.
-    func startedBy(all: Bool) -> Claim? {
-        let shown = all ? programs[...] : programs.suffix(4)
-        let chain = ((shown.count < programs.count ? ["…"] : []) + shown.map(\.text)).joined(separator: " > ")
-        let parts = [chain, user.map { "as \($0.text)" } ?? ""].filter { !$0.isEmpty }
-        return Claim(parts.joined(separator: ", "))
-    }
+    /// "agent, bash, ssh": the text of the chain.
+    private var startedBy: Claim? { Claim(programs.map(\.text).joined(separator: ", ")) }
 
     /// "mac-desk, ipad", at most 4 names.
     var alsoAsked: Claim? {
@@ -113,7 +133,8 @@ public struct RelayClaims: Equatable, Sendable {
             add("Repo", repo)
             add("Folder", folder, detail: true)
         }
-        add("Started by", startedBy(all: details))
+        add("Account", account)
+        if let startedBy { out.append(.init("Started by", startedBy, chain: programs)) }
         add("Command", command, mono: true, detail: true)
         add("Also asked", alsoAsked)
         return out

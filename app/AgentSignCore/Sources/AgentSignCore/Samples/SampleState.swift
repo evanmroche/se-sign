@@ -54,13 +54,22 @@ public struct SampleState: Equatable {
             let these = buttons[id] ?? []
             if these.isEmpty { found.append("\(id) is missing") }
             for b in these {
-                let enabled = id == Self.denyID || approve == .yes
+                let enabled = approve == .yes || (id == Self.denyID && !denyWaits)
                 if b.enabled != enabled { found.append("\(id) is \(b.enabled ? "on" : "off"), and must be \(enabled ? "on" : "off")") }
                 if !screen.insetBy(dx: -0.5, dy: -0.5).contains(b.frame) { found.append("\(id) is not completely on the screen") }
                 if b.frame.height < minHeight - 0.5 { found.append("\(id) is \(Int(b.frame.height)) pt high, and must be \(Int(minHeight))") }
             }
         }
         return found
+    }
+
+    /// In the first second, the Mac also turns Deny off: a key or a click can be meant for another app.
+    private var denyWaits: Bool {
+        #if os(macOS)
+        id.hasPrefix("card.arming")
+        #else
+        false
+        #endif
     }
 
     public static let all: [SampleState] = list.split(separator: "\n").filter { !$0.hasPrefix("#") }.map { line in

@@ -89,6 +89,17 @@ enum ShownText {
         return String(out)
     }
 
+    /// The text in lines of `n` characters.
+    static func lines(_ text: String, of n: Int) -> String {
+        var lines: [Substring] = []
+        var rest = text[...]
+        while !rest.isEmpty {
+            lines.append(rest.prefix(n))
+            rest = rest.dropFirst(n)
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// The first `max` characters, and how many are left out. Hidden characters become U+FFFD.
     static func clip(_ text: String, max: Int) -> String {
         let s = text.unicodeScalars
@@ -141,13 +152,7 @@ extension Review.Row {
     /// not in the fingerprint.
     public var displayValue: String {
         guard isMono, value.count > 32, !value.contains(" ") else { return value }
-        var lines: [Substring] = []
-        var rest = value[...]
-        while !rest.isEmpty {
-            lines.append(rest.prefix(32))
-            rest = rest.dropFirst(32)
-        }
-        return lines.joined(separator: "\n")
+        return ShownText.lines(value, of: 32)
     }
 }
 
