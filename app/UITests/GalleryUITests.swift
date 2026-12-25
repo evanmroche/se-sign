@@ -117,7 +117,7 @@ final class GalleryUITests: XCTestCase {
 
     // MARK: A slow machine
 
-    /// The first try of a picture. XCTest reports a failed one as a fault of the test, and there is no error to catch.
+    /// XCTest reports a failed picture as a fault of the test, and there is no error to catch.
     private var mayMissPicture = false, missedPicture = false
 
     override func record(_ issue: XCTIssue) {
@@ -129,11 +129,16 @@ final class GalleryUITests: XCTestCase {
         }
     }
 
-    private func picture(_ app: XCUIApplication) -> XCUIScreenshot {
-        (mayMissPicture, missedPicture) = (true, false)
-        let first = app.screenshot()
-        mayMissPicture = false
-        return missedPicture ? app.screenshot() : first
+    /// Nil: a busy machine gave none, three times. The buttons and the audit are still checked.
+    private func picture(_ app: XCUIApplication, _ name: String) -> XCUIScreenshot? {
+        for _ in 0..<3 {
+            (mayMissPicture, missedPicture) = (true, false)
+            let shot = app.screenshot()
+            mayMissPicture = false
+            if !missedPicture { return shot }
+        }
+        slow.append(name)
+        return nil
     }
 
     /// The findings of the audit. A finding counts when a second audit has it too: on a busy machine, one can
@@ -153,8 +158,8 @@ final class GalleryUITests: XCTestCase {
         return first.filter { again.contains($0.key) }.map(\.line)
     }
 
-    /// Screens whose audit never ended. A few can happen on a busy machine.
-    private var notAudited: [String] = []
+    /// Screens with no picture, or whose audit never ended. A few can happen on a busy machine.
+    private var slow: [String] = []
 
     /// Nil: the audit did not end in time, twice.
     private func findings(_ app: XCUIApplication, _ state: SampleState, _ name: String) -> [(key: String, line: String)]? {
@@ -173,7 +178,7 @@ final class GalleryUITests: XCTestCase {
                 print("the audit of \(name) did not end: \(error)")
             }
         }
-        notAudited.append(name)
+        slow.append(name)
         return nil
     }
 
@@ -182,15 +187,17 @@ final class GalleryUITests: XCTestCase {
         let wanted = env["GALLERY_ONLY"].flatMap { $0.isEmpty ? nil : $0 } ?? "all"
         let app = try walk(wanted, looks: env["GALLERY_LOOKS"] ?? "light") { app, state, name in
             seen.insert(state.id)
-            let shot = XCTAttachment(screenshot: picture(app))
-            shot.name = name
-            shot.lifetime = .keepAlways
-            add(shot)
+            if let taken = picture(app, name) {
+                let shot = XCTAttachment(screenshot: taken)
+                shot.name = name
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
             problems += Self.buttonProblems(app, state).map { "\(name): \($0)" }
             problems += audit(app, state, name)
         }
         app.terminate()
-        if notAudited.count > 2 { problems.append("the audit did not end for \(notAudited.joined(separator: ", "))") }
+        if slow.count > 2 { problems.append("no picture or no audit of \(slow.joined(separator: ", "))") }
         XCTAssertFalse(seen.isEmpty, "no sample matches \(wanted)")
         if env["GALLERY_STRICT"] == "1" {
             problems += SampleState.matching(wanted == "all" ? "" : wanted, mac: false).filter { !seen.contains($0.id) }.map { "\($0.id): no sample" }

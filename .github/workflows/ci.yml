@@ -282,6 +282,16 @@ jobs:
           echo "$XCODEGEN_SHA256  xcodegen.zip" | shasum -a 256 -c
           unzip -q xcodegen.zip
           echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Start the simulator
+        # A new machine can need some minutes before it knows its simulators.
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: |
+          for _ in $(seq 20); do
+            if xcrun simctl boot "iPhone 17" || xcrun simctl list devices booted | grep -F "iPhone 17 ("; then break; fi
+            sleep 15
+          done
+          xcrun simctl bootstatus "iPhone 17"
       - name: UI tests
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
