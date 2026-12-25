@@ -180,7 +180,7 @@ for example at GitHub. `mac-git` and `mac-login` sign their own kind only.
 - **Deny**, Esc, and the close button send a denial. A card with no answer sends nothing, and the
   request expires.
 - The desk denies a request that fails a check, and shows the reason. It shows at most one such
-  notice a minute for each relay. **Recent requests** and the log have them all.
+  notice a minute for each relay. **History** and the log have them all.
 - After a failed signature, the card comes back with a **Not signed** row and needs a new
   **Approve**.
 - When another device answers first, the card and the Touch ID prompt close.
@@ -307,12 +307,16 @@ runs it at login. It never shows in the Dock. It lives in the menu bar, like Tai
 - **Menu**: the status and the name of this Mac, then the requests that wait, open SSH access, the
   relays, and the YubiKey. **Show request** gives the card the keyboard. **Keys** copies a public key.
   **Latest requests** shows the last 10.
-- **Window**: the device and its status, then the relays, the keys, the recent requests, and
-  the updates. Closing it does not quit the desk.
+- **First start**: with no key and no relay, the window opens once with the setup. It makes a key only
+  when you click **Make Mac keys**, and it adds the keys of a YubiKey only when you click. You can skip the
+  steps. **Set up…** in the menu opens them again until a relay is paired.
+- **Window**: a sidebar with **Overview**, **History**, **Relays**, **Keys**, **Trusted hosts**, and
+  **Updates** (Command-1 to Command-6). **Overview** shows the status, the requests that wait, open SSH
+  access, and the latest requests. **History** keeps the last 500 entries, and **Export…** saves them as
+  text. Closing the window does not quit the desk.
 - **Settings** (Command-comma) is a window of its own, with the pages **General** and **YubiKey**.
 - **Always show details**: off, the window and the approval card show names and status only. On,
-  they also show URLs, fingerprints, key sources, the full log lines, every row of a request,
-  and the commit message. The approval card has the same switch. A row that warns always shows.
+  they also show URLs, fingerprints, key sources, every row of a request, and the commit message. The approval card has the same switch. A row that warns always shows.
 - **Shortcut for "Show request"**: Control-Option-Command-S works in every app. It is off by default, and
   it answers nothing.
 - **Show in menu bar**: off removes the icon. The desk keeps running. To see the window, open
@@ -332,7 +336,7 @@ source. There are no release downloads.
 
 - The desk checks 60 seconds after it starts, then every 6 hours. After a failed check it tries again
   after 5 minutes, then twice as long each time, up to 6 hours.
-- **Install updates automatically** is off by default. Turn it on in the window. When it is
+- **Install updates automatically** is off by default. Turn it on under **Updates** in the window. When it is
   off, the desk checks and shows what is behind, but installs nothing by itself.
 - **Check for updates** works with the setting on or off. It offers **Install and restart** when a
   release changes the desk. That button updates every part, the relays first.
@@ -397,7 +401,7 @@ shows a warning. `--repin` pins the `allowed_signers` of a HEAD that you trust. 
 
 ### The YubiKey as a certificate authority
 
-Use **Create on YubiKey…** for `yk-ca` in the window, or `agent-sign-desk key create yk-ca`. Or make
+Use **Create on YubiKey…** for `yk-ca` under **Keys** in the window, or `agent-sign-desk key create yk-ca`. Or make
 the key by hand. This replaces any key that is already in 9d, so check `ykman piv info` first:
 
 ```bash
@@ -417,7 +421,7 @@ line of `/etc/agent-sign/ca.fp`. On the relay's machine, `AGENT_SIGN_CA_KEY=yk-c
 ```bash
 ./install.sh --mac                          # from the repo root: builds and installs the app, starts the LaunchAgent agent-sign.desk
 # on the relay's machine: sudo agent-sign pair   (copy the link)
-~/.local/bin/agent-sign-desk pair '<link>'     # registers the keys as device mac-desk
+~/.local/bin/agent-sign-desk pair '<link>'     # registers the keys as device mac-desk, and makes the Mac keys that are missing
 ~/.local/bin/agent-sign-desk list
 ~/.local/bin/agent-sign-desk try               # opens the approval window with a sample, signs nothing
 ~/.local/bin/agent-sign-desk show              # shows the window of the running desk

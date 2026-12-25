@@ -60,8 +60,9 @@ Do the parts in this order. Each part links to its full steps.
 8. **Pair the phone.** Run `sudo agent-sign pair` on the server and open the link in Agent Sign. Compare
    the relay's name, URL, and `rk` before you tap **Pair**. `pair` prints the `rk` under the link.
    Then turn on banners for this relay.
-9. **Mac, optional.** Run `./install.sh --mac`, then pair it with a new link:
-   `~/.local/bin/agent-sign-desk pair '<link>'`.
+9. **Mac, optional.** Run `./install.sh --mac`. The window opens and asks which keys to make or add.
+   Then pair the Mac with a new link: `~/.local/bin/agent-sign-desk pair '<link>'`. This command also
+   makes the Mac keys, when they are missing.
 10. **Install the public keys.** Tap a key in the app to copy its line. "Where each key is trusted"
     lists the places.
 11. **SSH for a chosen time, optional.** Install the unlock helper and the session cap

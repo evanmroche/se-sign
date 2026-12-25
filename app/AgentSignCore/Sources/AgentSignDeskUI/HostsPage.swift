@@ -2,12 +2,12 @@
 import AgentSignCore
 import SwiftUI
 
-/// The hosts whose keys the owner named. The window does not show this page yet.
+/// The hosts whose keys the owner named.
 struct HostsPage: View {
     let desk: DeskSnapshot
 
     var body: some View {
-        DeskSection("Trusted hosts") {
+        DeskSection {
             ForEach(Array(desk.hosts.enumerated()), id: \.element.id) { i, h in
                 if i > 0 { Hairline() }
                 DeskRow {

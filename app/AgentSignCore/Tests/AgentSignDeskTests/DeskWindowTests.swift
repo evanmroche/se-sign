@@ -1,0 +1,242 @@
+#if os(macOS) && DEBUG
+import AgentSignCore
+import AppKit
+import XCTest
+@testable import AgentSignDeskUI
+@testable import agent_sign_desk
+
+@MainActor
+final class DeskWindowTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_006_060) // 15 January 2027, 09:41 UTC
+    private var time: ListTime { ListTime(now: now, locale: Locale(identifier: "en_GB"), timeZone: .gmt) }
+
+    private func desk(_ change: (inout DeskSnapshot) -> Void = { _ in }) -> DeskSnapshot {
+        var s = DeskSnapshot(device: "mac-desk", relays: [
+            .init(name: "build-vm", url: "https://build-vm.example.com", rk: "rk1", reachable: true),
+            .init(name: "lab-vm", url: "https://lab-vm.example.com", rk: "rk2", reachable: true),
+        ], polled: true)
+        change(&s)
+        return s
+    }
+
+    private func status(_ change: (inout DeskSnapshot) -> Void = { _ in }) -> DeskStatus { DeskStatus(desk(change), time: time) }
+
+    // MARK: The status
+
+    func testTheWorstTroubleComesFirst() {
+        // Each step adds a trouble that is worse than the ones before.
+        var s = desk { $0.polled = false }
+        func title() -> String { DeskStatus(s, time: time).title }
+        XCTAssertEqual(title(), "Starting")
+        s.polled = true
+        XCTAssertEqual(title(), "Ready")
+        s.waiting = [.init(id: "a", relay: "build-vm", act: "x", expires: now)]
+        XCTAssertEqual(title(), "1 request waits")
+        s.waiting.append(.init(id: "b", relay: "build-vm", act: "x", expires: now))
+        XCTAssertEqual(title(), "2 requests wait")
+        s.relays[0].reachable = false
+        XCTAssertEqual(title(), "Cannot reach build-vm")
+        s.relays[1].reachable = false
+        XCTAssertEqual(title(), "Cannot reach your relays")
+        s.relays[1].unpaired = true
+        XCTAssertEqual(title(), "Pair lab-vm again")
+        s.keys = [.init(name: "mac-git", fingerprint: "", isEnclave: true, dead: true)]
+        XCTAssertEqual(title(), "The Mac keys no longer work")
+        s.unreadableFile = "/tmp/desk/keys.json"
+        XCTAssertEqual(title(), "Agent Sign cannot read its files")
+        XCTAssertEqual(DeskStatus(s, time: time).text, "/tmp/desk/keys.json. Nothing was changed.")
+    }
+
+    func testASkippedSetupCanOpenAgain() {
+        let s = status { $0.relays = [] }
+        XCTAssertEqual(s.title, "Pair a relay")
+        XCTAssertEqual(s.step, .setUp)
+        let old = UserDefaults.standard.object(forKey: DeskSettings.setupSkippedKey)
+        defer { UserDefaults.standard.set(old, forKey: DeskSettings.setupSkippedKey) }
+        UserDefaults.standard.set(true, forKey: DeskSettings.setupSkippedKey)
+        let n = DeskNavigation(.keys)
+        n.go(.setup)
+        XCTAssertEqual(n.tab, .overview)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: DeskSettings.setupSkippedKey))
+    }
+
+    func testTheLinesUnderTheStatus() {
+        let yk = DeskSnapshot.KeyInfo(name: "yk-git", fingerprint: "", isEnclave: false)
+        XCTAssertEqual(status().lines, ["2 relays"], "no YubiKey key, so nothing about a YubiKey")
+        XCTAssertEqual(status { $0.keys = [yk] }.lines, ["2 relays, YubiKey not plugged in"])
+        XCTAssertEqual(status { $0.keys = [yk]; $0.yubiKey.count = 1; $0.relays.removeLast() }.lines, ["1 relay, YubiKey plugged in"])
+        XCTAssertEqual(status { $0.relays[0].reachable = false }.lines, ["1 of 2 relays"])
+
+        let part = PartSnapshot(id: "rk1", name: "build-vm", kind: .relay, state: .current, phase: .current)
+        let current = FleetSnapshot(release: .current, version: "1.4.0", parts: [part])
+        XCTAssertEqual(status { $0.fleet = current }.lines.last, "Everything is up to date (1.4.0)")
+        XCTAssertEqual(status { $0.fleet = current; $0.fleet.parts[0].state = .waiting }.lines.count, 1, "this Mac is current, and a relay is not")
+        XCTAssertEqual(status { $0.fleet = current; $0.fleet.release = .checkFailed(next: nil) }.lines.count, 1)
+        XCTAssertEqual(status { $0.fleet = current; $0.relays[0].reachable = false }.lines.count, 1, "only when all is well")
+    }
+
+    func testTheLastAnswer() {
+        func text(_ last: Date?) -> String? { status { $0.relays[0].reachable = false; $0.relays[0].lastAnswer = last }.text }
+        XCTAssertEqual(text(now - 29 * 60), "Last answer 09:12. Is Tailscale on, and is build-vm awake?")
+        XCTAssertEqual(text(now - 86_400), "Last answer yesterday, 09:41. Is Tailscale on, and is build-vm awake?")
+        XCTAssertEqual(text(now - 3 * 86_400), "Last answer 12 Jan 2027, 09:41. Is Tailscale on, and is build-vm awake?")
+        XCTAssertEqual(text(nil), "Is Tailscale on, and is build-vm awake?")
+    }
+
+    // MARK: Going to a place
+
+    func testEveryPlaceOpensItsPage() {
+        let n = DeskNavigation(), id = UUID()
+        let tabs: [(DeskPlace, DeskTab)] = [(.history, .history), (.keys, .keys), (.hosts, .hosts), (.updates, .updates), (.relays, .relays), (.overview, .overview)]
+        for (place, tab) in tabs {
+            n.go(place)
+            XCTAssertEqual(n.tab, tab)
+        }
+        XCTAssertEqual(n.open, [])
+        n.go(.relay("rk2"))
+        XCTAssertEqual(n.tab, .relays)
+        XCTAssertEqual(n.open, [DeskNavigation.relayRow("rk2")])
+        XCTAssertFalse(n.wantsPairing)
+        n.go(.entry(id))
+        XCTAssertEqual(n.tab, .history)
+        XCTAssertTrue(n.open.contains(DeskNavigation.historyRow(id)))
+        n.go(.pair)
+        XCTAssertEqual(n.tab, .relays)
+        XCTAssertTrue(n.wantsPairing)
+    }
+
+    func testTheCounts() {
+        let s = desk { s in
+            s.hosts = [.init(fingerprint: "a", name: "web"), .init(fingerprint: "b", name: "web"), .init(fingerprint: "c", name: "db")]
+            s.fleet.parts = [PartSnapshot(id: "1", name: "a", kind: .relay, state: .current, phase: .current)]
+        }
+        XCTAssertEqual(DeskTab.allCases.map { $0.count(s) }, [nil, nil, 2, 0, 2, nil], "one host can have two keys")
+        XCTAssertEqual(DeskTab.updates.count(desk { $0.fleet.parts = [PartSnapshot(id: "1", name: "a", kind: .relay, state: .needsYou, phase: .off)] }), 1)
+    }
+
+    /// Command with a number, in the real window, off the screen.
+    func testTheNumberKeys() async throws {
+        _ = NSApplication.shared
+        let c = DeskWindowController(model: DeskModel(desk()))
+        c.prepare()
+        let w = try XCTUnwrap(c.window)
+        w.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        w.orderFrontRegardless()
+        defer { w.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        // The place of an earlier run can come back, so only the smallest size is fixed.
+        XCTAssertEqual(w.contentMinSize.width, 680)
+        // The title bar has another height on each macOS.
+        XCTAssertEqual(w.contentMinSize.height, 440, accuracy: 6)
+        func press(_ key: String) -> Bool {
+            w.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: w.windowNumber,
+                                                          context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!)
+        }
+        for (i, tab) in DeskTab.allCases.enumerated().reversed() {
+            XCTAssertTrue(press("\(i + 1)"), "\(tab)")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertEqual(c.navigation.tab, tab)
+        }
+        XCTAssertFalse(press("f"), "no search")
+    }
+
+    /// Tab goes from the sidebar to the first row. The arrows go on, and Space and Return open a row.
+    func testTheKeysInAList() async throws {
+        _ = NSApplication.shared
+        let entries = (0..<3).map { HistoryEntry.sample(Double($0), "Log in to web-\($0) as deploy", .denied) }
+        let c = DeskWindowController(model: DeskModel(desk { $0.history = entries }))
+        c.prepare()
+        c.navigation.go(.history)
+        let w = try XCTUnwrap(c.window)
+        w.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        w.makeKeyAndOrderFront(nil)
+        defer { w.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        func press(_ key: String, _ code: UInt16) async throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                w.sendEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                             characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!)
+            }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        let rows = entries.map { DeskNavigation.historyRow($0.id) }, down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        var tabs = 0
+        while c.navigation.open.isEmpty, tabs < 4 {
+            try await press("\t", 48)
+            try await press(" ", 49)
+            tabs += 1
+        }
+        XCTAssertEqual(c.navigation.open, [rows[0]], "the first row, after \(tabs) tabs")
+        try await press(down, 125)
+        try await press("\r", 36)
+        XCTAssertEqual(c.navigation.open, [rows[0], rows[1]])
+        try await press(" ", 49)
+        XCTAssertEqual(c.navigation.open, [rows[0]], "it closes again")
+    }
+
+    // MARK: The times and the days
+
+    func testTheTimeLeft() {
+        func left(_ s: TimeInterval) -> String { time.left(until: now + s) }
+        XCTAssertEqual([899, 60, 5, 3600, 4 * 3600 - 1, 8 * 3600].map(left), ["14 min", "1 min", "1 min", "1 h", "3 h 59 min", "8 h"])
+    }
+
+    func testTheDaysOfTheHistory() {
+        func entry(_ hours: Double) -> HistoryEntry { HistoryEntry(date: now - hours * 3600, .event(.trusted, "\(hours)")) }
+        let days = time.days([entry(0), entry(9), entry(10), entry(33), entry(34), entry(80)])
+        XCTAssertEqual(days.map(\.name), ["Today", "Yesterday", "13 Jan 2027", "12 Jan 2027"])
+        XCTAssertEqual(days.map(\.entries.count), [2, 2, 1, 1], "midnight is 9 h 41 min ago")
+        XCTAssertEqual(time.short(now - 33 * 3600), "Yesterday")
+        XCTAssertEqual(time.days([]).count, 0)
+    }
+
+    func testARefusalSaysWhyInItsRow() {
+        let refused = HistoryEntry.sample(1, "Git commit", .refused, reason: "Refused: the message does not match", kind: .commit)
+        XCTAssertEqual(CardText.historyRow(refused).second, "Refused: the message does not match, build-vm")
+        // Another reason can be a raw text, so it stands only in the open row.
+        let failed = HistoryEntry.sample(1, "Git commit", .failed, reason: "agent refused operation", kind: .commit)
+        XCTAssertEqual(CardText.historyRow(failed).second, "Failed, build-vm")
+        XCTAssertEqual(CardText.historyRow(.sample(1, "x", .approved, key: "yk-git"), withKey: true).second, "Approved with yk-git, build-vm")
+    }
+
+    // MARK: The keys of this Mac
+
+    func testTheKeysOfTheFirstStart() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DeskStore(dir: dir), state = DeskState(store: store)
+        var trouble: DeskSnapshot.MacKeyTrouble? = .noEnclave, asked: [Bool] = []
+        state.macKeyTrouble = { trouble }
+        state.makeEnclaveKey = { name, allowPassword in
+            asked.append(allowPassword)
+            return .init(name: name, line: "line-\(name)", source: .enclave, protection: allowPassword ? .password : .touchID)
+        }
+        // Nothing is made before the owner asks.
+        XCTAssertTrue(state.isNew)
+        state.record(reachable: [:])
+        XCTAssertEqual(state.model.snapshot.macKeyTrouble, .noEnclave, "the setup knows it before a click")
+        let link = try PairingLink("agentsign://pair?v=1&name=vm&url=https://vm.test&key=\(Data(repeating: 7, count: 32).base64URL)&code=\(Data(repeating: 1, count: 16).base64URL)")
+        let refused = await state.model.actions.pair(link, "mac-desk")
+        guard case .failure(let e) = refused else { return XCTFail("paired with no key") }
+        XCTAssertEqual(e.trouble, .noKeys)
+        XCTAssertEqual(asked, [])
+        await state.makeMacKeys(allowPassword: true)
+        XCTAssertEqual(state.model.snapshot.macKeyTrouble, .noEnclave)
+        trouble = .touchID("Open the lid.")
+        await state.makeMacKeys(allowPassword: false)
+        XCTAssertEqual(state.model.snapshot.macKeyTrouble, trouble)
+        XCTAssertEqual(asked, [], "only the owner allows the password")
+        XCTAssertEqual(store.keys, [])
+
+        await state.makeMacKeys(allowPassword: true)
+        XCTAssertNil(state.model.snapshot.macKeyTrouble)
+        XCTAssertEqual(asked, [true, true])
+        XCTAssertFalse(state.isNew)
+        XCTAssertEqual(Set(store.keys.map(\.name)), ["mac-login", "mac-git"])
+        trouble = nil
+        await state.makeMacKeys(allowPassword: false)
+        XCTAssertEqual(asked.count, 2, "both keys are there")
+    }
+}
+#endif

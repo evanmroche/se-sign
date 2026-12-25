@@ -39,16 +39,19 @@ public enum DeskKeyRules {
     public static func macKeyProtection(touchIDUsable: Bool, errorCode: Int?, allowPassword: Bool) throws -> MacKeyProtection {
         if touchIDUsable { return .touchID }
         if allowPassword { return .password }
-        let why: String
+        throw Refusal(touchIDProblem(errorCode) + " No key was made. For a key that the login password guards instead, add --allow-password to agent-sign-desk pair or agent-sign-desk key new.")
+    }
+
+    /// Why Touch ID cannot be used, and what to do. `errorCode`: as above.
+    public static func touchIDProblem(_ errorCode: Int?) -> String {
         switch errorCode {
         case -8: // LAError.biometryLockout
-            why = "Touch ID is locked after failed tries. Lock the screen, unlock it with your password, then try again."
+            return "Touch ID is locked after failed tries. Lock the screen, unlock it with your password, then try again."
         case -7: // LAError.biometryNotEnrolled
-            why = "Touch ID has no finger enrolled. Add one in System Settings, then try again."
+            return "Touch ID has no finger set up. Add one in System Settings, then try again."
         default:
-            why = "Touch ID cannot be used now. Open the lid, or connect the keyboard with Touch ID, then try again."
+            return "Touch ID cannot be used now. Open the lid, or connect the keyboard with Touch ID, then try again."
         }
-        throw Refusal(why + " No key was made. For a key that the login password guards instead, add --allow-password to agent-sign-desk pair or agent-sign-desk key new.")
     }
 
     /// Why the owner cannot take `name` away from the desk, or nil when the owner can.

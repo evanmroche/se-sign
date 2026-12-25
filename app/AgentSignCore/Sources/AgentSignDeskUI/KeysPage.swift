@@ -15,7 +15,7 @@ struct KeysPage: View {
     @State private var showNewMacKey = false
 
     var body: some View {
-        DeskSection("Keys") { keys }
+        DeskSection { keys }
             .alert(confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                    presenting: confirming) { a in
                 Button("Continue", role: a.isDestructive ? ButtonRole.destructive : nil) {

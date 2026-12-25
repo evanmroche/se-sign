@@ -1195,7 +1195,7 @@ final class Updater: ObservableObject {
         case .refused(let e): s += " \(e)."
         case .failed(let e): s += " Update failed: \(e)."
         }
-        if let d = lastChecked { s += " Checked \(DeskState.Recent.timeFormat.string(from: d))." }
+        if let d = lastChecked { s += " Checked \(DeskState.timeFormat.string(from: d))." }
         return s
     }
 

@@ -5,10 +5,11 @@ import SwiftUI
 /// The paired relays.
 struct RelaysPage: View {
     let desk: DeskSnapshot
+    @EnvironmentObject private var navigation: DeskNavigation
     @AppStorage(DeskSettings.showDetailsKey) private var showDetails = false
 
     var body: some View {
-        DeskSection("Relays") { relays }
+        DeskSection { relays }
     }
 
     @ViewBuilder private var relays: some View {
@@ -25,7 +26,7 @@ struct RelaysPage: View {
                         Spacer(minLength: 0)
                         Text(r.reachText).font(.callout).foregroundStyle(.secondary)
                     }
-                    if showDetails {
+                    if showDetails || navigation.open.contains(DeskNavigation.relayRow(r.rk)) {
                         MonoLine(text: r.url)
                         MonoLine(text: "rk \(r.rk)", copies: r.rk)
                     }

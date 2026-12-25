@@ -35,6 +35,11 @@ final class WindowShot {
             window.title = "Agent Sign Desk"
             if case .window(let width, let height) = sample.place {
                 host.sizingOptions = []
+                // The main window. The settings and the self-tests are narrower, and have a plain title bar.
+                if width >= Theme.Desk.smallest.width {
+                    window.styleMask = DeskWindowController.style
+                    DeskWindowController.dress(window)
+                }
                 window.contentViewController = host
                 window.setContentSize(NSSize(width: width, height: height))
             } else {
@@ -95,9 +100,34 @@ final class WindowShot {
             view.cacheDisplay(in: view.bounds, to: own)
             own.draw(in: w.frame.offsetBy(dx: -all.minX, dy: -all.minY), from: .zero, operation: .sourceOver, fraction: 1,
                      respectFlipped: false, hints: nil)
+            drawSidebar(of: view, at: NSPoint(x: w.frame.minX - all.minX, y: w.frame.minY - all.minY))
         }
         NSGraphicsContext.restoreGraphicsState()
         return rep
+    }
+
+    /// From macOS 26 on, a sidebar lies on glass, and a picture of the window has a white or black area
+    /// there. This draws a plain surface in its place, and the list on it.
+    private func drawSidebar(of frame: NSView, at origin: NSPoint) {
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+        func paint(_ v: NSView) {
+            let own = bitmap(v.bounds.size)
+            v.cacheDisplay(in: v.bounds, to: own)
+            own.draw(in: v.convert(v.bounds, to: nil).offsetBy(dx: origin.x, dy: origin.y), from: .zero, operation: .sourceOver, fraction: 1,
+                     respectFlipped: false, hints: nil)
+        }
+        for glass in all(frame) where glass.className.hasSuffix("GlassEffectView") {
+            guard let side = glass.superview, let list = all(glass).first(where: { $0 is NSTableView }) else { continue }
+            NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+                NSColor.windowBackgroundColor.setFill()
+                side.convert(side.bounds, to: nil).offsetBy(dx: origin.x, dy: origin.y).fill()
+                NSColor.quaternarySystemFill.setFill()
+                NSBezierPath(roundedRect: glass.convert(glass.bounds, to: nil).offsetBy(dx: origin.x, dy: origin.y), xRadius: 18, yRadius: 18).fill()
+            }
+            paint(list)
+            // The three buttons stand on the glass.
+            if let bar = glass.window?.standardWindowButton(.closeButton)?.superview { paint(bar) }
+        }
     }
 
     /// The scale is fixed: the screen of the machine must not change the picture.

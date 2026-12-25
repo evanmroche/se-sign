@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Invented data for the window and the menu. Start from `ready`, and change what the state is about.
 extension DeskSnapshot {
-    static let sampleEmpty = DeskSnapshot(device: "mac-mini", version: "1.4.0", polled: true,
+    static let sampleEmpty = DeskSnapshot(device: "mac-desk", version: "1.4.0", polled: true,
                                           fleet: FleetSnapshot(release: .current, version: "1.4.0", summary: "Agent Sign Desk is up to date."))
 
     static var sampleReady: DeskSnapshot {
@@ -19,32 +19,143 @@ extension DeskSnapshot {
             KeyInfo(name: "yk-git", fingerprint: "SHA256:b7Tn2wE5rXy9uI1oP3aS6dF8gH0jK4lZ2xC5vB7nM9q", isEnclave: false),
         ]
         s.yubiKey = YubiKeyInfo(count: 1, loaded: ["yk-git"], serial: "12345678", hasYkman: true)
-        s.recent = [
-            Recent(time: Sample.now.addingTimeInterval(-1500), line: "lab-vm ssh login \"deploy@web-01\": denied", outcome: .refused),
-            Recent(time: Sample.now.addingTimeInterval(-240), line: "build-vm git signature \"Fix the pod timer drift\": approved", outcome: .approved),
+        s.hosts = ["backup", "db-02", "web-01"].enumerated().map { HostInfo(fingerprint: "SHA256:\($0)m3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ24", name: $1) }
+        s.history = [
+            .sample(3, "Sign commit “Fix the pod timer drift”", .approved, kind: .commit, key: "yk-git"),
+            .sample(10, "Log in to web-01 as deploy", .approvedOn("iPhone")),
+            .sampleUnknownHost,
+            .sample(30, "Git commit", .refused, reason: "Refused: the message does not match", kind: .commit),
+            .sample(39, "Log in to web-01 as deploy", .noTouch, key: "yk-login"),
+            .sample(51, "Sign commit “Add health checks”", .noAnswer, kind: .commit),
         ]
         return s
     }
 }
 
-/// The window as it is now.
+extension HistoryEntry {
+    static func sample(_ minutes: Double, _ act: String, _ result: Result, reason: String? = nil, kind: RequestKind = .login, key: String = "mac-git",
+                       relay: String = "build-vm", checked: [CheckedRow] = [CheckedRow("User", "deploy")], claims: [ClaimRow] = []) -> HistoryEntry {
+        let end = Sample.now.addingTimeInterval(-60 * minutes)
+        let review = Review(method: key, status: .approvable, kindLabel: "", icon: "", verb: "", title: "", rows: [], body: [], unknownHostKey: nil, relayName: relay)
+        let json = #"{"id":"r","relay":"","rk":"","state":"approved","created":0,"expires":0,"key":"\#(key)","public_key":"","data":""}"#
+        let request = try! JSONDecoder().decode(SignRequest.self, from: Data(json.utf8))
+        let from = Relay(name: relay, url: URL(string: "https://\(relay).example.com")!, key: "")
+        var e = HistoryEntry(date: end, review, request: request, relay: from, result: result, asked: end, words: .mac)
+        if case .request(var r) = e.content {
+            (r.act, r.reason, r.kind, r.checked, r.claims) = (act, reason, kind, checked, claims)
+            r.from = CheckedRow("From", "ops on \(relay)", "Signed with the key of \(relay)")
+            e.content = .request(r)
+        }
+        return e
+    }
+
+    static let sampleUnknownHost = sample(21, "Log in to an unknown host as root", .denied, checked: [
+        CheckedRow("User", "root"), CheckedRow("Host key", "SHA256:Zm3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469", mono: true),
+    ], claims: [ClaimRow("Host", Claim("db-02")!), ClaimRow("Started by", Claim("agent, bash, ssh")!, chain: ["agent", "bash", "ssh"].compactMap { Claim($0) })])
+}
+
+/// The pages Overview and History, and the first start.
 final class WindowSamples: SampleSet {
-    override var samples: [Sample] {
+    override var samples: [Sample] { overview + setup + history }
+
+    private var overview: [Sample] {
         [
-            page("desk.starting") { $0.polled = false },
-            page("desk.ready") { _ in },
-            page("desk.oneoffline") { $0.relays[0].reachable = false },
-            page("desk.alloffline") { s in
+            page("desk.starting") { s in
+                s.polled = false
+                for i in s.relays.indices { s.relays[i].reachable = nil }
+            },
+            page("desk.ready", ends: ["up to date (1.4.0)"]) { _ in },
+            page("desk.waiting", ends: ["pod timer drift"]) { s in
+                s.waiting = [
+                    .init(id: "r1", relay: "build-vm", act: "Log in to an unknown host as root", expires: Sample.now.addingTimeInterval(51), kind: .login, level: .high,
+                          note: "unknown host key"),
+                    .init(id: "r2", relay: "lab-vm", act: "Sign commit “Fix the pod timer drift”", expires: Sample.now.addingTimeInterval(44), kind: .commit),
+                ]
+            },
+            page("desk.oneoffline", ends: ["build-vm awake?"]) { s in
+                s.relays[0].reachable = false
+                s.relays[0].lastAnswer = Sample.now.addingTimeInterval(-29 * 60)
+            },
+            page("desk.alloffline", ends: ["Is Tailscale on?"]) { s in
                 for i in s.relays.indices { s.relays[i].reachable = false }
             },
-            Sample("desk.norelay", .window(520, 600)) { DeskWindowView(model: DeskModel(.sampleEmpty)) },
+            page("desk.unpaired", ends: ["knows this Mac."]) { s in
+                s.relays[1].reachable = false
+                s.relays[1].unpaired = true
+            },
+            page("desk.keys.dead", ends: ["again on this Mac."]) { $0.keys[0].dead = true },
+            page("desk.files", ends: ["Nothing was changed."]) { s in
+                s.unreadableFile = "/Users/ada/.config/agent-sign/desk/relays.json"
+                s.relays = []
+            },
+            page("desk.access", ends: ["cancel the approval."]) { $0.access = [.init(id: "a1", relay: "build-vm", until: Sample.now.addingTimeInterval(900))] },
         ]
     }
 
-    private func page(_ id: String, _ change: @escaping (inout DeskSnapshot) -> Void) -> Sample {
+    private var setup: [Sample] {
+        func first(_ s: inout DeskSnapshot) {
+            s.relays = []
+            s.history = []
+            s.hosts = []
+            s.keys = []
+        }
+        return [
+            page("desk.norelay", ends: ["sample signs nothing."]) { s in
+                first(&s)
+                s.yubiKey.loaded = ["yk-git", "yk-login"]
+            },
+            page("desk.norelay.notouchid", ends: ["one key first."]) { s in
+                first(&s)
+                s.yubiKey = .init()
+                s.macKeyTrouble = .touchID(DeskKeyRules.touchIDProblem(-6))
+            },
+            page("desk.norelay.noenclave", ends: ["sample signs nothing."]) { s in
+                first(&s)
+                s.macKeyTrouble = .noEnclave
+            },
+        ]
+    }
+
+    private var history: [Sample] {
+        let results: [HistoryEntry.Result] = [
+            .approved, .approvedOn("iPhone"), .denied, .deniedOn("iPhone"), .expired, .refused, .notConfirmed, .notKnown, .failed, .ended,
+            .noTouch, .noAnswer, .noYubiKey, .noMorePINs, .notFetched, .leftTo("iPhone"),
+        ]
+        let events: [HistoryEntry.Content] = [
+            .event(.paired, "lab-vm"), .event(.removedRelay, "old-vm"), .event(.trusted, "db-02"), .event(.removedHost, "db-01"), .event(.madeKey, "mac-git"),
+            .event(.deletedKey, "mac-git-work"), .oldLine("2026-12-20 10:15 build-vm git signature: approved"),
+        ]
+        var kinds = results.enumerated().map { HistoryEntry.sample(Double($0) * 4, "Log in to web-01 as deploy", $1, key: "yk-login") }
+        kinds += events.enumerated().map { HistoryEntry(date: Sample.now.addingTimeInterval(-86_400 - 900 * Double($0)), $1) }
+        let long = "Sign commit “Move the retry of the upload queue into its own worker, so that a slow disk does not hold up the poll, and log each try with its age”"
+        let many = (0..<500).map { i -> HistoryEntry in
+            let isCommit = i % 7 == 1
+            return .sample(Double(i) * 47, isCommit ? long : "Log in to web-01 as deploy", i % 5 == 0 ? .denied : .approved, kind: isCommit ? .commit : .login,
+                           key: isCommit ? "mac-git" : "mac-login")
+        }
+        return [
+            page("desk.history", .history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)], ends: ["can change these."]) { _ in },
+            page("desk.history.empty", .history, ends: ["when they expire."]) { $0.history = [] },
+            // As high as the list, so that every kind shows.
+            Sample("desk.history.kinds", .window(Theme.Desk.window.width, 1200), ends: ["signature: approved"]) { Self.window(.history) { $0.history = kinds } },
+            page("desk.history.500", .history, ends: []) { $0.history = many },
+        ]
+    }
+
+    /// For a look at another size: AGENT_SIGN_SAMPLE_SIZE=680x440.
+    private static let size: CGSize = {
+        let parts = (ProcessInfo.processInfo.environment["AGENT_SIGN_SAMPLE_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : Theme.Desk.window
+    }()
+
+    private func page(_ id: String, _ tab: DeskTab = .overview, open: Set<String> = [], ends: [String] = [], _ change: @escaping (inout DeskSnapshot) -> Void) -> Sample {
+        Sample(id, .window(Self.size.width, Self.size.height), ends: ends) { Self.window(tab, open: open, change) }
+    }
+
+    private static func window(_ tab: DeskTab, open: Set<String> = [], _ change: (inout DeskSnapshot) -> Void) -> DeskWindowView {
         var s = DeskSnapshot.sampleReady
         change(&s)
-        return Sample(id, .window(520, 700), ends: ["Check for updates"]) { DeskWindowView(model: DeskModel(s)) }
+        return DeskWindowView(model: DeskModel(s), navigation: DeskNavigation(tab, open: open))
     }
 }
 #endif
