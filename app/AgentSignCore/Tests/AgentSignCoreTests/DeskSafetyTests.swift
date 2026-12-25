@@ -253,6 +253,8 @@ final class DeskSafetyTests: XCTestCase {
         let out = try await manager().removeYubiKeyKey("yk-login", confirm: "yk-login")
         XCTAssertTrue(out.text.contains("mac-git is held by another device"), out.text)
         XCTAssertEqual(out.sync.partly, ["r"])
+        XCTAssertEqual(store.data.relays.values.map(\.heldKey), [out.sync.held["r"]])
+        XCTAssertNotNil(out.sync.held["r"])
         let last = try XCTUnwrap(FakeRelays.locked { h.calls.last })
         let sent = try JSONDecoder().decode([String: [String: String]].self, from: last.body)
         XCTAssertEqual(sent, ["keys": ["yk-git": "b"]])

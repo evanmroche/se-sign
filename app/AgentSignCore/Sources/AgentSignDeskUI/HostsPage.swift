@@ -2,22 +2,175 @@
 import AgentSignCore
 import SwiftUI
 
+/// The trusted keys with one name.
+struct DeskHost: Equatable, Identifiable {
+    var name: String
+    var keys: [DeskSnapshot.HostInfo]
+    /// A login showed another key under this name, and the owner does not trust it. The newest one.
+    var other: HostKeyToTrust?
+    var id: String { name }
+    var row: String { "host.\(name)" }
+
+    /// By name. The history knows the keys that a login showed.
+    static func all(_ desk: DeskSnapshot) -> [DeskHost] {
+        let pins = Dictionary(desk.hosts.map { ($0.fingerprint, $0.name) }) { a, _ in a }
+        var seen: [(host: Claim, key: String, relay: String)] = []
+        for e in desk.history {
+            guard case .request(let r) = e.content, let key = r.unknownHostKey, pins[key] == nil,
+                  let host = r.claims.first(where: { $0.label == "Host" })?.value else { continue }
+            seen.append((host, key, r.relay))
+        }
+        return Dictionary(grouping: desk.hosts, by: \.name).map { name, keys in
+            let new = seen.first { HostName.same($0.host.text, name) }
+            return DeskHost(name: name, keys: keys.sorted { $0.fingerprint < $1.fingerprint },
+                            other: new.map { HostKeyToTrust(fingerprint: $0.key, relay: $0.relay, claimed: $0.host, pins: pins) })
+        }
+        .sorted { ($0.name.lowercased(), $0.name) < ($1.name.lowercased(), $1.name) }
+    }
+
+    func second(_ time: ListTime) -> String { keys.count > 1 ? "\(keys.count) keys" : keys.first.map { Self.trusted($0, time) } ?? "" }
+
+    static func trusted(_ k: DeskSnapshot.HostInfo, _ time: ListTime) -> String {
+        guard let d = k.trusted else { return "Trusted before this version" }
+        let day = time.day(d)
+        return "Trusted \(["Today", "Yesterday"].contains(day) ? day.lowercased() : day)" + (k.relay.map { ", on a request from \($0)" } ?? "")
+    }
+}
+
 /// The hosts whose keys the owner named.
 struct HostsPage: View {
-    let desk: DeskSnapshot
-
-    var body: some View {
-        DeskSection {
-            ForEach(Array(desk.hosts.enumerated()), id: \.element.id) { i, h in
-                if i > 0 { Hairline() }
-                DeskRow {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: h.name).fontWeight(.medium)
-                        MonoLine(text: h.fingerprint)
-                    }
-                }
+    private enum Sheet: Identifiable {
+        case rename(DeskHost), remove(DeskHost), trust(HostKeyToTrust)
+        var id: String {
+            switch self {
+            case .rename(let h): return "rename.\(h.name)"
+            case .remove(let h): return "remove.\(h.name)"
+            case .trust(let k): return "trust.\(k.fingerprint)"
             }
         }
     }
+
+    @Environment(\.now) private var now
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
+    @State private var sheet: Sheet?
+    let desk: DeskSnapshot
+    let actions: DeskActions
+
+    var body: some View {
+        let hosts = DeskHost.all(desk), time = ListTime(now: now(), locale: locale, timeZone: timeZone)
+        DeskPage("Trusted hosts", rows: hosts.map(\.row)) {
+            if hosts.isEmpty {
+                EmptyPage(symbol: .trustedHost, title: HostsModel.empty.fact, text: HostsModel.empty.sentence ?? "")
+            } else {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    DeskGroup { DeskRows(hosts) { $0.row } row: { row($0, time) } }
+                    NameText(HostsModel.footer).textRole(.note).padding(.horizontal, Theme.rowPadding.leading)
+                }
+                DeskGroup {
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        NameText(HostPageModel.footer.fact).textRole(.note)
+                        if let c = HostPageModel.footer.command { CommandRow(c) }
+                    }
+                    .padding(Theme.Space.m)
+                }
+            }
+        }
+        .sheet(item: $sheet) { s in
+            switch s {
+            case .rename(let h): RenameHostSheet(host: h, desk: desk, rename: actions.renameHost) { sheet = nil }
+            case .remove(let h): RemoveHostSheet(host: h, remove: actions.removeHost) { sheet = nil }
+            case .trust(let k): TrustSheet(key: k, actions: actions) { sheet = nil }
+            }
+        }
+    }
+
+    private func row(_ h: DeskHost, _ time: ListTime) -> some View {
+        OpenRow(h.row, copies: h.keys.map(\.fingerprint).joined(separator: "\n")) { _ in
+            RowLabel(h.name, h.second(time)) { RowSymbol(.trustedHost) }
+        } facts: {
+            ForEach(h.keys) { k in
+                OpenFact("Host key", k.fingerprint, second: h.keys.count > 1 ? DeskHost.trusted(k, time) : nil, mono: true, copies: true)
+            }
+            OpenButtons {
+                Button("Rename…") { sheet = .rename(h) }
+                if let other = h.other { Button("Trust another key…") { sheet = .trust(other) } }
+            } destructive: {
+                DangerButton("Remove…") { sheet = .remove(h) }
+            }
+        }
+    }
+}
+
+/// A new name for a host that the owner trusts. Every later card says it.
+struct RenameHostSheet: View {
+    let host: DeskHost
+    let desk: DeskSnapshot
+    let rename: @MainActor ([String], String) -> String?
+    let close: () -> Void
+    @State private var typed: String
+    @State private var problem: String?
+
+    init(host: DeskHost, desk: DeskSnapshot, typed: String? = nil, rename: @escaping @MainActor ([String], String) -> String?, close: @escaping () -> Void) {
+        self.host = host
+        self.desk = desk
+        self.rename = rename
+        self.close = close
+        _typed = State(initialValue: typed ?? host.name)
+    }
+
+    var body: some View {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines), mine = host.keys.map(\.fingerprint)
+        let pins = Dictionary(desk.hosts.filter { !mine.contains($0.fingerprint) }.map { ($0.fingerprint, $0.name) }) { a, _ in a }
+        let choice = HostName.choice(name, pins: pins)
+        DeskSheet("Rename \(host.name)") {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                FormField(CardText.Trust.field, text: $typed)
+                if let problem {
+                    FieldNote(problem, isError: true)
+                } else if let note = CardText.Trust.note(choice, typed: name) {
+                    if note.tone == .notice { NoticeNote(text: note.fact) } else { FieldNote(note.fact, isError: true) }
+                } else {
+                    FieldNote(CardText.Trust.effect)
+                }
+            }
+            SheetButtons("Rename", isReady: choice.mayTrust && name != host.name, run: {
+                problem = rename(mine, name)
+                if problem == nil { close() }
+            }, cancel: close)
+        }
+        .onChange(of: typed) { problem = nil }
+    }
+}
+
+struct RemoveHostSheet: View {
+    let host: DeskHost
+    let remove: @MainActor ([String]) -> String?
+    let close: () -> Void
+    /// The one key to remove. nil: all.
+    @State private var only: String?
+    @State private var problem: String?
+
+    var body: some View {
+        DeskSheet("Remove \(host.name)?", "The next login to it shows as an unknown host.") {
+            if host.keys.count > 1 {
+                Picker("Keys", selection: $only) {
+                    Text(all).tag(String?.none)
+                    ForEach(host.keys) { k in
+                        (Text("Only this one:\n") + Text(verbatim: k.fingerprint).font(TextRole.note.font(mono: true))).tag(String?.some(k.fingerprint))
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+            }
+            if let problem { FieldNote(problem, isError: true) }
+            SheetButtons(only == nil && host.keys.count > 1 ? all : "Remove", isDestructive: true, run: {
+                problem = remove(only.map { [$0] } ?? host.keys.map(\.fingerprint))
+                if problem == nil { close() }
+            }, cancel: close)
+        }
+    }
+
+    private var all: String { host.keys.count == 2 ? "Remove both keys" : "Remove all \(host.keys.count) keys" }
 }
 #endif

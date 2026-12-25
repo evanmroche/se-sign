@@ -143,7 +143,7 @@ final class WindowSamples: SampleSet {
     }
 
     /// For a look at another size: AGENT_SIGN_SAMPLE_SIZE=680x440.
-    private static let size: CGSize = {
+    static let size: CGSize = {
         let parts = (ProcessInfo.processInfo.environment["AGENT_SIGN_SAMPLE_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
         return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : Theme.Desk.window
     }()

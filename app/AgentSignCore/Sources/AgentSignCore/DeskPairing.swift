@@ -19,6 +19,12 @@ public extension DeskKeyManager {
         public var keys: [DeskStore.DeskKey]
         /// What the owner should know, such as a relay that needs a newer app.
         public var notice: String?
+
+        public init(relay: Relay, keys: [DeskStore.DeskKey], notice: String? = nil) {
+            self.relay = relay
+            self.keys = keys
+            self.notice = notice
+        }
     }
 
     /// Calls the relay through its local URL only. Returns nil when the relay works and proves its

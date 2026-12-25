@@ -285,22 +285,6 @@ private struct MarkedRow: View {
     }
 }
 
-/// A command that the owner types, with a copy button.
-private struct CommandRow: View {
-    let command: String
-    init(_ command: String) { self.command = command }
-
-    var body: some View {
-        HStack {
-            Text(verbatim: command).textRole(.value, mono: true).textSelection(.enabled)
-            Spacer(minLength: 0)
-            Button { DeskPasteboard.copy(command) } label: { Image(.copy).foregroundStyle(Theme.Ink.link) }
-                .buttonStyle(PressStyle())
-                .accessibilityLabel("Copy the command")
-        }
-    }
-}
-
 /// The name of a setting, and what it does.
 private struct SettingText: View {
     private let title: String?

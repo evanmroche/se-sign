@@ -108,7 +108,7 @@ private struct EndButtons: View {
         #if os(macOS)
         HStack {
             Spacer()
-            Button(action: end) { Text(verbatim: title) }.keyboardShortcut(.defaultAction)
+            Button(action: end) { Text(verbatim: title) }.mainButton()
         }
         #else
         SheetButton(title, .neutral, action: end)

@@ -10,12 +10,19 @@ public struct ResultLine: View {
     private let link: String?
     private let isFocused: Bool
     private let openLink: () -> Void
+    private var inSheet = false
 
     public init(_ result: CardModel.Result, link: String? = nil, isFocused: Bool = false, openLink: @escaping () -> Void = {}) {
         self.result = result
         self.link = link
         self.isFocused = isFocused
         self.openLink = openLink
+    }
+
+    /// The end of a sheet on the Mac. It has the check of the lists: only the card writes the mark.
+    public init(sheet words: Words, symbol: Symbols? = nil) {
+        self.init(.init(symbol: symbol?.rawValue ?? CardText.symbol(words.tone), words: words))
+        inSheet = true
     }
 
     public var body: some View {
@@ -34,7 +41,7 @@ public struct ResultLine: View {
                     NameText(words.fact).textRole(.resultTitle)
                     // "34 s left" stays on one line.
                     if let s = words.sentence {
-                        NameText(s.replacingOccurrences(of: " s left", with: "\u{A0}s\u{A0}left")).textRole(.resultText).monospacedDigit()
+                        NameText(s.replacingOccurrences(of: " s left", with: "\u{A0}s\u{A0}left")).textRole(inSheet ? .resultTextInSheet : .resultText).monospacedDigit()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -59,7 +66,7 @@ public struct ResultLine: View {
     }
 
     @ViewBuilder private var symbol: some View {
-        let side = Theme.Size.resultSymbol * scale
+        let side = (inSheet ? Theme.Size.sheetSymbol : Theme.Size.resultSymbol) * scale
         if let name = result.symbol {
             Image(systemName: name).resizable().scaledToFit().fontWeight(.medium)
                 .symbolEffect(.pulse, isActive: name == Symbols.touchKey.rawValue && !lessMotion)

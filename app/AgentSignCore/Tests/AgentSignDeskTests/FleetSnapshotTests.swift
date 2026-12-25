@@ -135,8 +135,8 @@ final class FleetSnapshotTests: XCTestCase {
         XCTAssertNil(s.unreadableFile)
         try await settle("a dead key") { s.keys.first?.dead == true }
 
-        XCTAssertNil(model.actions.trustHost(fp, "db-01"))
-        XCTAssertNotNil(model.actions.trustHost("SHA256:x", "db-01"))
+        XCTAssertNil(model.actions.trustHost(fp, "db-01", "vm"))
+        XCTAssertNotNil(model.actions.trustHost("SHA256:x", "db-01", nil))
         XCTAssertNotNil(s.hosts.first?.trusted)
         XCTAssertNotNil(model.actions.renameHost([fp], "a b"))
         XCTAssertNil(model.actions.renameHost([fp], "db-02"))

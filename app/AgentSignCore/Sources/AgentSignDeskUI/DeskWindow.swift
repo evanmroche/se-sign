@@ -213,9 +213,9 @@ struct DeskWindowView: View {
         switch navigation.tab {
         case .overview: OverviewPage(desk: desk, actions: actions)
         case .history: HistoryPage(history: desk.history, export: actions.exportHistory)
-        case .relays: DeskPage("Relays") { RelaysPage(desk: desk) }
-        case .keys: DeskPage("Keys") { KeysPage(desk: desk, actions: actions) }
-        case .hosts: DeskPage("Trusted hosts") { HostsPage(desk: desk) }
+        case .relays: RelaysPage(desk: desk, actions: actions)
+        case .keys: KeysPage(desk: desk, actions: actions)
+        case .hosts: HostsPage(desk: desk, actions: actions)
         case .updates: DeskPage("Updates") { DeskSection { UpdatesPage(fleet: desk.fleet, actions: actions) } }
         }
     }
