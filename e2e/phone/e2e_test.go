@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -570,6 +572,7 @@ echo hi > f && git add f
 git commit -q -S -m 'Signed through the phone'
 echo 'e2e@example.com namespaces="git" ` + p.Line("git") + `' > ../allowed
 git -c gpg.ssh.allowedSignersFile=../allowed log -1 --format='%G? %s'
+echo "tree $(git rev-parse HEAD^{tree}) blob $(git rev-parse HEAD:f)"
 `
 			done := start(t, script, asAgent("sh")...)
 			r := next(t, p, done)
@@ -585,6 +588,14 @@ git -c gpg.ssh.allowedSignersFile=../allowed log -1 --format='%G? %s'
 				t.Fatalf("exit %d\n%s", res.code, res.out)
 			}
 			contains(t, res.out, "G Signed through the phone")
+			// The first commit needs one object: its tree, with the one file.
+			sum := sha1.Sum(r.Objects)
+			contains(t, string(r.Payload), "tree "+hex.EncodeToString(sum[:])+"\n")
+			blob, ok := bytes.CutPrefix(r.Objects, []byte("tree 29\x00100644 f\x00"))
+			if !ok {
+				t.Fatalf("objects %q", r.Objects)
+			}
+			contains(t, res.out, fmt.Sprintf("tree %x blob %x", sum, blob))
 		})
 	}
 }

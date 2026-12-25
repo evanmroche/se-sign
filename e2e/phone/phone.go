@@ -356,6 +356,7 @@ type Request struct {
 	Payload []byte
 	Result  string
 	Remote  string
+	Objects []byte
 }
 
 // Pending returns the pending requests, oldest first.

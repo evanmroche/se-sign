@@ -558,7 +558,7 @@ The device (`CommitProof`) does these steps:
 - For a merge, the list compares with the first parent only. It does not say what the other parents bring.
 - The list says which files changed, not what changed in them. The contents are not sent.
 
-**What SHA-1 means here.** Most repos use SHA-1. Nobody is known to find a second object for the ID of an
+**What SHA-1 means here.** Most repos use SHA-1. No one is known to have found a second object for the ID of an
 object that someone else made. But since 2017 it is possible, at a high cost, to make two objects with one
 ID. An agent that pays for this can show the device one tree and give git another tree with the same ID. Git
 finds the known forms of this attack. The device does not look for them. So in a SHA-1 repo the list is as

@@ -45,10 +45,13 @@ public struct SignRequest: Codable, Equatable, Identifiable {
     /// The other devices asked for the same signature at once (a sign-any request). The first
     /// Approve or Deny on any of them ends it on all.
     public var others: [String]?
+    /// The git objects that the git wrapper sent with the payload, in base64. They prove nothing
+    /// until `CommitProof.check` has hashed them.
+    public var objects: String?
 
     enum CodingKeys: String, CodingKey {
         case id, relay, rk, state, created, expires, key, publicKey = "public_key", data, flags, caller,
-             binds, payload, result, remote, device, others
+             binds, payload, result, remote, device, others, objects
     }
 }
 
