@@ -1040,8 +1040,11 @@ device that holds the requested key.
 - A card stays up for `expires` minus `created` from the first sight on the Mac, and 5 minutes at
   most. The Mac's clock does not matter for this. After that, "The end of a request" applies.
 - **Deny** and Esc post a denial. A card with no answer posts nothing, and the relay expires the request.
-- The desk denies a refused request at once, and shows the reason after that. It shows at most one
-  such notice a minute for each relay. The log and the history have them all.
+- A refused request shows its reason and one button, **Deny**. The desk does not answer for the owner.
+  A relay gets at most one such card a minute. The desk denies the other refused requests of that minute
+  at once, with no card. The log and the history have them all.
+- When the YubiKey is out, the card says **Plug in the YubiKey** and has only **Deny**. It goes on when the
+  YubiKey is there. After 2 failed PIN tries the card also has only **Deny**.
 - **Approve** signs once. When the signature fails, the card comes back, says why, and needs a new
   **Approve**. After **Approve**, a small panel names the request until its end.
 - For `yk-ca` the desk builds the certificate as the phone does (table above), for the time picked
