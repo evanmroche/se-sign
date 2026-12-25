@@ -33,6 +33,7 @@ const (
 	clockSkew        = 120 // seconds
 	maxPendingPerUID = 3
 	maxPayloadsUID   = 16
+	maxObjectsUID    = 4                // payloads of one uid that keep their git objects
 	maxAgentConns    = 32               // agent connections open at once, in total
 	maxAgentConnsUID = 8                // agent connections open at once, per uid
 	agentIdle        = 10 * time.Minute // an agent connection may wait this long for a message
@@ -114,6 +115,7 @@ type Server struct {
 type payloadEntry struct {
 	data    []byte
 	remote  string // the repo's remote, as the caller claims it, or ""
+	objects []byte // the git objects that came with it, unread, or nil
 	expires time.Time
 }
 

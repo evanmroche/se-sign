@@ -57,6 +57,9 @@ type Request struct {
 	// Others names the other devices asked for the same signature at the same time (a
 	// sign-any request). The first answer from any of them ends it on all of them.
 	Others []string `json:"others,omitempty"`
+	// Objects are the git objects that the git wrapper sent with the payload, in base64. The relay
+	// does not read them. The phone uses them only after it has checked their hashes.
+	Objects *string `json:"objects,omitempty"`
 }
 
 // request is a Request plus the relay's private state. Guard it with Server.mu.
