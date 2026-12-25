@@ -21,7 +21,7 @@ agent-sign relay on the VM  ----- APNs push: sealed request ID ----->  iPhone
 3. The notification service extension opens the push, fetches the request, and checks the relay's
    signature on it. It then runs the checks and writes the banner text.
 4. The owner presses and holds the banner. The content extension fetches the request again,
-   runs the checks again, and shows the card.
+   runs the checks again, and shows the card (see "The card").
 5. **Approve** signs with the Face ID key in the content extension and posts the signature.
    **Deny** posts a denial. The relay returns the signature (or a failure) to the client.
 
@@ -51,16 +51,17 @@ them. The owner can add more signing keys (see "Adding and deleting keys").
 `iphone-agent-sign-ca`. A key with a label has the comment `iphone-agent-sign-<key name>`.
 
 A change of the Face ID enrolment makes the three signing keys unusable. iOS deletes them when
-the owner removes the passcode. The app does not detect a new enrolment, and it never replaces a
-key by itself. The owner taps **Replace all keys**, then installs the new public keys everywhere.
+the owner removes the passcode. The app keeps the state of the enrolment for each key, and warns when it
+changed. A state that it cannot read is not a change. It never replaces or deletes a key by itself. The
+owner taps **Replace all keys**, then installs the new public keys everywhere.
 The transport key stays, so the relays still know the phone and get the new public keys.
 
 The app also makes one **notification key** for each relay: 32 random bytes that seal the relay's
 pushes to this phone (see "Push"). It is in the same keychain group, readable after the first unlock,
 on this device only.
 
-To replace a key, the app first makes a trial key with the same settings. It deletes the old key
-only when that worked.
+To replace a key, the app first makes the new key. It deletes the old key only when that worked. When the
+new key fails, the old key stays, and the app names the keys that it did not replace.
 
 ## Encodings
 
@@ -121,6 +122,8 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
 }
 ```
 
+- `device` is the name that the owner chose for this device, 1 to 64 characters. The app fills in the last
+  one. A new name reaches a relay when the owner pairs it again.
 - `keys` maps a key name to its `authorized_keys` line. Names are 1 to 32 characters of
   `a-z`, `0-9`, and `-`. The relay accepts any names, from 1 to 16 keys, and does not give them a
   meaning: the phone decides what each key may sign (see "Adding a method").
@@ -128,7 +131,7 @@ agentsign://pair?v=1&name=<relay name>&url=<base URL>&key=<b64url Ed25519 public
   `iphone-agent-sign-<name>` is only for the key with that name, and `iphone-agent-sign-ca` is only for
   `ssh-ca`. The relay answers `400` to any other comment. People and scripts find a key by its comment.
 - `apns_token` is empty from the app and the desk. The app sends its address later with
-  `POST /v1/token`, when it knows how the relay sends pushes.
+  `POST /v1/token`, after the owner turned on banners for this relay.
 - `apns_env` is `production` for a build from TestFlight or the App Store, and `development` for a
   build from Xcode (Debug and Release). The desk sends `development`.
 - A relay holds up to 4 devices. "Several signer devices" says when a pairing replaces a device,
@@ -225,8 +228,9 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 | `POST /v1/requests/{id}/answer` | `{"approve": true, "signature": "<b64 signature blob>"}` or `{"approve": false}` | `Request` with its new state |
 
 - `DELETE /v1/device` removes the device that signs the call, like `agent-sign unpair <device>`. Its
-  pending requests fail with `unpaired`. An open pairing code stays valid. The desk calls it from
-  `forget`.
+  pending requests fail with `unpaired`. An open pairing code stays valid. The iPhone calls it from
+  **Remove**, and the desk from **Remove** and `forget`. When the relay does not answer, the device
+  removes the relay on its own side, and shows the `agent-sign unpair` command to run there.
 - `POST /v1/keys` must return the names that the device sent. The device treats any other list as
   an error.
 - Before the relay returns an approval to the client, it verifies the signature blob over `data`
@@ -237,8 +241,12 @@ All paths are under the relay's base URL (`https://signer.example.com`).
 
 ### The push address
 
-The app sends `POST /v1/token` after a pairing, and again when a value changed or when the relay
-reports `no_address`.
+After a pairing, the app asks once if this relay may send banners. The question says who gets the push
+address. Until the owner says yes, the relay gets an empty token. A relay that had the address before the
+app asked this question keeps it. iOS asks for its own permission only after a yes.
+
+The app sends `POST /v1/token` after the answer, and again when a value changed. With banners on, it also
+sends it again when the relay reports `no_address`.
 
 | Field | What |
 |-------|------|
@@ -251,9 +259,9 @@ reports `no_address`.
   `ends` is the Unix time when iOS stops the app, or 0. The app leaves it out when it does not know it.
 - A bad `notify_key` gets `400`. The relay leaves out a bad `app` and logs it.
 - `409` answers a token with a `notify_key` when the config has no `apns` block.
-- The app gives a token only to a relay with `push.mode` `direct` and the app's own bundle ID as
-  `topic`. Any other relay gets an empty token. While iOS has given the app no token, the app sends
-  nothing.
+- The app gives a token only to a relay with banners on, with `push.mode` `direct`, and with the app's own
+  bundle ID as `topic`. Any other relay gets an empty token. While iOS has given the app no token, the
+  app sends nothing to a relay with banners on.
 - At most 16 relays get a notification key.
 - The app asks Apple for its channel only while it is on the screen and a relay is paired. So a relay
   can get the address first, and `app` in a second call.
@@ -364,7 +372,7 @@ A pairing code stays usable after a `409`, and nothing changes.
 - `key`: the name of the paired key that `public_key` matches.
 - `device`: the paired device that holds the key.
 - `caller` comes from `SO_PEERCRED` and `/proc` at the time of the request. `chain` is the
-  `comm` names of the process and up to 4 parents. The phone shows it as the VM's claim.
+  `comm` names of the process and up to 4 parents. The card shows it as the relay's claim.
 - `binds`: every `session-bind@openssh.com` the client sent on this agent connection, in order.
   Empty for a git signature.
 - `payload`: for an `sshsig` request (the data starts with `SSHSIG`), the b64 payload that the
@@ -374,16 +382,20 @@ A pairing code stays usable after a `409`, and nothing changes.
   `denied on iPhone`, `no answer in time`, `client went away`, `relay stopped`, `unpaired`,
   `pairing changed`, `key removed`, `approved on mac-desk`.
 - `remote`: the URL of the repo's remote that the git wrapper sent with the payload, without a
-  user, password, query, or fragment. Left out when there is none. The phone shows it as the
-  VM's claim.
+  user, password, query, or fragment. Left out when there is none. The card shows it as
+  the relay's claim.
 - `others`: the other devices that got the same request at the same time (see "Signing with
-  whichever device answers first"). Left out when there is none.
+  whichever device answers first"). Left out when there is none. The card shows them as the relay's claim.
 
 ## The checks (the app)
 
-The app shows only what it checked itself. Text that only the relay vouches for (caller, cwd,
-`chain`) is labeled **VM says**. The same code (`AgentSignCore`) runs the checks in the service
-extension (banner text), the content extension (card), the app (its request list), and the desk.
+The app keeps two kinds of text apart. What the device checked or set itself stands on the card. What only
+the relay says stands apart from it, under `<relay> says (not checked)`: the caller, its command and
+folder, the repo's remote, and the names of other devices. This is so in the history and the help too. A
+claim can raise the risk level. It never lowers the level, and it never removes a warning.
+
+The same code (`AgentSignCore`) runs the checks in the service extension (banner text), the content
+extension (card), the app (its request list), and the desk.
 
 Common checks, for every request:
 
@@ -391,11 +403,15 @@ Common checks, for every request:
 2. The request ID is 16 bytes as base64url (22 characters). It goes into the certificate key ID.
 3. The key name has a check, and `public_key` equals the device's own key with that name. Anything
    else: **Refused: Unknown key**.
-4. `state` is `pending`, and `expires` is in the future. Otherwise the card shows the state and
-   offers no Approve.
+4. `state` is `pending`. Otherwise the card shows how the request ended, and offers no Approve. "The end of
+   a request" says what the device does when `expires` has passed.
 
-Text that someone else chose is cut to a length and gets a "…". A hidden character shows as
-U+FFFD. A row that warns always shows, also when **Show details** is off.
+- The checks give the card the whole text. The card can fold a long text, with a link that shows all of
+  it. It leaves out no line and no character.
+- A hidden character shows as U+FFFD. The name of another device is cut to 64 characters, with a "…".
+- A fingerprint and a relay's `rk` always show in full.
+- This file names the technical reason of a refusal. The card says it in short plain words, and its details
+  have the technical reason.
 
 **SSH login** (`login`, `login-<label>`, `mac-login`, and the YubiKey keys):
 
@@ -414,29 +430,34 @@ U+FFFD. A row that warns always shows, also when **Show details** is off.
    `ecdsa-sha2-nistp521`, `rsa-sha2-256`, and `rsa-sha2-512`. An RSA key must have 2048 to 16384
    bits.
 6. The host is named from the app's pinned host keys (SHA-256 fingerprint to a name).
+7. On the Mac, `known_hosts` does not mark the host key as revoked. See "Unknown hosts on the desk".
 
 **Host certificates:** a server can send a certificate for its host key. The app takes the plain
 key from it, verifies the bind with that key, and pins the fingerprint of that key. For a hostbound
 login, the host key in `data` must equal the whole certificate. The app does not check who signed
-the certificate, its names, or its dates. The details say so in a **Host certificate** row.
+the certificate, its names, or its dates. The details say so in a **Certificate** row.
 
-The card shows `user@host`, the **User**, the **Host**, the **Caller** (VM says), and the relay.
-These rows warn:
+The card says `Log in to <host>`, and `as <user>` under it. The host always comes before the user, because
+the client chooses the user name. For a host with no pin, it says `Log in to an unknown host`. A trusted
+host has the row **Host**. The details show the fingerprint, the **User**, and the **Service**.
 
-| Row | When |
-|-----|------|
-| **Host**, **Host key** (red) | The host key is not pinned. The fingerprint shows only then. |
-| **Host name** (red) | The name in the ssh command is already pinned with another key |
-| **Path** (red) | A bind has `forwarding: true`: the login goes through a forwarded agent |
-| **After the user** | The user name has a `:`. Most servers ignore the rest, so the title shows `root:…@host`. |
-| **Host check** | The login uses plain `publickey`, so the signed login does not name the host key. This is normal for OpenSSH before 8.9, GitLab.com, and Bitbucket. |
-| **Service** | The service is not `ssh-connection` |
+These warn:
 
-For an unknown host, the card offers **Trust as "…"** and another name. The suggested name comes
-from the ssh command line that the relay's machine reports, so it is the VM's claim. Compare the
-fingerprint before you trust it. There is no suggestion when the name is already pinned with
-another key. The owner can still type that name, because one server can have several host keys.
-Approve also works for an unknown host.
+| Warning | When |
+|---------|------|
+| **Unknown host key** (red, switch) | The host key is not pinned. The fingerprint shows. |
+| `Not the key you trust for <name>` (red, switch) | The name in the ssh command is pinned with another key. It replaces the warning before it. Both fingerprints show. |
+| **Through a forwarded agent** (red, switch) | A bind has `forwarding: true` |
+| **This login does not name the host key** | The login uses plain `publickey`, and an earlier login to this pinned key did name it |
+| **Unusual user name** | The name has other characters than `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, or over 32 characters. A `$` at the end is fine. The name then never stands in the title. |
+| **Extra text after the user name** | The user name has a `:`. Most servers ignore the rest. |
+| **Unusual SSH service** | The service is not `ssh-connection` |
+
+A login with plain `publickey` does not name the host key in the signed data. This is normal for OpenSSH
+before 8.9, GitLab.com, and Bitbucket. When no login with this pin ever named the key, the card shows a
+gray **Host check** row and no warning.
+
+"Trusting a host key" says how the owner names a host.
 
 **Git signature** (`git`, `git-<label>`, `mac-git`, and the YubiKey keys):
 
@@ -455,24 +476,111 @@ Approve also works for an unknown host.
    to U+FE0D. Emoji that are joined with a zero-width joiner are refused too. Tabs and newlines
    are fine. A U+FE0E or U+FE0F with no emoji before it is not refused, but it gets a warning row.
 
-The card shows:
+The card says `Sign this commit` or `Sign this tag`. The subject or the tag name follows in quotes, so it
+cannot pass as a text of Agent Sign. The card says that the agent chose this text, and that Agent Sign does
+not see which files changed.
 
-- **Commit:** the subject, up to 6 lines of the message (2 when details are off), **Author**,
-  **Merge** (the number of parents) for a merge, and **Repo**.
-- **Tag:** the subject, **Tag**, the full **Object** ID, **Tagger**, and **Repo**.
-- **Warning rows:** each extra header, a committer that differs from the author, and a tag on
-  something that is not a commit. Also a subject over 200 characters, a blank first line, stray
-  emoji marks, and a remote that cannot be shown.
+- **Commit:** the **Message**, **Author**, and **Merge** (the number of parents) for a merge.
+- **Tag:** the **Message**, the full object ID in **Points to**, and **Tagger**.
+- The message folds after 6 lines. With details on, or after **Show all**, all of it shows.
+- A subject over 120 characters shows its first 120 characters and a warning. Approve stays off until the
+  owner opened the whole subject.
+- **Red, with a switch:** a commit whose subject starts with `Agent Sign release: `. The updaters can
+  install it.
+- **Warnings:** each extra header, a committer that differs from the author, and a tag on something that is
+  not a commit. Also a blank first line, stray emoji marks, and a remote that cannot be shown.
 
-The card does not show the tree hash, the parent hashes, the dates, or the diff.
+The card does not show the parent hashes, the dates, or the diff. The details show the first 10 characters
+of the tree hash.
 
-The Repo row shows `remote` as host and path, for example `github.com/acme/widgets` (VM says).
-Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd` is in a **Folder**
-row that only the details show.
+The **Repo** row stands with the claims of the relay. It shows `remote` as host and path, for example
+`github.com/acme/widgets`. Without a usable `remote`, it shows the caller's `cwd`. With a remote, the `cwd`
+is in a **Folder** row that only the details show.
 
 **Signing**: the app signs `data` with `ecdsaSignatureMessageX962SHA256` (the Secure Enclave
 hashes it with SHA-256), converts the DER signature to `mpint r`, `mpint s`, and posts the
 signature blob.
+
+## The card
+
+The iPhone card, the desk card, the banners, and the lists take the risk level and the texts from the
+same code in `AgentSignCore`. No view decides them.
+
+### Risk levels and switches
+
+| Level | When | Approve |
+|-------|------|---------|
+| Refused | A check failed | Not there |
+| High | An unknown host key, a different key, a forwarded agent, a release commit, or 8 hours of SSH access | Off until each switch is on |
+| Notice with a switch | 4 hours of SSH access | Off until the switch is on |
+| Notice | Any other warning | On |
+| Routine | The rest | On |
+
+- Each danger has its own switch, beside its own text. A card with three dangers has three switches.
+- All switches are off on each new card. Nothing remembers a switch or a time.
+- A warning shows in full, with details on and off, and at every text size. When a card is too tall for
+  the screen, one fixed line names the warning. Approve then stays off until the end of the last warning
+  was on the screen.
+- The device warns when the owner denied a request like this one in the last 10 minutes. It counts the
+  requests of each relay from the fourth in 5 minutes. It keeps both only on the device.
+
+### When the buttons work
+
+- Approve works 1 second after the buttons are on the screen and the content is final. The second starts
+  again when the content changes, the owner picks another time, another request takes the place, or the
+  app or the card comes back to the front. A switch does not start it again.
+- On the iPhone, Deny works at once. The desk has more rules, see "The desk card".
+- One card is open at a time. A new request never replaces it. On the iPhone, the oldest one comes next.
+- While a card is open, a later answer of the relay may change only `state` and `result`. When any other
+  field of the Request changes, the card refuses: **Refused: The relay changed this request**.
+- The owner can deny a refused request on the iPhone too. The client then does not wait for the timeout.
+
+### The end of a request
+
+Only the signed answer of the relay says how a request ended. The clock of the device never does.
+
+- **Time left.** The iPhone counts to `expires`. It corrects its clock with the `Date` header that came
+  with the last signed answer, and never shows more than `expires` minus `created`. The relay does not
+  sign that header, so it changes only the number on the screen. "The desk signer" says how the Mac counts.
+- **The time is over.** The buttons go, and the device closes an open Face ID or Touch ID prompt. The card
+  says `The time is over`, not "expired", and asks the relay for 35 seconds. When the relay says that the
+  request is still open, the buttons come back after a new wait of 1 second. With no answer, the card says
+  that the relay did not say how the request ended.
+- **Approved.** The card says it only after the relay answers with the state `approved`.
+- **Nothing was signed.** The card says it only when the relay says `denied` or `expired`, and this device
+  sent no signature.
+- **A denial that did not arrive.** The card says so, and offers Deny again.
+- **Signed, but not confirmed.** The device sent the signature and got no reply. The card asks the relay
+  again. It never turns this into "expired", because the client may have the signature.
+- **Another device answered.** The card names that device.
+- Each approval has its own prompt. A signature that arrives after the end of the request, or after a
+  cancel, is thrown away and never sent.
+
+### Trusting a host key
+
+- For an unknown host, the card has the link **Trust this key…**. It opens the app on the iPhone, and a
+  sheet on the Mac. There is no trust in the notification.
+- The owner types the name of the host. The name from the ssh command is the relay's claim. It stands
+  under the field and never fills it in. The Mac fills in a name only from its own `known_hosts`.
+- Compare the fingerprint with the server before you trust the key. The sheet has a field that compares it.
+- The app warns when the name looks like another trusted name, and when it adds a second key to a name.
+  One server can have several host keys.
+- For a different key, the card has no link. The owner adds the key on the page of the host.
+- Trust never approves. The checks run again, and the wait of 1 second starts again.
+- Approve also works for an unknown host, with the switch on.
+- Each pin keeps its name, its date, the relay that asked, and whether a login ever named the host key. A
+  pin from an older version has only the name, and still loads.
+
+### The demo
+
+The app has a demo for a person with no relay. It shows sample requests with the real checks. It uses no
+key of the device, and it signs, sends, and stores nothing.
+
+- Each demo screen and each demo card has the band `DEMO`. The button is **Try Approve**. No demo ends as
+  approved.
+- The code that runs the card decides that it is a demo. No text of a request can start or end one.
+- The sample banner is a local notification with the category `DEMO_REQUEST`. A push cannot open the demo.
+- A real request ends the demo.
 
 ## The agent protocol (the relay)
 
@@ -614,9 +722,10 @@ and `exp` in place of `b`, and the collapse ID is the request ID. Apple then see
 
 | Push | Banner |
 |------|--------|
-| No key opens it, or its relay is not paired | `Not from a paired relay. Ignored.`, with no sound and no card |
+| No key opens it | `Not from a paired relay. Ignored.`, with no sound and no card |
+| An open push from a relay that is not paired | `Not from a paired relay`, with no sound. The card can sign nothing. |
 | `exp` in a sealed push is in the past | `This request has ended.` |
-| No request in it | `A push with no request in it.` |
+| No request in it | `The push names no request. Open Agent Sign to see what waits.`, with no sound |
 | The keychain or the relay list cannot be read | The fixed text. This is so after a restart, until the first unlock. |
 
 A new pairing makes a new notification key. The phone keeps the key before it until 24 hours after
@@ -755,15 +864,15 @@ perhaps a file signature or a login with its own key. Each one is a key name plu
   `Checks.all`, and add tests with good and tampered data. Then pair each relay again, so the
   relay learns the new key.
 - **A new SSH server is not a new method.** Add the login key line to the server's
-  `authorized_keys`. On the first login the card shows the host key in red. The owner compares the
-  fingerprint and names the host with **Trust as "…"**.
+  `authorized_keys`. On the first login the card warns about an unknown host key. The owner compares the
+  fingerprint and types a name for the host (see "Trusting a host key").
 
 ## Method `ssh-ca`: SSH access for a chosen time
 
 A `login` approval authorizes one SSH login. An
 `ssh-ca` approval authorizes SSH logins for a time the owner picks on the card (15 minutes,
-1 hour, 4 hours, or 8 hours). The phone signs an OpenSSH user certificate once, with Face ID,
-and **the server enforces the end time**. The VM cannot extend it. A session with root rights on
+1 hour, 4 hours, or 8 hours, and 2 minutes on the desk). The phone signs an OpenSSH user certificate
+once, with Face ID, and **the server enforces the end time**. The VM cannot extend it. A session with root rights on
 the server can give itself lasting access, as after any root login.
 
 Why a certificate: iOS keeps a Face ID approval for at most 5 minutes, and only inside one
@@ -788,10 +897,10 @@ of these are true:
 - It is a user certificate for the key in `data`. The paired key with that name signed it, and the
   signature verifies.
 - It names one principal: `agent-sign-<relay name>`.
-- Its key ID is `agent-sign <relay name> req=<this request> until=<valid before>`. A one-time
+- Its key ID is `agent-sign <relay name> req=<this request> until=<valid before>`. A 2-minute
   certificate has ` once` after that.
 - It is valid now. It started at most 10 minutes ago.
-- It ends at most 8 hours 5 minutes from now. A one-time certificate ends at most 3 minutes from
+- It ends at most 8 hours 5 minutes from now. A 2-minute certificate ends at most 3 minutes from
   now.
 - Its only extension is `permit-pty`, and it has no critical options.
 
@@ -812,7 +921,7 @@ The relay sends only the public key. The phone fills every other field itself
 | nonce | 32 random bytes |
 | serial | 8 random bytes |
 | certificate type | 1 (user) |
-| key ID | `agent-sign <relay name> req=<request id> until=<valid_before>`, and ` once` for a one-time certificate |
+| key ID | `agent-sign <relay name> req=<request id> until=<valid_before>`, and ` once` for a 2-minute certificate |
 | principals | one: `agent-sign-<relay name>`, from the phone's pinned pairing |
 | valid after | now minus 150 seconds, for a clock that runs a little ahead |
 | valid before | now plus the chosen time |
@@ -823,10 +932,14 @@ The relay sends only the public key. The phone fills every other field itself
 The phone signs the bytes up to and including the signature key with the `ssh-ca` key
 (ECDSA P-256, SHA-256), and appends `string signature blob`.
 
-The card shows the durations as buttons, what the certificate **Allows**, and the caller (VM says).
-The details also show the **Certified key** (its fingerprint) and the **Principal**. The first
-time is selected by default. When the relay reports another name than the one in the pairing, the
-app refuses before it asks for Face ID.
+The card says `Let <relay> log in to your servers for <time>`, and shows the times as buttons. The shortest
+time is always picked first. Under the times, it says until when new logins work and on which servers. 4 and
+8 hours each need a switch, because no signer device can stop the access later. The details also show the
+fingerprint of the certified key (**For key**) and the principal (**Access name**). When the relay reports
+another name than the one in the pairing, the app refuses before it asks for Face ID.
+
+The end time holds for new logins only. So the card says `New logins until about <time>`, and that open
+sessions can stay longer. It never says that the access ends by itself.
 
 The fingerprint is for an audit later. A relay machine that an attacker controls can also print any
 fingerprint there, so a comparison on that machine proves nothing.
@@ -843,13 +956,13 @@ fingerprint there, so a comparison on that machine proves nothing.
   8h05m.
 - The cap ends the SSH connection. A command that runs without a terminal can go on after that.
 
-### One time
+### Access for 2 minutes
 
-The desk's card for `yk-ca` offers **One time** first. That certificate ends 2 minutes after it is
-made, and its key ID ends in ` once`.
+The desk's card for `yk-ca` offers **2 min** first. That certificate ends 2 minutes after it is made, and
+its key ID ends in ` once`. The session cap reads this mark.
 
 - sshd has no single-use rule. So the certificate itself allows new logins for 2 minutes, and more
-  than one. The card says this.
+  than one. The card says `for 2 minutes`, never "one time".
 - The server's session cap makes it one connection. Only the first connection with that `req=` ID
   stays. The cap ends each later one at its next run, which is within a minute.
 - The first connection ends `ONCE_MAX` after it started, 15 minutes by default.
@@ -883,8 +996,9 @@ device that holds the requested key.
 - `POST /v1/pair` adds a device. A device replaces an old entry only when it has the same transport
   key or a key blob in common.
 - The same device name alone does not replace. The answer is `409`, because two devices can have
-  the same default name. iOS calls every iPhone `iPhone`. So a new phone, or a phone that made its
-  transport key and all its signing keys again, needs `agent-sign unpair <device>` first.
+  the same default name. iOS calls every iPhone `iPhone`. This also happens with a new phone, or with
+  a phone that made its transport key and all its signing keys again. The owner then types another
+  name, or runs `agent-sign unpair <device>` first.
 - Key names and key blobs must be unique across devices. A pairing that reuses one of another
   device gets `409`. So does a fifth device.
 
@@ -921,21 +1035,17 @@ device that holds the requested key.
   `mac-git` and `mac-login` sign their own kind only.
 - It starts a poll of each paired relay every 2 seconds (the Mac has no push). A relay that is slow
   does not hold up the others.
-- For each new request it runs the same checks as the phone, then shows a card with the checked rows
-  and **Approve** / **Deny**. One card shows at a time, the one that expires first. An open card
-  does not stop the polls, the presence reports, or the denials.
+- For each new request it runs the same checks as the phone, then shows a card. One card shows at a time,
+  the one that expires first. An open card does not stop the polls, the presence reports, or the denials.
 - A card stays up for `expires` minus `created` from the first sight on the Mac, and 5 minutes at
-  most. The Mac's clock does not matter for this.
-- **Deny**, Esc, and the close button post a denial. A card with no answer posts nothing, and the
-  relay expires the request.
+  most. The Mac's clock does not matter for this. After that, "The end of a request" applies.
+- **Deny** and Esc post a denial. A card with no answer posts nothing, and the relay expires the request.
 - The desk denies a refused request at once, and shows the reason after that. It shows at most one
-  such notice a minute for each relay. The log and **Recent requests** have them all.
-- **Approve** signs once. When the signature fails, the card comes back with a **Not signed** row
-  and needs a new **Approve**.
-- The desk sends an answer that does not reach the relay again, first after 0.5 seconds, later every
-  4 seconds. It stops when the request's time is over.
+  such notice a minute for each relay. The log and the history have them all.
+- **Approve** signs once. When the signature fails, the card comes back, says why, and needs a new
+  **Approve**. After **Approve**, a small panel names the request until its end.
 - For `yk-ca` the desk builds the certificate as the phone does (table above), for the time picked
-  on the card. The ssh-agent signs its bytes with the 9d key. See "One time".
+  on the card. The ssh-agent signs its bytes with the 9d key. See "Access for 2 minutes".
 
 ## Picking the signer by presence
 
@@ -1003,20 +1113,34 @@ client does.
   still pending.
 - A request with `others` that the YubiKey cannot sign is left alone, not denied, so it does not
   end the request on the phone. Without `others`, the desk denies it at once, with the reason.
-- The card names the other devices asked.
+- The card names the other devices asked, with the claims of the relay.
 
 ### Unknown hosts on the desk
 
 - For a login to a host key with no pin, the desk looks the key up in the Mac's own
-  `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`. It shows the names as "ssh knows". It reads
+  `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts`. It shows the names in the row **This Mac**. It reads
   plain entries only, not hashed ones. When the login starts on this Mac, ssh checked the host key
   against the same files. A login that starts on another machine used the files of that machine.
-- A host key that is marked `@revoked` in those files gives a red **Revoked** row. There is then no
-  "ssh knows" row and no **Trust as**.
-- The card has a name field and **Trust as "…"**. The suggestion is the host in the ssh command
-  line (the VM's claim), else the first known_hosts name. A name that another pinned key has is
-  never suggested. Trust saves the pin in `pins.json` and checks the request again.
-- Return approves and Esc denies. The key still needs a YubiKey touch or Touch ID afterwards.
+- A host key that is marked `@revoked` in those files is refused, also when it is pinned. ssh refuses it too.
+- The sheet **Trust this host key** has a name field. When known_hosts has a name for the key, the field has
+  it, but never a name that another pinned key has. The host in the ssh command line is the relay's claim
+  and never fills the field. Trust saves the pin in `pins.json` and checks the request again.
+
+### The desk card
+
+- The card shows without taking the keyboard, so text for another app cannot answer it. It gets the
+  keyboard after a click on the card outside its buttons and controls, or from **Show request** in the menu.
+- The buttons, Return, Esc, and the PIN field work after 1 second on the screen and 0.5 seconds with no key
+  press and no mouse press. The desk reads only how long ago the last input was, not which key it was.
+- Return approves only when the card has the keyboard, is ready, and has no switch. Esc denies. A key that
+  repeats does not count.
+- When the card gets the keyboard, the focus is on **Deny**, or on the PIN field when the card has one. In
+  the PIN field, Return unlocks.
+- A click on a switch or a time acts at once and approves nothing.
+- The setting for a shortcut is off at first. Control-Option-Command-S then does the same as **Show
+  request**. It never answers a request.
+- The key still needs a YubiKey touch, Touch ID, or the login password afterwards.
+- The reason in the Touch ID prompt never holds a commit subject.
 
 ## Loading the YubiKey from the desk
 
@@ -1070,10 +1194,10 @@ The name of a key tells its kind. The checks find the kind from the name.
 ### On the device
 
 - Create: the owner picks the kind and an optional label. A name that exists already is refused.
-- Delete is always two steps. First a dialog says what happens: a Secure Enclave key, or a key
-  deleted from the YubiKey, is gone for good, and servers that trust it stop accepting it. Then
-  the owner types the key name. **Delete** stays off until the typed name matches.
-- The iPhone also asks for Face ID or the passcode before it deletes a key.
+- One sheet says what a delete does: a Secure Enclave key, or a key deleted from the YubiKey, is gone
+  for good, and servers that trust it stop accepting it. The owner types the key name in it. **Delete**
+  stays off until the typed name matches.
+- The iPhone also asks for Face ID or the passcode before it deletes or replaces a key.
 - The transport key cannot be deleted. The last signing key cannot be deleted while a relay is
   paired: unpair instead.
 - After each change the device sends its keys to every paired relay. A relay that fails is marked
@@ -1122,8 +1246,8 @@ macOS builds of Tailscale also drop calls from the Mac to its own `tailscale ser
 - A relay that no route reaches is skipped for 5 seconds, doubled up to 15 seconds. So a
   remote relay that is down does not hold up the poll of the local one. Only a network error
   starts the skip.
-- The window and the menu show "Connected (local)" when the last answer came through the
-  local URL.
+- The window shows `Connected on this Mac, without the internet` when the last answer came through
+  the local URL.
 
 ### Security
 
