@@ -24,6 +24,9 @@ public struct AppBuild: Codable, Equatable, Sendable {
         await askChannel(info: info, profile: profile) { try await AppTransaction.shared.payloadValue.environment == .production }
     }
 
+    /// When the profile of a build from Xcode was made. Nil for every other build.
+    public static var profileStart: Date? { profile.flatMap { plist($0)?["CreationDate"] as? Date } }
+
     private static var info: [String: Any] { Bundle.main.infoDictionary ?? [:] }
     private static var profile: Data? {
         #if targetEnvironment(simulator)
@@ -58,10 +61,13 @@ public struct AppBuild: Codable, Equatable, Sendable {
         return build
     }
 
-    /// The end of a provisioning profile, a signed message around a property list.
     private static func profileEnd(_ data: Data) -> Int? {
-        guard let a = data.range(of: Data("<?xml".utf8)), let b = data.range(of: Data("</plist>".utf8), in: a.lowerBound..<data.endIndex),
-              let d = try? PropertyListSerialization.propertyList(from: data[a.lowerBound..<b.upperBound], format: nil) as? [String: Any] else { return nil }
-        return (d["ExpirationDate"] as? Date).map { Int($0.timeIntervalSince1970) }
+        (plist(data)?["ExpirationDate"] as? Date).map { Int($0.timeIntervalSince1970) }
+    }
+
+    /// The property list in a provisioning profile, which is a signed message around it.
+    private static func plist(_ profile: Data) -> [String: Any]? {
+        guard let a = profile.range(of: Data("<?xml".utf8)), let b = profile.range(of: Data("</plist>".utf8), in: a.lowerBound..<profile.endIndex) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: profile[a.lowerBound..<b.upperBound], format: nil) as? [String: Any]
     }
 }

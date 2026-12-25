@@ -232,9 +232,10 @@ public struct RelayClient {
         return c
     }
 
-    public func pending() async throws -> [SignRequest] {
+    /// `within`: how long the relay may take to start its answer.
+    public func pending(within: TimeInterval = RelayClient.answerTimeout) async throws -> [SignRequest] {
         struct List: Codable { var requests: [SignRequest] }
-        return try JSONDecoder().decode(List.self, from: try await call("GET", "/v1/requests", maxBytes: Self.maxList).body).requests
+        return try JSONDecoder().decode(List.self, from: try await call("GET", "/v1/requests", maxBytes: Self.maxList, within: within).body).requests
     }
 
     /// `within`: how long the relay may take to start its answer.

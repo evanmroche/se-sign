@@ -260,7 +260,9 @@ final class PushTests: XCTestCase {
     }
 
     func sync(_ r: PushRelay, app: AppBuild? = nil, after: TimeInterval = 0) async throws {
-        try await RelayClient(relay: r.fake.relay, signer: signer).syncPush(app: app, topic: topic, now: now + after)
+        Store.setBanners(true, r.fake.relay.rk)
+        let c = RelayClient(relay: r.fake.relay, signer: signer)
+        try await c.syncPush(c.status().push, app: app, topic: topic, now: now + after)
     }
 
     /// A relay ignores a field that it does not know, and answers ok. So the key counts only when
