@@ -31,8 +31,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # LSUIElement in Info.plist keeps the app out of the Dock.
 install -m 0755 "$binary" "$app/Contents/MacOS/agent-sign-desk"
 install -m 0644 "$here/Info.plist" "$app/Contents/Info.plist"
-install -m 0644 "$here/AgentSign.icns" "$here/MenuBarIcon.png" "$here/MenuBarIcon@2x.png" \
-  "$app/Contents/Resources/"
+# MenuBarIcon*: one image for each state of the menu bar icon, at 1x and 2x.
+install -m 0644 "$here/AgentSign.icns" "$here"/MenuBarIcon*.png "$app/Contents/Resources/"
 
 # Stamps one string key in the copy of Info.plist. The key must be in Info.plist. PlistBuddy is on every Mac. Elsewhere
 # (a Linux test run), python3 plistlib does the same.
