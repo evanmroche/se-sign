@@ -66,14 +66,16 @@ public struct SheetButton: View {
 
     @Environment(\.increasedContrast) private var more
     private let title: String
+    private let symbol: Symbols?
     private let look: Look
     private let isReady: Bool
     private let isRunning: Bool
     private let action: () -> Void
 
     /// `isRunning`: a spinner stands before the title, and the button does nothing.
-    public init(_ title: String, _ look: Look = .primary, isReady: Bool = true, isRunning: Bool = false, action: @escaping () -> Void) {
+    public init(_ title: String, symbol: Symbols? = nil, _ look: Look = .primary, isReady: Bool = true, isRunning: Bool = false, action: @escaping () -> Void) {
         self.title = title
+        self.symbol = symbol
         self.look = look
         self.isReady = isReady
         self.isRunning = isRunning
@@ -84,7 +86,7 @@ public struct SheetButton: View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
         Button(action: action) {
             HStack(spacing: Theme.Space.s) {
-                if isRunning { ProgressView().tint(ink) }
+                if isRunning { ProgressView().tint(ink) } else if let symbol { Image(symbol).fontWeight(.medium).accessibilityHidden(true) }
                 NameText(title).multilineTextAlignment(.center)
             }
             .textRole(.button, color: ink)
