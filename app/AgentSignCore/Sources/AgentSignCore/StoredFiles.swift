@@ -26,12 +26,13 @@ public struct HistoryFile: Sendable {
 
     public init(_ url: URL) { self.url = url }
 
+    private struct Row: Decodable {
+        let entry: HistoryEntry?
+        init(from d: Decoder) { entry = try? HistoryEntry(from: d) }
+    }
+
     /// Newest first. An entry that this version cannot read is left out, and stays in the file.
     public func entries() -> [HistoryEntry] {
-        struct Row: Decodable {
-            let entry: HistoryEntry?
-            init(from d: Decoder) { entry = try? HistoryEntry(from: d) }
-        }
         guard let d = try? Data(contentsOf: url), let rows = try? JSONDecoder().decode([Row].self, from: d) else { return [] }
         return rows.reversed().compactMap(\.entry)
     }
@@ -39,11 +40,11 @@ public struct HistoryFile: Sendable {
     /// Changes with each write. Nil: there is no file.
     public var stamp: Date? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
 
-    /// Adds entries, the oldest first, and drops the oldest ones past the limit. A file that is no
-    /// history moves aside. One that cannot be read now, as before the first unlock, throws.
+    /// Adds entries, the oldest first. Many equal ends of one relay in a minute become one line with a
+    /// count. Past the limit the oldest go, and those with a signature of this device go last: a relay must
+    /// not push them out with bad requests. A file that is no history moves aside. One that cannot be read now, as before the first unlock, throws.
     public func add(_ new: [HistoryEntry]) throws {
         guard !new.isEmpty else { return }
-        let added = try JSONSerialization.jsonObject(with: JSONEncoder().encode(new)) as? [Any] ?? []
         try FileLock.with(url.deletingPathExtension().appendingPathExtension("lock")) {
             var rows: [Any] = []
             if FileManager.default.fileExists(atPath: url.path) {
@@ -56,11 +57,32 @@ public struct HistoryFile: Sendable {
                     try FileManager.default.moveItem(at: url, to: aside)
                 }
             }
-            let kept = Array((rows + added).suffix(Self.max))
-            try JSONSerialization.data(withJSONObject: kept, options: .withoutEscapingSlashes).write(to: url, options: .atomic)
+            // An entry of a later version has no `entry` here, and stays as it is.
+            let read = try JSONDecoder().decode([Row].self, from: JSONSerialization.data(withJSONObject: rows)).map(\.entry)
+            var all = zip(rows, read).map { (raw: $0, entry: $1) }
+            for e in new {
+                if let i = all.lastIndex(where: { $0.entry?.counting(e) != nil }), let one = all[i].entry?.counting(e) {
+                    all[i] = (try Self.raw(one), one)
+                } else {
+                    all.append((try Self.raw(e), e))
+                }
+            }
+            var extra = all.count - Self.max
+            for signed in [false, true] {
+                all = all.filter {
+                    guard extra > 0, ($0.entry?.hasSignature == true) == signed else { return true }
+                    extra -= 1
+                    return false
+                }
+            }
+            try JSONSerialization.data(withJSONObject: all.map(\.raw), options: .withoutEscapingSlashes).write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
     }
+}
+
+private extension HistoryFile {
+    static func raw(_ e: HistoryEntry) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(e)) }
 }
 
 public extension CardText {
