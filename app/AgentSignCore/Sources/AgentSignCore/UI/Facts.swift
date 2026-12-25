@@ -354,28 +354,26 @@ public struct ClaimGroup: View {
     public var body: some View {
         // The values start on the line of the checked values above.
         let start = Theme.Size.claimRule + Theme.Size.claimGap
-        VStack(alignment: .leading, spacing: Theme.Size.groupHeaderGap) {
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                GroupHeader(CardText.claimsTitle)
-                ForEach(rows.indices, id: \.self) { i in
-                    let row = rows[i]
-                    // The steps are there only with details on, and with them every name is whole.
-                    let open = isOpen(row) || rows.contains { $0.label == Origin.steps }
-                    if row.label == Origin.steps, let origin = row.origin {
-                        StepList(origin.programs)
-                    } else {
-                        RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
-                                column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
-                                isOpen: open, spoken: Self.spoken(row, isOpen: open),
-                                isFocused: focused == .fold(.claim(row.label)), origin: row.origin) { showAll(row) }
-                    }
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            GroupHeader(CardText.claimsTitle)
+            ForEach(rows.indices, id: \.self) { i in
+                let row = rows[i]
+                // The steps are there only with details on, and with them every name is whole.
+                let open = isOpen(row) || rows.contains { $0.label == Origin.steps }
+                if row.label == Origin.steps, let origin = row.origin {
+                    StepList(origin.programs)
+                } else {
+                    RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
+                            column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
+                            isOpen: open, spoken: Self.spoken(row, isOpen: open),
+                            isFocused: focused == .fold(.claim(row.label)), origin: row.origin) { showAll(row) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, start)
-            .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
             NameText(CardText.claimsLine(relay)).textRole(.note)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, start)
+        .overlay(alignment: .leading) { Theme.claimRule.frame(width: Theme.Size.claimRule).accessibilityHidden(true) }
     }
 
     static func spoken(_ row: ClaimRow, isOpen: Bool) -> String {

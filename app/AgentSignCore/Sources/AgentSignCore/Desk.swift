@@ -37,6 +37,8 @@ public struct DeskCard {
     public var picked: Int?
     /// The end time in the certificate that was signed.
     public var accessUntil: Date?
+    /// The ID of the commit or tag with the signature of this Mac.
+    public var signedID: String?
     public var deniedMinutesAgo: Int?
     public var requestNumber = 1
     /// The other keys that the owner trusts: fingerprint to name.
@@ -1838,9 +1840,9 @@ public final class DeskSigner: @unchecked Sendable {
     }
 
     private func entry(_ r: SignRequest, _ v: Review, seen: Seen, relay: Relay, _ result: HistoryEntry.Result, granted: Int? = nil,
-                       reason: String? = nil) -> HistoryEntry {
+                       reason: String? = nil, signedID: String? = nil) -> HistoryEntry {
         HistoryEntry(date: Date(), v, request: r, relay: relay, result: result, asked: seen.first, granted: granted,
-                     reason: reason.map { ShownText.oneLine($0) }, words: .mac)
+                     reason: reason.map { ShownText.oneLine($0) }, signedID: signedID, words: .mac)
     }
 
     private func save(_ e: HistoryEntry) {
@@ -1943,8 +1945,8 @@ public final class DeskSigner: @unchecked Sendable {
         guard fresh.id == r.id else { return .done(DeskEvent("\(relay.name) \(r.id): fetch failed (another request came back)", .failed)) }
         var review = review(fresh, seen: seen, relay: relay)
         let tag = "\(relay.name) \(review.kindLabel.lowercased()) \"\(review.title)\""
-        func note(_ result: HistoryEntry.Result, granted: Int? = nil, reason: String? = nil) -> HistoryEntry {
-            entry(fresh, review, seen: seen, relay: relay, result, granted: granted, reason: reason)
+        func note(_ result: HistoryEntry.Result, granted: Int? = nil, reason: String? = nil, signedID: String? = nil) -> HistoryEntry {
+            entry(fresh, review, seen: seen, relay: relay, result, granted: granted, reason: reason, signedID: signedID)
         }
         if case .finished = review.status {
             return .done(DeskEvent("\(tag): not pending", .ended), note(Self.result(ended: fresh.result ?? fresh.state)))
@@ -1987,7 +1989,8 @@ public final class DeskSigner: @unchecked Sendable {
             switch end {
             case .signed(let sig, let more, let seconds):
                 let until = seconds == nil ? nil : SSHCertificate.end(of: sig)
-                func show(_ p: RequestPhase) { self.show(job, review, p, picked: seconds, until: until) }
+                let id = GitObjectID.of(fresh, signature: sig)
+                func show(_ p: RequestPhase) { self.show(job, review, p, picked: seconds, until: until, signedID: id) }
                 show(.sending(.approve))
                 switch await deliver(job, approve: true, signature: sig, unsent: { poke in
                     self.show(job, review, .notConfirmed(timeOver: false), picked: seconds) { if $0 == .checkAgain { poke.poke() } }
@@ -1999,7 +2002,7 @@ public final class DeskSigner: @unchecked Sendable {
                         try? store.updateData { $0.access = OpenAccess.adding(a, to: $0.access, now: Date()) }
                     }
                     show(.approved)
-                    return .done(DeskEvent("\(tag): \(now.state)\(more)", .approved), note(.approved, granted: seconds))
+                    return .done(DeskEvent("\(tag): \(now.state)\(more)", .approved), note(.approved, granted: seconds, signedID: id))
                 case .done(let now):
                     let why = now.result ?? now.state
                     show(RequestPhase(endOf: now, sent: .approve) ?? .notConfirmed(timeOver: true))
@@ -2206,11 +2209,12 @@ public final class DeskSigner: @unchecked Sendable {
         return c
     }
 
-    private func show(_ job: Job, _ review: Review, _ phase: RequestPhase, picked: Int? = nil, until: Date? = nil,
+    private func show(_ job: Job, _ review: Review, _ phase: RequestPhase, picked: Int? = nil, until: Date? = nil, signedID: String? = nil,
                       press: @escaping (CardModel.Button.Action) -> Void = { _ in }) {
         var c = card(job, review, phase)
         c.picked = picked
         c.accessUntil = until
+        c.signedID = signedID
         approver.show(c, press: press)
     }
 

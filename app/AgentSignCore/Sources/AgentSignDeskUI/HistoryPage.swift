@@ -61,7 +61,7 @@ private struct EntryRow: View {
             } facts: {
                 // A refusal says it in the row already.
                 if let why = r.reason, r.result != .refused { OpenFact("Reason", CutText(why).shown) }
-                let checked = (r.from.map { [$0] } ?? []) + r.checked
+                let checked = [r.signedRow, r.from].compactMap { $0 } + r.checked
                 ForEach(checked.indices, id: \.self) { i in
                     let row = checked[i]
                     OpenFact(row.label, row.value.whole, second: row.second, mono: row.mono, copies: row.mono)

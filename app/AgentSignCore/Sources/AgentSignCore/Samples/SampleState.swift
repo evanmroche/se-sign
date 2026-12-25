@@ -96,6 +96,21 @@ public struct SampleState: Equatable {
     card.git.longsubject both off
     card.git.subjectblank both yes
     card.git.remote both yes
+    card.files.one both yes
+    card.files.kinds both yes
+    card.files.small iphone yes
+    card.files.many both yes
+    card.files.many.open both yes
+    card.files.long both yes
+    card.files.long.open both yes
+    card.files.hostile both yes
+    card.files.first both yes
+    card.files.merge both yes
+    card.files.details both yes
+    card.files.none both yes
+    card.files.toomany both yes
+    card.files.mismatch both yes
+    phase.approved.commitid both no
     card.login.trusted both yes
     card.login.details both yes
     card.login.hostcheck both yes
@@ -298,6 +313,7 @@ public struct SampleState: Equatable {
     detail.history.500 iphone no
     detail.history.old iphone no
     detail.history.entry iphone no
+    detail.history.commit iphone no
     detail.unexpected iphone no
     detail.unexpected.login iphone no
     detail.unexpected.git iphone no

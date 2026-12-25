@@ -118,6 +118,8 @@ public enum TimeLeft {
 /// them, because Approve waits for it.
 public enum CardFold: Hashable, Sendable {
     case message
+    /// The files that a commit changes.
+    case files
     /// The label of the row.
     case checked(String), claim(String)
 }
@@ -168,6 +170,8 @@ public struct CardState: Equatable, Sendable {
     public var trustedNow = false
     /// The end time in the certificate that was signed.
     public var accessUntil: Date?
+    /// The ID that git gives the commit or tag with this device's signature. It shows after the approval.
+    public var signedID: String?
     /// The footer needs its own `Close`: a panel, or a sheet without one.
     public var canClose = false
     /// With VoiceOver no card closes by itself.
@@ -361,6 +365,8 @@ public struct CardModel: Equatable {
     /// The whole message, one item for each line. The view folds it after `foldedLines`.
     public private(set) var message: [String] = []
     public static let foldedLines = 6
+    /// The files that a commit changes. Nil: nobody knows, and `gitLine` says why.
+    public private(set) var files: [FileLine]?
     /// The rows to draw now.
     public private(set) var checked: [CheckedRow] = []
     public private(set) var trustLink: String?
@@ -480,13 +486,14 @@ public struct CardModel: Equatable {
         let named = notices.map(\.fact) + grants.filter(\.isShown).compactMap(\.notice?.fact)
         pinnedLine = named.count > 1 ? CardText.warnings(named.count) : named.first
 
-        // A commit has the title "Text that you sign" over its rows, and nobody signs this one.
+        // A commit has the title "What you sign" over its rows, and nobody signs this one.
         if v.kind != .login, grants.isEmpty { from = Self.fromRow(v) }
         let rows = Self.rows(v, s, details: details)
         checked = rows.filter { details || !$0.detail }
         if case .git(let f)? = v.facts {
             message = Self.message(f)
-            gitLine = CardText.gitLine(isTag: f.tag != nil)
+            gitLine = CardText.gitLine(f, relay: relay)
+            if case .files(let l) = f.files { files = l }
         }
         if case .login(let f)? = v.facts, f.host == .unknown, v.refusal == nil { trustLink = CardText.trustLink }
         claims = v.claims.rows(v.kind, relay: v.relayName, showHost: Self.showsClaimedHost(v), details: details)
@@ -494,7 +501,7 @@ public struct CardModel: Equatable {
         let more = Self.rows(v, s, details: true)
         hasDetails = Self.rows(v, s, details: false).filter { !$0.detail } != more
             || v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: false) != v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: true)
-            || message.count > Self.foldedLines || act?.subject?.text.isCut == true
+            || message.count > Self.foldedLines || files?.isEmpty == false || act?.subject?.text.isCut == true
             || more.contains { $0.value.isCut } || claims.contains { $0.cut.isCut }
     }
 
@@ -581,13 +588,22 @@ public struct CardModel: Equatable {
         var out: [CheckedRow] = []
         if let t = f.tag { out.append(.init("Points to", t.object, mono: true)) }
         if let who = f.author { out.append(.init(f.tag == nil ? "Author" : "Tagger", who)) }
-        // The notice has room for a short name only. The whole name must be here to open.
-        if let c = f.otherCommitter, CardText.short(c) != c { out.append(.init("Committer", c)) }
         if f.tag == nil {
-            out.append(f.parents > 1 ? .init("Merge", "\(f.parents) parents")
-                : .init("Merge", "No, \(f.parents) parent\(f.parents == 1 ? "" : "s")", detail: true))
+            // The notice has room for a short name only. The whole name must be here to open.
+            if let c = f.committer { out.append(.init("Committer", c, detail: f.otherCommitter.map { CardText.short($0) == $0 } ?? true)) }
+            switch f.parents {
+            case 0: out.append(.init("Parent", "First commit"))
+            // One parent is normal, so it stands with the details.
+            case 1: out.append(.init("Parent", f.parentIDs[0], mono: true, detail: true))
+            default:
+                out.append(.init("Parent", "\(f.parents) parents, compared with the first"))
+                // A commit can name very many.
+                out += f.parentIDs.prefix(8).enumerated().map { .init("Parent \($0 + 1)", $1, mono: true, detail: true) }
+                if f.parents > 8 { out.append(.init("More", "\(f.parents - 8) more parents", detail: true)) }
+            }
         }
-        if let tree = f.tree { out.append(.init("Tree", String(tree.prefix(10)), mono: true, detail: true)) }
+        if let tree = f.tree { out.append(.init("Tree", tree, mono: true, detail: true)) }
+        out.append(.init("Signed hash", f.signedHash, mono: true, detail: true))
         return out
     }
 
@@ -596,7 +612,7 @@ public struct CardModel: Equatable {
     private func makeFooter(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase, _ w: DeviceWords) -> Footer {
         var f = Footer()
         let until = s.accessUntil.map { CardText.clock($0, locale: s.locale, timeZone: s.timeZone) }
-        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, picked: s.choices.time, until: until, w) {
+        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, picked: s.choices.time, until: until, signedID: s.signedID, w) {
             // Only an approval draws the mark in place of a symbol.
             let symbol = phase == .approved ? nil : CardText.resultSymbol(phase, w) ?? CardText.symbol(words.tone)
             f.result = .init(symbol: symbol, words: words)

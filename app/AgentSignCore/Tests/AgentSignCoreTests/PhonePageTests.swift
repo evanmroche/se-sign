@@ -47,7 +47,7 @@ final class PhonePageTests: XCTestCase {
         XCTAssertEqual(p.unknownHostKey, "SHA256:x")
         XCTAssertNil(EntryPageModel(e, trusted: ["SHA256:x"], time: Self.time)?.unknownHostKey)
         p = try XCTUnwrap(EntryPageModel(Self.entry(.approved, .commit), time: Self.time))
-        XCTAssertEqual(p.groups.map(\.title), ["Checked on this iPhone", "Text that you sign"], "who asked is no text that you sign")
+        XCTAssertEqual(p.groups.map(\.title), ["Checked on this iPhone", "What you sign"], "nobody signs who asked")
         XCTAssertNil(EntryPageModel(HistoryEntry(date: Self.now, .event(.paired, "vm")), time: Self.time))
     }
 

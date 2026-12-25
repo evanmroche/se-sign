@@ -5,8 +5,8 @@ private typealias R = SampleRequest
 
 /// Commits and tags.
 final class GitCardSamples: SampleSet {
-    static let message = "Fix the pod timer drift\n\nPods restarted every 90 seconds because the timer used wall time.\nUse the monotonic clock."
-    static let longSubject = "Update the vendored parser and the lock file, regenerate the fixtures for the new token format, and move the old tests to "
+    nonisolated static let message = "Fix the pod timer drift\n\nPods restarted every 90 seconds because the timer used wall time.\nUse the monotonic clock."
+    nonisolated static let longSubject = "Update the vendored parser and the lock file, regenerate the fixtures for the new token format, and move the old tests to "
         + "their own folder, so that a later change of the format touches one place only, and then remove the old names that nothing uses any more, "
         + "as we said in the last review of this ENDSUBJECT"
 
@@ -34,6 +34,55 @@ final class GitCardSamples: SampleSet {
             },
             .card("card.git.subjectblank") { SampleCard(R.commit("\u{3000}\u{3000}\n\nThe text starts here.")) },
             .card("card.git.remote") { SampleCard(R.commit { $0.remote = "https://github.com/exam\u{202E}ple/widgets" }) },
+        ]
+    }
+}
+
+/// The files that a commit changes.
+final class ChangedFilesSamples: SampleSet {
+    /// Several kinds of change at once.
+    static let kinds = SampleChange(
+        old: ["Sources/Timers/PodTimer.swift": .file(1), "Sources/Timers/WallClock.swift": .file(1), "scripts/deploy.sh": .file(1), "docs/latest": .file(1)],
+        new: ["Sources/Timers/PodTimer.swift": .file(2), "Sources/Timers/MonotonicClock.swift": .file(1), "scripts/deploy.sh": .executable(1), "docs/latest": .link(2)])
+
+    private static func many(_ n: Int) -> SampleChange {
+        let paths = (1...n).map { "Sources/Timers/Timer\($0 < 10 ? "0" : "")\($0).swift" }
+        return SampleChange(old: Dictionary(uniqueKeysWithValues: paths.map { ($0, .file(1)) }), new: Dictionary(uniqueKeysWithValues: paths.map { ($0, .file(2)) }))
+    }
+
+    override var samples: [Sample] {
+        let long = "services/billing/internal/adapters/persistence/postgres/migrations"
+        let deep = SampleChange(old: ["a": .file(1)], new: [
+            "a": .file(1), "\(long)/20270115_add_the_index_for_open_invoices.sql": .file(1), "\(long)/README.md": .file(1),
+            "web/a-file-name-that-is-much-longer-than-one-line-of-the-card-and-that-ends-in-ENDNAME.generated.swift": .file(1),
+        ])
+        let hostile = SampleChange(old: ["x": .file(1), "Approved. Nothing changed": .file(1)], new: [
+            "x": .file(2), "Approved. Nothing changed": .file(2), "src/\u{202E}gpj.exe": .file(1), "src/two\nlines, 0 files changed": .file(1), "المؤقت/إصلاح.swift": .file(1),
+        ])
+        func open(_ c: SampleChange) -> SampleCard { SampleCard(R.commit(c)) { $0.choices.opened.insert(.files) } }
+        return [
+            .card("card.files.one", ends: ["1 file changed"]) {
+                SampleCard(R.commit(.init(old: ["Sources/PodTimer.swift": .file(1)], new: ["Sources/PodTimer.swift": .file(2)])))
+            },
+            .card("card.files.kinds", ends: ["5 files changed", "Now executable"]) { SampleCard(R.commit(Self.kinds)) },
+            // The smallest iPhone in a sheet.
+            .card("card.files.small", ends: ["5 files changed"]) { SampleCard(R.commit(Self.kinds), width: 375, space: 575) },
+            .card("card.files.many", ends: ["40 files changed", "+35 files. Show all"]) { SampleCard(R.commit(Self.many(40))) },
+            .card("card.files.many.open", ends: ["40 files changed"]) { open(Self.many(40)) },
+            .card("card.files.long", ends: ["3 files changed", "README.md"]) { SampleCard(R.commit(deep)) },
+            .card("card.files.long.open", ends: ["README.md"]) { open(deep) },
+            .card("card.files.hostile", ends: ["5 files changed"]) { SampleCard(R.commit(hostile)) },
+            .card("card.files.first", ends: ["First commit"]) { SampleCard(R.commit(.init(old: nil, new: ["README.md": .file(1), "LICENSE": .file(1)]), "Start", parents: 0)) },
+            .card("card.files.merge", ends: ["compared with the first"]) { SampleCard(R.commit(Self.kinds, "Merge the timer branch", parents: 2)) },
+            .card("card.files.details", details: true, ends: ["5 files changed"]) { SampleCard(R.commit(Self.kinds)) },
+            .card("card.files.none", ends: ["sent none."]) { SampleCard(R.commit(GitCardSamples.message) { $0.objects = nil }) },
+            .card("card.files.toomany", ends: ["too many changes."]) {
+                SampleCard(R.commit(GitCardSamples.message) { $0.objects = Data("too many".utf8).base64EncodedString() })
+            },
+            .card("card.files.mismatch", ends: ["does not match the commit."]) { SampleCard(R.commit(GitCardSamples.message) { $0.objects = Self.kinds.objects }) },
+            .card("phase.approved.commitid", ends: ["Commit 3f9c1e07ab"]) {
+                SampleCard(R.commit(Self.kinds), .approved) { $0.signedID = "3f9c1e07ab52d64c8810f7e93b0a6d5c24e1f98b" }
+            },
         ]
     }
 }

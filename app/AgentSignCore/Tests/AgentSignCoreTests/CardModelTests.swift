@@ -377,6 +377,77 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(checks.login { $0.caller?.chain = Array(repeating: "x", count: 100_000) }.claims.programs.count, RelayClaims.maxPrograms)
     }
 
+    /// Every kind of change has its own word, and a path always shows its end.
+    func testAFileLine() {
+        func line(_ path: String, _ old: ChangedFile.Kind?, _ new: ChangedFile.Kind?, content: Bool = true) -> FileLine {
+            FileLine(ChangedFile(path: Array(path.utf8), old: old, new: new, contentChanged: content))
+        }
+        let words: [(ChangedFile.Kind?, ChangedFile.Kind?, Bool, String)] = [
+            (nil, .file, true, "Added"), (nil, .executable, true, "Added, executable"), (nil, .link, true, "Added link"), (nil, .submodule, true, "Added submodule"),
+            (.file, nil, true, "Deleted"), (.link, nil, true, "Deleted"), (.file, .file, true, "Changed"), (.executable, .executable, true, "Changed"),
+            (.link, .link, true, "Changed link"), (.submodule, .submodule, true, "Changed submodule"),
+            (.file, .executable, false, "Now executable"), (.file, .executable, true, "Changed, now executable"),
+            (.executable, .file, false, "Not executable now"), (.executable, .file, true, "Changed, not executable now"),
+            (.file, .link, true, "Now a link"), (.link, .file, true, "Now a file"), (.file, .submodule, true, "Now a submodule"),
+        ]
+        for (old, new, content, word) in words { XCTAssertEqual(line("a", old, new, content: content).word, word) }
+        let l = line("a/b/c.swift", .file, .file)
+        XCTAssertEqual([l.folder, l.name, l.spoken], ["a/b/", "c.swift", "Changed, a/b/c.swift"])
+        // Nothing that changes the text around it is drawn, and a cut has its mark.
+        XCTAssertEqual(line("src/\u{202E}gpj.exe", nil, .file).path, "src/\u{FFFD}gpj.exe")
+        XCTAssertEqual(line("a\nHost: ok", nil, .file).path, "a\u{FFFD}Host: ok")
+        for path in [String(repeating: "folder/", count: 30) + "the-end.swift", String(repeating: "n", count: 300) + "THEEND", "a/" + String(repeating: "x y", count: 100) + "THEEND"] {
+            let l = line(path, nil, .file)
+            for f in l.forms { XCTAssertTrue((f.folder + f.name) == path || ((f.folder + f.name).contains("…") && path.hasSuffix(String(f.name.suffix(5)))), f.name) }
+            XCTAssertLessThanOrEqual(l.forms.map { $0.folder.count + $0.name.count }.min()!, 16)
+            XCTAssertLessThanOrEqual(l.short(90).count, 92)
+            XCTAssertEqual(l.short(90).suffix(5), path.suffix(5))
+        }
+        XCTAssertEqual(line("a.b", nil, .file).forms.count, 2, "a short name has no shorter form than itself")
+    }
+
+    func testTheFilesOfACommit() throws {
+        // A first commit with one file, by hand.
+        let object = { (kind: String, content: Data) in Data("\(kind) \(content.count)\0".utf8) + content }
+        let tree = object("tree", Data("100755 run.sh\0".utf8) + Data(repeating: 1, count: 20))
+        let id = Data(Insecure.SHA1.hash(data: tree)).hex, who = "Ada <a@x> 1 +0000"
+        let payload = Data("tree \(id)\nauthor \(who)\ncommitter \(who)\n\nStart\n".utf8)
+        func review(_ objects: String?) -> Review { checks.git(payload) { $0.objects = objects } }
+        let good = card(review(tree.base64EncodedString()))
+        XCTAssertEqual(good.files?.map(\.spoken), ["Added, executable, run.sh"])
+        XCTAssertEqual(good.gitLine, "Checked against the hash that you sign. The agent chose the text and the author name.")
+        XCTAssertEqual(good.checked.map(\.value.whole), ["Ada <a@x>", "First commit"])
+        XCTAssertEqual(good.checkedTitle, "What you sign")
+        XCTAssertEqual(good.level, .routine)
+        XCTAssertEqual(good.approve?.isReady, true)
+        let open = card(review(tree.base64EncodedString())) { $0.choices.showDetails = true }
+        XCTAssertEqual(open.checked.map(\.label), ["Author", "Committer", "Parent", "Tree", "Signed hash"])
+        XCTAssertEqual(open.checked.last?.value.whole, Data(SHA512.hash(data: payload)).hex)
+
+        // No list: the card says so, and nothing of the objects shows.
+        for (objects, why, level) in [(nil, "the git helper on build-vm sent none", RiskLevel.routine), (Data("too many".utf8), "too many changes", .routine),
+                                      (tree + tree, "the list does not match the commit", .notice), (tree.dropLast() + [9], "the list does not match the commit", .notice)] {
+            let m = card(review(objects?.base64EncodedString()))
+            XCTAssertNil(m.files, why)
+            XCTAssertEqual(m.gitLine, "The agent chose this text and the author name. Agent Sign cannot show which files changed: \(why).")
+            XCTAssertEqual(m.level, level)
+            XCTAssertEqual(m.notices.map(\.fact), level == .notice ? ["The file list does not match this commit"] : [])
+            XCTAssertFalse(Self.strings(m, skip: []).contains { $0.contains("run.sh") })
+        }
+        // The kept result belongs to these objects only.
+        XCTAssertNotNil(card(review(tree.base64EncodedString())).files)
+    }
+
+    /// The ID exists after the signature. No card shows it before the relay confirmed.
+    func testTheIDShowsOnlyAfterTheApproval() {
+        let id = String(repeating: "ab", count: 20)
+        for p in CardTextTests.phases {
+            let m = card(checks.git(checks.commit()), p) { $0.signedID = id }
+            XCTAssertEqual(Self.strings(m, skip: []).contains { $0.contains("ababababab") }, p == .approved, "\(p)")
+        }
+        XCTAssertEqual(card(checks.git(checks.commit()), .approved) { $0.signedID = id }.footer.result?.words.sentence, "The commit is signed.\nCommit ababababab")
+    }
+
     /// The memory of the pin decides between a gray row and a notice.
     func testHostCheck() {
         func review(_ info: PinInfo?) -> Review {
@@ -404,7 +475,7 @@ final class CardModelTests: XCTestCase {
     func testGitRowsAndNotices() {
         let m = card(checks.git(checks.commit(extra: "mergetag x\nodd y\nodd z\n")))
         XCTAssertEqual(m.checked.map(\.label), ["Author"])
-        XCTAssertEqual(m.gitLine, "The agent chose this text and the author name. Agent Sign does not see which files changed.")
+        XCTAssertEqual(m.gitLine, "The agent chose this text and the author name. Agent Sign cannot show which files changed: the git helper on build-vm sent none.")
         XCTAssertEqual(m.notices.map(\.fact), ["Unusual commit field: mergetag", "Unusual commit field: odd, 2 times"])
         XCTAssertEqual(m.footer.buttons.map(\.look), [.neutral, .primary])
         let many = card(checks.git(checks.commit(extra: (1...9).map { "x\($0) y\n" }.joined())))

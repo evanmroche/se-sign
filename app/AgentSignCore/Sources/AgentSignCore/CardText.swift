@@ -378,7 +378,7 @@ public enum CardText {
 
     public static func checkedTitle(_ k: RequestKind, _ w: DeviceWords) -> String {
         switch k {
-        case .commit, .tag: return "Text that you sign"
+        case .commit, .tag: return "What you sign"
         case .access: return "Set by this \(w.name)"
         case .login, .unknown: return "Checked on this \(w.name)"
         }
@@ -391,10 +391,20 @@ public enum CardText {
     /// Before each of its rows, for VoiceOver.
     public static let spokenClaim = "Reported:"
 
+    public static func filesChanged(_ n: Int) -> String { n == 0 ? "No file changed" : "\(n) file\(n == 1 ? "" : "s") changed" }
+    public static func moreFiles(_ n: Int) -> String { "+\(n) file\(n == 1 ? "" : "s"). Show all" }
+
     /// The gray line under the rows of a commit or tag.
-    public static func gitLine(isTag: Bool) -> String {
-        isTag ? "The agent chose this text and the tagger name."
-            : "The agent chose this text and the author name. Agent Sign does not see which files changed."
+    static func gitLine(_ f: GitFacts, relay: String) -> String {
+        if f.tag != nil { return "The agent chose this text and the tagger name." }
+        let why: String
+        switch f.files {
+        case .files: return "Checked against the hash that you sign. The agent chose the text and the author name."
+        case .none(.tooMany): why = "too many changes"
+        case .none: why = "the git helper on \(relay) sent none"
+        case .mismatch: why = "the list does not match the commit"
+        }
+        return "The agent chose this text and the author name. Agent Sign cannot show which files changed: \(why)."
     }
 
     // MARK: Notices
@@ -454,6 +464,7 @@ public enum CardText {
         case .strayMarks(let count):
             return say("Hidden characters in the message",
                        count == 1 ? "1 mark that you cannot see. It shows as � here." : "\(count) marks that you cannot see. They show as � here.")
+        case .filesDoNotMatch: return say("The file list does not match this commit", "\(relay) sent it with the request. Agent Sign shows none of it.")
         case .remoteNotShown: return say("The repo address is not shown", "It is too long or has hidden characters.")
         }
     }
@@ -630,7 +641,7 @@ public enum CardText {
     }
 
     /// The words after "Approved". `until`: the end time that was signed, as text.
-    static func approved(_ v: Review?, relay: String, time s: Int?, until: String?) -> Words {
+    static func approved(_ v: Review?, relay: String, time s: Int?, until: String?, signedID: String? = nil) -> Words {
         switch v?.facts {
         case .login(let f)?:
             switch f.host {
@@ -638,7 +649,9 @@ public enum CardText {
             case .unknown: return Words(.ok, "Approved", "\(relay) can log in to an unknown host.")
             case .differentKey: return Words(.ok, "Approved", "\(relay) can log in to a host with a different key.")
             }
-        case .git(let f)?: return Words(.ok, "Approved", f.tag == nil ? "The commit is signed." : "The tag is signed.")
+        case .git(let f)?:
+            let id = signedID.map { "\n\(f.tag == nil ? "Commit" : "Tag") \($0.prefix(10))" } ?? ""
+            return Words(.ok, "Approved", (f.tag == nil ? "The commit is signed." : "The tag is signed.") + id)
         case .access?:
             let effect = "New logins until then. Open sessions can stay longer."
             if s == SSHCertCheck.oneTime { return Words(.ok, "Approved for 2 minutes", effect) }
@@ -649,7 +662,7 @@ public enum CardText {
 
     /// The result line of a phase. Nil for a phase that shows the time and the buttons only.
     static func result(_ p: RequestPhase, _ v: Review?, relay: String, timeLeft: Int, picked: Int?, until: String?,
-                       _ w: DeviceWords) -> Words? {
+                       signedID: String? = nil, _ w: DeviceWords) -> Words? {
         let left = Self.timeLeft(timeLeft)
         switch p {
         case .notReady, .ready, .refused, .changed: return nil
@@ -664,7 +677,7 @@ public enum CardText {
         case .waitingForOwner(.yubiKey): return Words(.plain, "Touch the YubiKey", left)
         case .sending(.approve): return Words(.busy, "Sending the signature")
         case .sending(.deny): return Words(.busy, "Sending your Deny")
-        case .approved: return approved(v, relay: relay, time: v?.time(picked: picked), until: until)
+        case .approved: return approved(v, relay: relay, time: v?.time(picked: picked), until: until, signedID: signedID)
         case .denied: return Words(.gray, "Denied. Nothing was signed.")
         case .denyNotSent:
             let on = v?.claims.plainOthers.map { " on \($0)" } ?? ""

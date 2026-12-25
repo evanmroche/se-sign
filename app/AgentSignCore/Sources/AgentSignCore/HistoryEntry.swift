@@ -32,6 +32,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         public var key: String
         /// The time that was given, in seconds. Only for SSH access.
         public var granted: Int?
+        /// The ID of the commit or tag that this device signed.
+        public var signedID: String?
         /// When this device first saw the request.
         public var asked: Date
         /// Who asked: the account and the relay.
@@ -39,6 +41,10 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         public var checkedTitle: String
         public var checked: [CheckedRow]
         public var claims: [ClaimRow]
+        /// The final ID as a row of its own: nobody signed it, it comes from the signature.
+        public var signedRow: CheckedRow? {
+            signedID.map { CheckedRow(kind == .tag ? "Tag" : "Commit", $0, mono: true) }
+        }
         /// The host key, when it was unknown, so it can still be trusted.
         public var unknownHostKey: String?
     }
@@ -67,13 +73,14 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
 
     /// An entry for a request that ended. `refused` keeps its reason by itself.
     public init(id: UUID = UUID(), date: Date, _ v: Review, request r: SignRequest, relay: Relay, result: Result,
-                asked: Date, granted: Int? = nil, reason: String? = nil, words: DeviceWords, state: CardState? = nil) {
+                asked: Date, granted: Int? = nil, reason: String? = nil, signedID: String? = nil, words: DeviceWords, state: CardState? = nil) {
         var s = state ?? CardState(phase: .ready, timeLeft: 0, now: date)
         s.choices.showDetails = true
         let card = CardModel(v, relay: relay.name, state: s, words: words)
         let grant = card.grants.first { $0.seconds == granted }?.rows.filter { $0.label == "Where" } ?? []
         let from = CardModel.fromRow(v)
-        var checked = grant + card.checked.filter { $0 != from }
+        let files = card.files.map { [CheckedRow("Changes", CardText.filesChanged($0.count))] } ?? []
+        var checked = grant + files + card.checked.filter { $0 != from }
         for i in checked.indices { checked[i].value = CutText(ShownText.clean(checked[i].value.whole, max: Self.maxStored)) }
         let claims = card.claims.compactMap { row in
             Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail, origin: row.origin) }
@@ -82,7 +89,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.init(id: id, date: date, .request(.init(
             id: r.id, act: CardText.oneLine(v), kind: v.kind, level: RiskLevel.of(v, picked: granted), result: result,
             reason: reason ?? why, relay: relay.name, rk: relay.rk, device: relay.device, key: r.key,
-            granted: result == .approved ? granted : nil, asked: asked, from: from, checkedTitle: card.checkedTitle,
+            granted: result == .approved ? granted : nil, signedID: result == .approved ? signedID ?? state?.signedID : nil, asked: asked, from: from, checkedTitle: card.checkedTitle,
             checked: checked, claims: claims, unknownHostKey: v.refusal == nil ? v.unknownHostKey : nil)))
     }
 

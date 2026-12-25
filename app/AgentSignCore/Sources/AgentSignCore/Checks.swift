@@ -164,7 +164,15 @@ public struct GitFacts: Equatable {
     /// The committer, when it is not the author.
     public var otherCommitter: String?
     public var tree: String?
-    public var parents: Int
+    /// The full IDs of the parents. Empty: a first commit.
+    public var parentIDs: [String]
+    /// The files that a commit changes, compared with the first parent. This device found them.
+    public var files: FileList
+    /// Who made the commit. The author can be another person.
+    public var committer: String?
+    /// The SHA-512 of the text, in hex: what the key signs.
+    public var signedHash: String
+    public var parents: Int { parentIDs.count }
     public var unusualFields: [Field]
     /// Variation selectors with no emoji before them.
     public var strayMarks: Int
