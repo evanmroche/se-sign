@@ -192,6 +192,7 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
     func phaseChanged() {
         titleChanged()
         if controller.isSmall, panel.isKeyWindow { giveKeyboardBack() }
+        if controller.state.phase.isOver { form.requestEnded = true }
     }
 
     private func titleChanged() { if panel.title != controller.title { panel.title = controller.title } }
@@ -211,7 +212,9 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
         timer = nil
         panel.controller = nil
         panel.orderOut(nil)
-        if let t = trustPanel { showTrust(t, ended: true) }
+        form.requestEnded = true
+        // The sheet goes on without its card.
+        if trustPanel != nil { Self.withSheet.append(self) }
         onClosed()
     }
 
@@ -245,27 +248,25 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
     /// A window of its own over the card: it stays when the request ends, because the key can still be
     /// trusted. Its Return never reaches the card.
     private func openTrust() {
-        guard trustPanel == nil, let key = HostKeyToTrust(controller.card.review, pins: controller.card.pins) else { return }
-        self.key = key
+        guard trustPanel == nil, let work = controller.card.trust,
+              let key = HostKeyToTrust(controller.card.review, pins: controller.card.pins) else { return }
         let p = DeskNSPanel(card: NSView())
         p.isReleasedWhenClosed = false
         p.animationBehavior = .none
         trustPanel = p
         controller.sheet(isOpen: true)
-        showTrust(p, ended: false)
+        fill(p, key, work)
         p.setFrame(DeskPlace.frame(p.frame.size, now: CGRect(x: panel.frame.midX, y: panel.frame.maxY - 2 * Theme.Space.xl, width: 0, height: 0), screen: screen), display: true)
         // The owner clicked the link to type a name.
         p.makeKeyAndOrderFront(nil)
     }
 
-    private var key: HostKeyToTrust?
+    /// The windows whose card is gone, and whose sheet is still open.
+    private static var withSheet: [DeskCardWindow] = []
     private let form = TrustPanelState()
 
-    private func showTrust(_ p: DeskNSPanel, ended: Bool) {
-        guard let key else { return }
-        form.requestEnded = ended
-        guard !(p.contentView is NSHostingView<TrustPanelView>) else { return }
-        let host = NSHostingView(rootView: TrustPanelView(state: form, key: key, trust: { [weak self] in self?.trust($0) }, cancel: { [weak self] in self?.closeTrust() },
+    private func fill(_ p: DeskNSPanel, _ key: HostKeyToTrust, _ work: @escaping (String) throws -> Review) {
+        let host = NSHostingView(rootView: TrustPanelView(state: form, key: key, trust: { [weak self] in self?.trust($0, work) }, cancel: { [weak self] in self?.closeTrust() },
                                                           onSize: { [weak p, screen] size in
             guard let p, size.height > 0 else { return }
             p.setFrame(DeskPlace.frame(size, now: p.frame, screen: screen), display: true)
@@ -277,8 +278,9 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
         p.title = CardText.Trust.title
     }
 
-    private func trust(_ name: String) -> String? {
-        do { try controller.trust(as: name) } catch { return "\(error)" }
+    /// Also for a request that ended. `controller` then only ignores the new review.
+    func trust(_ name: String, _ work: (String) throws -> Review) -> String? {
+        do { controller.trusted(try work(name)) } catch { return "\(error)" }
         closeTrust()
         return nil
     }
@@ -287,6 +289,7 @@ final class DeskCardWindow: NSObject, NSWindowDelegate {
         trustPanel?.orderOut(nil)
         trustPanel = nil
         controller.sheet(isOpen: false)
+        Self.withSheet.removeAll { $0 === self }
     }
 }
 

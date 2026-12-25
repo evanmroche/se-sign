@@ -481,9 +481,8 @@ final class DeskCardControllerTests: XCTestCase {
 
     func testTrust() throws {
         let c = make(login())
-        var trusted: [String] = []
         var asks = card(login())
-        asks.trust = { trusted.append($0); return self.login(.trusted("db-02")) }
+        asks.trust = { _ in self.login(.trusted("db-02")) }
         c.ask(asks)
         wait(c, 1)
         var opened = 0
@@ -494,9 +493,8 @@ final class DeskCardControllerTests: XCTestCase {
         c.clickedCard()
         XCTAssertEqual(answers, [], "the card is under the sheet")
         XCTAssertEqual(wantedKeyboard, [])
-        try c.trust(as: "db-02")
+        c.trusted(try asks.trust!("db-02"))
         c.sheet(isOpen: false)
-        XCTAssertEqual(trusted, ["db-02"])
         XCTAssertEqual(answers, [], "trust never approves")
         XCTAssertNil(c.model.trustLink)
         XCTAssertEqual(c.model.notices, [])
@@ -554,6 +552,33 @@ final class DeskCardControllerTests: XCTestCase {
         send(w.panel, .leftMouseDown, top)
         send(w.panel, .leftMouseUp, top)
         XCTAssertEqual(wantedKeyboard, [true])
+    }
+
+    /// The request ends under the sheet: the sheet stays, says so, and still saves the name.
+    func testTheTrustSheetOutlivesTheCard() {
+        let c = make(login())
+        var trusted: [String] = [], asks = card(login())
+        asks.trust = { trusted.append($0); return self.login(.trusted("db-02")) }
+        c.ask(asks)
+        weak var sheet: DeskNSPanel?
+        do {
+            let w = DeskCardWindow(c, screen: CGRect(x: 0, y: 0, width: 1280, height: 800))
+            w.open()
+            c.actions.trust()
+            sheet = w.trustPanel
+            c.show(card(login(), .expired)) { _ in }
+            w.close()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(sheet?.isVisible, true)
+        for (code, text) in [(2, "d"), (11, "b"), (36, "\r")] as [(UInt16, String)] {
+            sheet?.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: now, windowNumber: sheet!.windowNumber, context: nil,
+                                              characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertEqual(trusted, ["db"])
+        XCTAssertNotEqual(sheet?.isVisible, true)
+        XCTAssertEqual(answers, [])
     }
 
     /// The panel gets the keyboard and keeps it, and the field of the PIN has the focus.

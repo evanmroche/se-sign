@@ -278,10 +278,8 @@ final class DeskCardController: ObservableObject {
         update()
     }
 
-    /// Saves the name, and checks the request again. It never approves.
-    func trust(as name: String) throws {
-        guard let trust = card.trust else { return }
-        let new = try trust(name)
+    /// The owner trusted the host key, and the request was checked again. That never approves.
+    func trusted(_ new: Review) {
         guard isAsking else { return }
         if card.review.unknownHostKey != nil, new.unknownHostKey == nil { state.trustedNow = true }
         card.review = new
