@@ -86,12 +86,15 @@ public struct ApprovalCardView<Extra: View>: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.lessMotion) private var lessMotion
     @Environment(\.cardStartsAtNoticeEnd) private var startsAtNoticeEnd
+    @Environment(\.cardFillsPanel) private var fills
     @AccessibilityFocusState private var spokenFocus: Part?
     @State private var heights = CardFit.Heights()
     @State private var fit = CardFit.full
     @State private var viewport: CGFloat = 0
     @State private var noticeEnd = CGFloat.infinity
     @State private var sawEnd = false
+    /// The result that the footer has come to rest with.
+    @State private var restsWith: String?
 
     private enum Part { case act, footer }
     private static var scroll: String { "card.scroll" }
@@ -101,6 +104,7 @@ public struct ApprovalCardView<Extra: View>: View {
     private let space: CGFloat
     private let focused: CardControl?
     private let note: String?
+    private let hidesNote: Bool
     private let actions: CardActions
     private let extra: Extra
     private var demo: DemoLook?
@@ -108,21 +112,23 @@ public struct ApprovalCardView<Extra: View>: View {
     /// `isSmall`: the small panel of the Mac (`RequestPhase.usesSmallPanel`).
     /// `space`: the most height that the card may have. It is only as high as it needs to be.
     /// `focused`: the control that has the keyboard, when a panel moves the focus itself.
-    /// `note`: a gray line under the buttons, on the iPhone.
+    /// `note`: a gray line under the buttons, on the iPhone. `hidesNote`: its room stays, so that the card does not
+    /// get smaller when the request ends.
     /// `extra`: stands over the buttons, for example the field of a PIN.
-    public init(_ model: CardModel, isSmall: Bool = false, space: CGFloat = .infinity, focused: CardControl? = nil, note: String? = nil,
+    public init(_ model: CardModel, isSmall: Bool = false, space: CGFloat = .infinity, focused: CardControl? = nil, note: String? = nil, hidesNote: Bool = false,
                 actions: CardActions, @ViewBuilder extra: () -> Extra) {
         self.model = model
         self.isSmall = isSmall
         self.space = space
         self.focused = focused
         self.note = note
+        self.hidesNote = hidesNote
         self.actions = actions
         self.extra = extra()
     }
 
     public var body: some View {
-        CardStack(space: space) {
+        CardStack(space: space, fills: fills, holds: restsWith == model.footer.result?.words.fact ? nil : viewport) {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 0) {
                     if demo != nil { DemoBand() }
@@ -146,14 +152,21 @@ public struct ApprovalCardView<Extra: View>: View {
                 if isCompact || hasMiddle { scrollingPart.layoutValue(key: CardStack.Scrolls.self, value: true) }
                 if !hasMiddle, !isCompact, hasTop { Color.clear.frame(height: Theme.Space.l) }
             }
-            CardFooter(model.footer, focused: focused, note: note, press: actions.press, openLink: actions.unexpected) { extra }
+            CardFooter(model.footer, focused: focused, note: note, hidesNote: hidesNote, press: actions.press, openLink: actions.unexpected) { extra }
                 .with(demo?.buttons ?? [])
                 .padding(.horizontal, Theme.Size.cardPadding)
                 .padding(.bottom, Theme.Size.cardPadding)
                 .accessibilityFocused($spokenFocus, equals: .footer)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.footer = $0 }
+                // From the small panel to the card, the old buttons must not lie over the request while they fade.
+                .id(isSmall)
+                .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.06)), removal: .identity))
         }
         .modifier(CardPage(width: isSmall))
+        .task(id: model.footer.result?.words.fact) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if !Task.isCancelled { restsWith = model.footer.result?.words.fact }
+        }
         .animation(lessMotion ? nil : .snappy(duration: 0.2), value: model.showsDetails)
         .onChange(of: heights) { fit = fit.after(heights, middle: Theme.Size.cardMiddle, space: space) }
         // Only these two can make the card full again.
@@ -358,9 +371,9 @@ public struct ApprovalCardView<Extra: View>: View {
 }
 
 extension ApprovalCardView where Extra == EmptyView {
-    public init(_ model: CardModel, isSmall: Bool = false, space: CGFloat = .infinity, focused: CardControl? = nil, note: String? = nil,
+    public init(_ model: CardModel, isSmall: Bool = false, space: CGFloat = .infinity, focused: CardControl? = nil, note: String? = nil, hidesNote: Bool = false,
                 actions: CardActions) {
-        self.init(model, isSmall: isSmall, space: space, focused: focused, note: note, actions: actions) { EmptyView() }
+        self.init(model, isSmall: isSmall, space: space, focused: focused, note: note, hidesNote: hidesNote, actions: actions) { EmptyView() }
     }
 
     /// The card of the demo, with its band.
@@ -386,6 +399,7 @@ private struct CardWidth: ViewModifier {
 
 /// The page of the card. It is opaque on every system. On the iPhone the system clips it.
 private struct CardPage: ViewModifier {
+    @Environment(\.cardFillsPanel) private var fills
     @Environment(\.displayScale) private var displayScale
     let width: Bool
 
@@ -394,6 +408,7 @@ private struct CardPage: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         content
             .frame(width: width ? Theme.Size.smallPanelWidth : Theme.Size.cardWidth)
+            .frame(minWidth: fills ? 0 : nil, maxWidth: fills ? .infinity : nil, minHeight: fills ? 0 : nil, maxHeight: fills ? .infinity : nil, alignment: .top)
             .background(Theme.cardPage)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Theme.cardEdge, lineWidth: 1))
@@ -408,23 +423,31 @@ private struct CardPage: ViewModifier {
 struct CardStack: Layout {
     struct Scrolls: LayoutValueKey { static let defaultValue = false }
     let space: CGFloat
+    /// It takes all the height that there is, so that the buttons stay at the end of a panel that moves to
+    /// another size.
+    var fills = false
+    /// The height of the part that scrolls, while the panel still grows for a higher footer. So the panel opens over
+    /// the new footer, and hides nothing of the request before that.
+    var holds: CGFloat?
 
-    private func heights(_ subviews: Subviews, width: CGFloat, limit: CGFloat) -> [CGFloat] {
+    private func heights(_ subviews: Subviews, width: CGFloat, limit: CGFloat, fills: Bool) -> [CGFloat] {
         var all = subviews.map { $0.sizeThatFits(.init(width: width, height: nil)).height }
         let over = all.reduce(0, +) - limit
-        if over > 0, let i = subviews.firstIndex(where: { $0[Scrolls.self] }) { all[i] = max(0, all[i] - over) }
+        let isWhole = over + limit <= space
+        if over > 0 || fills, let i = subviews.firstIndex(where: { $0[Scrolls.self] }) { all[i] = max(fills && isWhole ? holds ?? 0 : 0, all[i] - over) }
         return all
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 361, height: 0)).width
         let limit = min(space, proposal.height ?? .infinity)
-        return CGSize(width: width, height: heights(subviews, width: width, limit: limit).reduce(0, +))
+        let wanted = heights(subviews, width: width, limit: limit, fills: false).reduce(0, +)
+        return CGSize(width: width, height: fills ? proposal.height ?? wanted : wanted)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
-        for (view, height) in zip(subviews, heights(subviews, width: bounds.width, limit: bounds.height)) {
+        for (view, height) in zip(subviews, heights(subviews, width: bounds.width, limit: bounds.height, fills: fills)) {
             view.place(at: CGPoint(x: bounds.minX, y: y), proposal: .init(width: bounds.width, height: height))
             y += height
         }
@@ -441,6 +464,21 @@ struct WantedHeight: Layout {
         subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
         let wanted = subviews[0].sizeThatFits(.init(width: bounds.width, height: nil)).height
         subviews[1].place(at: bounds.origin, proposal: .init(width: 0, height: wanted))
+    }
+}
+
+// MARK: - The panel of the Mac
+
+private struct CardFillsPanelKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The panel sets the size of the card, and not the card. Then the page of the card is as large as the panel in
+    /// each moment of a change.
+    var cardFillsPanel: Bool {
+        get { self[CardFillsPanelKey.self] }
+        set { self[CardFillsPanelKey.self] = newValue }
     }
 }
 

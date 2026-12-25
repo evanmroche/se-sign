@@ -4,10 +4,12 @@
 #   app/ui/check.sh quick [ids] [options]     every sample of the Mac, light and dark
 #   app/ui/check.sh phase [ids] [options]     the same, then with Increase Contrast, then the iPhone
 #                                             samples as UI tests in the simulator (app/build.sh ui)
+#   app/ui/check.sh motion [ids] [options]    records each change of a screen of the Mac, and makes one strip of
+#                                             it with a picture each 50 ms. --less: with Reduce Motion
 #   app/ui/check.sh release                   all of that, strict, and no sample in a release build
 #   app/ui/check.sh no-samples <path>...      fails when a program or an app has sample code
 # ids: IDs or the start of IDs, with commas between them. No ids: all.
-# Options: --look light|dark, --contrast, --strict (a listed state with no sample fails), --out <folder>.
+# Options: --look light|dark, --contrast (not for motion), --strict (a listed state with no sample fails), --out <folder>.
 # Every problem is one line that starts with PROBLEM. Exit 1: there is one. Look at the pictures too.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,14 +29,15 @@ no_samples() {
 tier=${1:-quick}
 [ $# = 0 ] || shift
 case "$tier" in
-  quick|phase|release) ;;
+  quick|phase|motion|release) ;;
   no-samples) [ $# -gt 0 ] || { echo "check.sh: no-samples needs a path" >&2; exit 2; }; no_samples "$@"; exit $bad ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
 ids="" out="${TMPDIR:-/tmp}/agent-sign-pictures" options=() strict=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --look) options+=(--look "${2:?}"); shift ;;
+    --less) options+=(--less) ;;
     --contrast) options+=(--contrast) ;;
     --strict) strict=--strict ;;
     --out) out=${2:?}; shift ;;
@@ -53,6 +56,13 @@ swift build --package-path "$pkg" --product agent-sign-desk || { echo "PROBLEM s
 desk=$(swift build --package-path "$pkg" --show-bin-path)/agent-sign-desk
 uishot=$pkg/.build/uishot source=$here/../tools/uishot/main.swift
 [ "$uishot" -nt "$source" ] || swiftc -O "$source" -o "$uishot" || { echo "PROBLEM uishot does not build"; exit 1; }
+
+if [ "$tier" = motion ]; then
+  "$desk" motion "$tmp/frames" "$ids" ${options[@]+"${options[@]}"} >"$tmp/log" || problem "the recording"
+  "$uishot" strip "$tmp/frames" "$out" 50 420 6 | grep -v '^wrote' || bad=1
+  echo "strips: $out"
+  exit $bad
+fi
 
 # The tools first: they must see a refused card that shows Approve, and the mark in this build.
 if "$desk" shots "$tmp/selftest" selftest.badrefusal --look light >"$tmp/log" 2>&1 || ! grep -q "shows Approve, and must not" "$tmp/log"; then

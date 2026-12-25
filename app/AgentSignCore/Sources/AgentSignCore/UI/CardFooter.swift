@@ -3,6 +3,7 @@ import SwiftUI
 
 /// A button of the card. Never red and never green: Deny is the safe answer, and Approve is no result.
 public struct CardButton: View {
+    @Environment(\.lessMotion) private var lessMotion
     @Environment(\.increasedContrast) private var more
     private let button: CardModel.Button
     private let showsSymbol: Bool
@@ -44,6 +45,8 @@ public struct CardButton: View {
         .buttonStyle(PressStyle())
         .disabled(!button.isReady)
         .opacity(button.isReady ? 1 : Theme.Opacity.notReady)
+        // Off is off at once: with another time, the old text must not shine through the new one.
+        .animation(button.isReady && !lessMotion ? .easeOut(duration: 0.15) : nil, value: button.isReady)
         #if os(macOS)
         // The desk card takes the keyboard after a click on no control, so it must hear of this one too.
         // It does nothing for a button that is off.
@@ -98,21 +101,24 @@ public struct CardButton: View {
 public struct CardFooter<Extra: View>: View {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.lessMotion) private var lessMotion
+    @Environment(\.cardFillsPanel) private var fills
     private let footer: CardModel.Footer
     private let focused: CardControl?
     /// A gray line under the buttons of the iPhone.
     private let note: String?
+    private let hidesNote: Bool
     private let extra: Extra
     private let press: (CardModel.Button.Action) -> Void
     private let openLink: () -> Void
     /// Buttons that stand after those of the model. Only the demo has some.
     private var others: [AnyView] = []
 
-    public init(_ footer: CardModel.Footer, focused: CardControl? = nil, note: String? = nil,
+    public init(_ footer: CardModel.Footer, focused: CardControl? = nil, note: String? = nil, hidesNote: Bool = false,
                 press: @escaping (CardModel.Button.Action) -> Void, openLink: @escaping () -> Void, @ViewBuilder extra: () -> Extra) {
         self.footer = footer
         self.focused = focused
         self.note = note
+        self.hidesNote = hidesNote
         self.press = press
         self.openLink = openLink
         self.extra = extra()
@@ -131,12 +137,18 @@ public struct CardFooter<Extra: View>: View {
                 if footer.time == nil { smallest.hidden() }
                 content
                     .id(footer.result?.words.fact ?? "")
-                    .transition(.opacity)
+                    .transition(Self.change)
             }
             .frame(minHeight: Theme.Size.footerMin, alignment: .top)
-            if let note { lastLine(note) }
+            if let note { lastLine(note).opacity(hidesNote ? 0 : 1).accessibilityHidden(hidesNote) }
         }
-        .animation(.easeInOut(duration: 0.2), value: footer.result?.words.fact)
+        // The panel of the Mac moves the card itself.
+        .animation(lessMotion || fills ? nil : .easeInOut(duration: 0.2), value: footer.result?.words.fact)
+    }
+
+    /// 0.2 s together. The old text goes first, because nobody can read two texts in one place.
+    private static var change: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.06)), removal: .opacity.animation(.easeOut(duration: 0.1)))
     }
 
     private func lastLine(_ s: String) -> some View {
@@ -240,7 +252,6 @@ public struct CardFooter<Extra: View>: View {
             }
         }
         .dynamicTypeSize(Theme.TextLimit.button)
-        .animation(lessMotion ? nil : .easeOut(duration: 0.15), value: footer.buttons.map(\.isReady))
     }
 
     private func row(symbols: Bool) -> some View {

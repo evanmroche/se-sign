@@ -62,6 +62,7 @@ struct SetupPage: View {
     enum Action { case makeKeys, openSettings, openNotices, install, scan, paste, banners, demo, skip(SetupStep) }
 
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.lessMotion) private var lessMotion
     let setup: SetupModel
     let relays: [RelayState]
     var words = DeviceWords.iPhone
@@ -76,7 +77,7 @@ struct SetupPage: View {
     var body: some View {
         ScrollViewReader { scroll in
             // In large text the next step can be under the screen.
-            steps.onChange(of: setup.current) { _, now in withAnimation { scroll.scrollTo(now) } }
+            steps.onChange(of: setup.current) { _, now in withAnimation(lessMotion ? nil : .default) { scroll.scrollTo(now) } }
         }
         .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
