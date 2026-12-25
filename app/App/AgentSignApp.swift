@@ -10,13 +10,84 @@ struct AgentSignApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            RootView()
                 .modifier(RunsInFront())
                 .environmentObject(model)
                 .onOpenURL { model.openLink($0) }
                 #if DEBUG && targetEnvironment(simulator)
                 .modifier(GalleryHook())
                 #endif
+        }
+    }
+}
+
+/// The setup or the home screen, the pages over it, and the one sheet or notice that is open.
+struct RootView: View {
+    @EnvironmentObject var model: AppModel
+
+    /// iOS drops a sheet that opens beside another one, so a sheet and a notice share one place.
+    @MainActor private enum Shown: @preconcurrency Identifiable {
+        case sheet(AppSheet), notice(AppNotice)
+
+        var id: String { if case .sheet(let s) = self { return s.id } else { return "notice" } }
+    }
+
+    var body: some View {
+        let home = model.home()
+        NavigationStack(path: $model.path) {
+            Group {
+                if let setup = home.setup { SetupView(home: home, setup: setup) } else { HomeView() }
+            }
+            .navigationDestination(for: Route.self) { RoutePage(route: $0) }
+        }
+        .tint(Theme.Ink.link)
+        .sheet(item: Binding(get: { shown }, set: { if $0 == nil { close() } }), onDismiss: { model.screens.closed() }) { s in
+            switch s {
+            case .sheet(let s): page(s)
+            case .notice(let n):
+                FitSheet {
+                    NoticePage(words: n.words, button: n.button?.title, run: {
+                        close()
+                        if let b = n.button { model.perform(b.action) }
+                    }, close: close)
+                }
+            }
+        }
+    }
+
+    private var shown: Shown? { model.screens.sheet.map { .sheet($0) } ?? model.screens.notice.map { .notice($0) } }
+
+    private func close() {
+        if model.screens.sheet != nil { model.closeSheet() } else { model.screens.closeNotice() }
+    }
+
+    @ViewBuilder private func page(_ s: AppSheet) -> some View {
+        switch s {
+        case .card(let c, _): CardSheet(controller: c)
+        case .scan: ScanView()
+        case .paste:
+            FitSheet("Pairing link") {
+                PasteForm(use: { link in
+                    close()
+                    model.screens.show(.pair(link), first: true)
+                }, cancel: close)
+            }
+        case .pair(let link): PairView(link: link)
+        case .banners(let relay, let offer):
+            FitSheet {
+                PushPathPage(relay: relay.name, offer: offer) { on in
+                    close()
+                    Task { await model.setBanners(on, rk: relay.rk) }
+                }
+            }
+        case .paired(let relay, let isFirst):
+            FitSheet { PairedPage(relay: relay.name, keys: isFirst ? PublicKeyRow.all(model.keys) : [], tryIt: {
+                close()
+                model.path = [.serverSetup]
+            }, done: close) }
+        case .newKey: NewKeySheet()
+        case .deleteKey(let k): DeleteKeySheet(key: k).presentationDetents([.medium, .large])
+        case .replaceKeys(let only): ReplaceKeysSheet(only: only).presentationDetents([.medium, .large])
         }
     }
 }

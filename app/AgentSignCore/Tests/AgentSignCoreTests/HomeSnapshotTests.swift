@@ -172,6 +172,51 @@ final class HomeSnapshotTests: XCTestCase {
         XCTAssertEqual(Self.ready { $0.relays = [] }.statusLine, "Ann’s iPhone, no relays")
     }
 
+    /// Before the first unlock after a restart, the keychain cannot be read. That is no missing key.
+    func testAKeychainThatCannotBeReadIsNoMissingKey() {
+        for reading in [HomeSnapshot.KeyReading.notYet, .failed] {
+            let h = Self.ready { ($0.keys, $0.keyReading) = (PhoneKeys(), reading) }
+            XCTAssertFalse(h.status.title.contains("missing"))
+            XCTAssertEqual(h.keyRows, [], "no row says Missing")
+            XCTAssertFalse(h.canAddKey)
+            XCTAssertNotEqual(SettingsModel(h).connectionKey.tone, .danger)
+        }
+        XCTAssertEqual(Self.ready { $0.keyReading = .notYet }.status.title, "Checking")
+        XCTAssertEqual(Self.ready { $0.keyReading = .failed }.status.title, "Agent Sign cannot read its keys")
+        XCTAssertEqual(Self.ready { $0.keyReading = .failed }.status.buttons.map(\.action), [.tryAgain])
+        // The setup does not ask for keys that can be there.
+        let setup = Self.ready { ($0.keys, $0.relays, $0.keyReading, $0.setupState) = (PhoneKeys(), [], .notYet, SetupState(isOpen: true)) }.setup
+        XCTAssertEqual(setup?.current, .pair)
+    }
+
+    /// The owner said yes to banners, and iOS must say yes too.
+    func testTheSetupWaitsForTheAnswerOfIOS() {
+        func setup(_ b: BannerState, _ p: NoticeSettings.Permission?, skipped: Set<SetupStep> = []) -> SetupModel? {
+            Self.ready {
+                $0.setupState = SetupState(isOpen: true, skipped: skipped)
+                $0.relays = [Self.relay("vm") { $0.banners = b }]
+                $0.notices = p.map { NoticeSettings($0) }
+            }.setup
+        }
+        XCTAssertNil(setup(.on, .allowed)?.current)
+        XCTAssertEqual(setup(.noAddress, .notAsked)?.current, .banners)
+        XCTAssertEqual(setup(.on, .denied)?.current, .banners)
+        XCTAssertEqual(setup(.on, .denied)?.noticesDenied, true)
+        XCTAssertNil(setup(.on, .denied, skipped: [.banners])?.current)
+        XCTAssertNil(setup(.off, .denied)?.current, "no banners, so the answer of iOS does not matter")
+        XCTAssertEqual(setup(.off, .denied)?.noticesDenied, false)
+        XCTAssertNil(setup(.on, nil)?.current)
+    }
+
+    func testASetupWithNoRelayHasNoLastScreen() {
+        func setup(_ skipped: Set<SetupStep>, relays: [RelayState]) -> SetupModel? {
+            Self.ready { ($0.setupState, $0.relays) = (SetupState(isOpen: true, skipped: skipped), relays) }.setup
+        }
+        XCTAssertEqual(setup([.pair], relays: [])?.isEmpty, true)
+        XCTAssertEqual(setup([], relays: [])?.isEmpty, false)
+        XCTAssertEqual(setup([], relays: [Self.relay("vm")])?.isEmpty, false)
+    }
+
     func testTheSetup() {
         func setup(_ skipped: Set<SetupStep>, _ change: (inout HomeSnapshot) -> Void) -> SetupModel? {
             Self.ready {
@@ -477,7 +522,10 @@ final class HomeSnapshotTests: XCTestCase {
         q.closed()
         XCTAssertEqual(q.notice, "done")
         XCTAssertNil(q.sheet)
-        q.noticeClosed()
+        q.closeNotice()
+        XCTAssertNil(q.notice)
+        XCTAssertNil(q.sheet, "the notice still moves away")
+        q.closed()
         XCTAssertEqual(q.sheet?.id, "c")
         q.close("c")
         q.closed()

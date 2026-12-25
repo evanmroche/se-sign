@@ -8,9 +8,15 @@ import UIKit
 enum AppSheet: @preconcurrency Identifiable {
     /// `page`: what a link on the notification card asked for.
     case card(ApprovalController, page: Store.Page)
+    /// The camera, for the code of a relay.
+    case scan
+    /// The same with a pasted link.
+    case paste
     case pair(PairingLink)
     /// The question after a pairing: may this relay send banners?
     case banners(Relay, BannerOffer)
+    /// The end of a pairing after the setup. `isFirst`: no server knows the keys yet.
+    case paired(Relay, isFirst: Bool)
     case newKey
     case deleteKey(PhoneKey)
     /// Nil: every key. Else the keys that failed the last time.
@@ -19,8 +25,11 @@ enum AppSheet: @preconcurrency Identifiable {
     var id: String {
         switch self {
         case .card(let c, _): return Self.card(rk: c.relay.rk, c.requestID)
+        case .scan: return "scan"
+        case .paste: return "paste"
         case .pair(let l): return "pair \(l.code)"
         case .banners(let r, _): return "banners \(r.rk)"
+        case .paired(let r, _): return "paired \(r.rk)"
         case .newKey: return "newKey"
         case .deleteKey(let k): return "deleteKey \(k.raw)"
         case .replaceKeys: return "replaceKeys"
@@ -47,6 +56,8 @@ final class AppModel: ObservableObject {
     let keyChanger = KeyChanger()
 
     @Published var keys = PhoneKeys()
+    @Published var keyReading = HomeSnapshot.KeyReading.notYet
+    let words = DeviceWords.current
     /// Nil: iOS did not say yet.
     @Published var notices: NoticeSettings?
     @Published var screens = ScreenQueue<AppSheet, AppNotice>()
@@ -63,15 +74,13 @@ final class AppModel: ObservableObject {
     init() {
         Keys.finishReplacing()
         reloadKeys()
-        // A keychain that cannot be read is no reason to set up a used iPhone.
-        if let now = try? Keys.health() { Store.startSetup(hasKeys: now.transport != nil || !now.signing.isEmpty) }
         engine.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &watches)
         engine.$waiting.sink { [weak self] in self?.showCount($0) }.store(in: &watches)
     }
 
     /// Everything that the home screen and its pages show now.
     func home(at now: Date = Date()) -> HomeSnapshot {
-        engine.snapshot(keys: keys, notices: notices,
+        engine.snapshot(keys: keys, keyReading: keyReading, words: words, notices: notices,
                         app: AppLife(version: ReleaseVersion.app.text, build: AppBuild.current, began: AppBuild.profileStart), time: TimeWords(now: now))
     }
 
@@ -80,7 +89,7 @@ final class AppModel: ObservableObject {
     /// Runs as long as the app is in front.
     func run() async {
         async let settings: Void = checkNotices()
-        reloadKeys()
+        reloadKeys(inFront: true)
         Banners.sweepExpired()
         Task { await engine.cameToFront() }
         askChannel()
@@ -92,7 +101,7 @@ final class AppModel: ObservableObject {
             engine.sweep()
             guard seconds % 4 == 0, !Task.isCancelled else { continue }
             Banners.sweepExpired()
-            reloadKeys()
+            reloadKeys(inFront: true)
             // The next look comes in time, so nothing waits for a slow relay.
             Task { await engine.refresh(again: false) }
         }
@@ -100,13 +109,17 @@ final class AppModel: ObservableObject {
 
     /// Pull to refresh, and `Try again`.
     func refresh() async {
-        reloadKeys()
+        reloadKeys(inFront: true)
         await engine.refresh()
     }
 
     // MARK: Setup
 
-    func skip(_ step: SetupStep) { changeSetup { $0.skipped.insert(step) } }
+    /// With no relay, the last screen has nothing to say, so the setup is over.
+    func skip(_ step: SetupStep) {
+        changeSetup { $0.skipped.insert(step) }
+        if home().setup?.isEmpty == true { finishSetup() }
+    }
 
     /// `Done` on the last screen, or the owner closed the setup.
     func finishSetup() { changeSetup { $0.isOpen = false } }
@@ -132,7 +145,7 @@ final class AppModel: ObservableObject {
         case .replaceAgain(let keys): screens.show(.replaceKeys(keys))
         case .makeKeys: Task { await makeMissingKeys() }
         case .showKey(let name): path = [.key(name)]
-        case .pair: path = [.relays]
+        case .pair: screens.show(.scan)
         case .tryDemo: openDemo?()
         case .updateHelp, .showVersions: path = [.versions]
         case .openTestFlight: open("itms-beta://")

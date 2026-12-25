@@ -267,7 +267,7 @@ public struct SettingsModel: Equatable {
         timeSensitive = home.notices.map { $0.permission == .allowed && $0.timeSensitive }
         deviceName = home.deviceName
         let trouble = HomeSnapshot.keyTrouble(home.keys.transport?.state ?? .missing)
-        connectionKey = StateLine(trouble == nil ? .ok : .danger, "Connection key", trouble ?? "Works")
+        connectionKey = home.keyReading != .done ? StateLine(.busy, "Connection key", "Checking") : StateLine(trouble == nil ? .ok : .danger, "Connection key", trouble ?? "Works")
         version = VersionText.clean(home.app.version)
         canReplaceKeys = !home.keys.signing.isEmpty
         hasRelays = !home.relays.isEmpty

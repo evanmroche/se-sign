@@ -52,7 +52,15 @@ public struct SetupModel: Equatable {
         }
     }
 
-    init(_ state: SetupState, keysReady: Bool, relays: [RelayState]) {
+    /// Nothing is left, and no relay is paired, so there is no last screen to show.
+    public var isEmpty: Bool { current == nil && !steps.contains { $0.step == .pair && $0.state == .done } }
+    /// The owner wants banners, and iOS says no.
+    public var noticesDenied: Bool
+
+    init(_ state: SetupState, keysReady: Bool, relays: [RelayState], notices: NoticeSettings?) {
+        // Not known is no reason to stop here.
+        let permission = notices?.permission ?? .allowed, wanted = relays.contains { $0.banners.isWanted }
+        noticesDenied = wanted && permission == .denied
         var hasNow = false
         steps = SetupStep.allCases.map { step in
             let isDone: Bool
@@ -60,7 +68,7 @@ public struct SetupModel: Equatable {
             case .keys: isDone = keysReady
             case .pair: isDone = !relays.isEmpty
             // A relay that can send none leaves nothing to choose.
-            case .banners: isDone = relays.contains { $0.banners != .notAsked }
+            case .banners: isDone = relays.contains { $0.banners != .notAsked } && (!wanted || permission == .allowed)
             }
             if isDone { return Step(step: step, state: .done) }
             if state.skipped.contains(step) { return Step(step: step, state: .skipped) }

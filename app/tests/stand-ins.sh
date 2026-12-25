@@ -37,7 +37,8 @@ for path, end in ((app, ""), (app + "/PlugIns/AgentSignService.appex", ".service
     if end:
         info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.usernotifications." + {".service": "service", ".content": "content-extension"}[end]}
     else:
-        info.update({"ITSAppUsesNonExemptEncryption": False, "NSLocalNetworkUsageDescription": "Your relay.", "AgentSignAPNSEnv": "production", "AgentSignBuilt": built,
+        info.update({"ITSAppUsesNonExemptEncryption": False, "NSLocalNetworkUsageDescription": "Your relay.", "NSCameraUsageDescription": "Your code.",
+                     "AgentSignAPNSEnv": "production", "AgentSignBuilt": built,
                      "UILaunchScreen": {}, "UIBackgroundModes": ["remote-notification"], "CFBundleURLTypes": [{"CFBundleURLSchemes": ["agentsign"]}],
                      "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}}})
         rights.update({"aps-environment": "production", "com.apple.developer.usernotifications.time-sensitive": True})

@@ -5,8 +5,13 @@ import SwiftUI
 /// one line, whatever the breaks here.
 public struct CommandRow: View {
     private let command: String
+    private let isInRow: Bool
 
-    public init(_ command: String) { self.command = command }
+    /// `isInRow`: it stands in a list row, which has the color of a surface already.
+    public init(_ command: String, isInRow: Bool = false) {
+        self.command = command
+        self.isInRow = isInRow
+    }
 
     public var body: some View {
         HStack(spacing: 0) {
@@ -19,7 +24,7 @@ public struct CommandRow: View {
             CopyButton(command, name: "the command")
         }
         .padding(.leading, Theme.Space.m)
-        .background(Theme.cardSurface, in: RoundedRectangle(cornerRadius: Theme.Radius.block, style: .continuous))
+        .background(isInRow ? Theme.surfaceInRow : Theme.cardSurface, in: RoundedRectangle(cornerRadius: Theme.Radius.block, style: .continuous))
         .modifier(ContrastBorder(radius: Theme.Radius.block))
     }
 }

@@ -83,6 +83,15 @@ public enum Theme {
         #endif
     }
 
+    /// A quiet surface inside a row of a system list.
+    public static var surfaceInRow: Color {
+        #if os(macOS)
+        Fill.neutral
+        #else
+        Color(uiColor: .tertiarySystemGroupedBackground)
+        #endif
+    }
+
     public static func color(_ t: ColorToken) -> Color {
         color(TintToken(color: t, opacity: .init(light: 1, dark: 1)))
     }
