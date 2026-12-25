@@ -218,9 +218,9 @@ private struct GeneralSettings: View {
                 } label: {
                     Text("Version").textRole(.row)
                 }
-                .contentShape(Rectangle())
+                .contentShape(HitArea(margin: Theme.Space.s))
             }
-            .buttonStyle(PressStyle())
+            .buttonStyle(DimStyle())
             LabeledContent {
                 Button("Quit") { DeskQuit.quit(waiting: desk.waiting.count) }
                     .accessibilityLabel("Quit Agent Sign Desk")
@@ -326,6 +326,8 @@ private struct SettingText: View {
         (self.title, self.second, self.problem) = (title, second, problem)
     }
 
+    var spoken: String { [title, second, problem].compactMap { $0 }.joined(separator: ", ") }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let title { Text(verbatim: title).textRole(.row) }
@@ -343,7 +345,8 @@ private struct SettingText: View {
     }
 }
 
-private struct SettingSwitch: View {
+/// A setting that is on or off, with its name for VoiceOver.
+struct SettingSwitch: View {
     private let text: SettingText
     @Binding private var on: Bool
 
@@ -353,7 +356,8 @@ private struct SettingSwitch: View {
     }
 
     var body: some View {
-        Toggle(isOn: $on) { text }.tint(Theme.Switch.on)
+        // The form of the system draws the words as another element, and the switch then has no name.
+        Toggle(isOn: $on) { text.accessibilityHidden(true) }.tint(Theme.Switch.on).accessibilityLabel(Text(verbatim: text.spoken))
     }
 }
 #endif

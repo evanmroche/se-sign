@@ -77,7 +77,8 @@ struct DeskPage<Action: View, Top: View, Content: View>: View {
                 })
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // The window asks for the least size with no width, and a text over the list is then very high.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }

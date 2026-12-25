@@ -63,8 +63,9 @@ struct PhoneSettings: View {
             }
             Section {
                 Toggle(isOn: Binding { phone.sendsAlone } set: { $0 ? (sheets.open = .sendAlone) : turnOff() }) {
-                    way("Send without asking", phone.keyID == nil ? "Add an upload key first." : nil)
+                    way("Send without asking", needsKey).accessibilityHidden(true)
                 }
+                .accessibilityLabel(Text(verbatim: ["Send without asking", needsKey].compactMap { $0 }.joined(separator: ", ")))
                 .tint(Theme.Switch.on)
                 .disabled(phone.keyID == nil || isBusy)
                 if let problem { FieldNote(problem, isError: true) }
@@ -73,6 +74,8 @@ struct PhoneSettings: View {
             Section { FieldNote(problem, isError: true) }
         }
     }
+
+    private var needsKey: String? { phone.keyID == nil ? "Add an upload key first." : nil }
 
     private var signing: (level: StatusMark.Level, text: String) {
         switch phone.signing {

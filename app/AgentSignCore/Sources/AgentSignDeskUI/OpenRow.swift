@@ -136,15 +136,16 @@ struct OpenFact: View {
             Hairline().padding(.trailing, Theme.rowPadding.trailing)
             HStack(alignment: .firstTextBaseline, spacing: Theme.Size.labelGap) {
                 Text(verbatim: label).textRole(.row, color: Theme.Ink.secondary).frame(width: Theme.Desk.factLabel, alignment: .leading)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     if mono { MachineText(value) } else { NameText(value).textRole(.row) }
                     if let second { NameText(second).textRole(.note) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
+                .speaks([label, value, second].compactMap { $0 }.joined(separator: ", "))
                 .contextMenu { Button("Copy") { DeskPasteboard.copy(value) } }
                 // Its hit area is higher than a line of text, and must not make the row higher.
-                if copies { CopyButton(value, name: label).padding(.vertical, -Theme.Space.s) }
+                if copies { CopyButton(value, name: "the " + label.prefix(1).lowercased() + label.dropFirst()).padding(.vertical, -Theme.Space.s) }
             }
             .padding(.vertical, Theme.rowPadding.top)
             .padding(.trailing, Theme.rowPadding.trailing)
