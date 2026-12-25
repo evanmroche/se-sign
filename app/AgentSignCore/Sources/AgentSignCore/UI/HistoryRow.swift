@@ -132,8 +132,8 @@ public extension CardText {
 /// Times in the lists of both apps, in the form of the owner's device.
 public struct ListTime {
     private let now: Date
-    private let locale: Locale
-    private let calendar: Calendar
+    let locale: Locale
+    let calendar: Calendar
 
     public init(now: Date, locale: Locale, timeZone: TimeZone) {
         self.now = now

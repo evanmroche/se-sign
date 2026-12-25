@@ -34,7 +34,7 @@ public struct Words: Equatable, Sendable {
     /// A command that the owner types. It gets its own line with a copy button.
     public var command: String?
 
-    init(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil) {
+    public init(_ tone: Tone, _ fact: String, _ sentence: String? = nil, command: String? = nil) {
         self.tone = tone
         self.fact = fact
         self.sentence = sentence
@@ -257,6 +257,11 @@ public enum CardText {
     /// The clock time in the device's own format.
     public static func clock(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
         format(d, locale, timeZone) { $0.dateStyle = .none; $0.timeStyle = .short }
+    }
+
+    /// The same with the seconds.
+    static func exactClock(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
+        format(d, locale, timeZone) { $0.dateStyle = .none; $0.timeStyle = .medium }
     }
 
     /// "12 Jan 2027".

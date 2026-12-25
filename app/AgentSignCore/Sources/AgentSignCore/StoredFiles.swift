@@ -64,7 +64,7 @@ public struct HistoryFile: Sendable {
 }
 
 public extension CardText {
-    /// The history as text, for `Export` and `Share`. What the relay said stays under its own title.
+    /// The history as text, for `Export` and `Share`. Reported details stay under their own title.
     static func export(_ entries: [HistoryEntry], withKey: Bool = false, timeZone: TimeZone = .current) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -78,9 +78,10 @@ public extension CardText {
             if let s = words.second { lines.append("  " + s) }
             if case .request(let r) = e.content {
                 if let why = r.reason { lines.append("  Reason: \(ShownText.oneLine(why))") }
+                if let f = r.from { lines.append("  \(f.label): \(f.value.whole)") }
                 if !r.checked.isEmpty { lines.append("  \(r.checkedTitle)") }
                 lines += r.checked.map { "    \($0.label): \($0.value.whole)" }
-                if !r.claims.isEmpty { lines.append("  \(r.relay) said (not checked)") }
+                if !r.claims.isEmpty { lines.append("  \(claimsTitle). \(claimsLine(r.relay))") }
                 lines += r.claims.map { "    \($0.label): \($0.value.text)" }
             }
             return lines.joined(separator: "\n") + "\n"
