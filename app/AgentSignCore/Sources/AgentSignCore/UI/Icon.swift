@@ -52,7 +52,7 @@ public enum Symbols: String, CaseIterable, Sendable {
     // Results.
     case approved = "checkmark.circle.fill"
     case denied = "minus.circle.fill"
-    case expired = "clock.fill"
+    case expired = "own.clock.fill"
     /// It ended before an answer: canceled, or left to another device.
     case ended = "slash.circle.fill"
     /// Nobody knows how it ended.
@@ -67,7 +67,7 @@ public enum Symbols: String, CaseIterable, Sendable {
 
     // Controls.
     /// The time left, when it is short.
-    case timeLeft = "clock"
+    case timeLeft = "own.clock"
     case copy = "square.on.square"
     /// Takes the place of `copy` for a moment.
     case copied = "checkmark"
@@ -294,9 +294,18 @@ private struct Pen {
         case .iPhone:
             box(-28, -49, 28, 49, 15)
             lines((-8, 33), (8, 33))
+        case .timeLeft:
+            circle(0, 0, 45)
+            stroke(Self.hands)
+        case .expired:
+            dot(0, 0, 45 + line / 2)
+            cut(stroked(Self.hands, line))
         default: break
         }
     }
+
+    /// Four o'clock. At three the hands look like a corner, and at ten past ten like the check of an approval.
+    private static let hands = open([(0, -27), (0, 0), (17, 10)])
 
     // MARK: Parts that more than one shape has
 
