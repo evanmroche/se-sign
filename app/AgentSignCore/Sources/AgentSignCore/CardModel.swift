@@ -375,7 +375,7 @@ public struct CardModel: Equatable {
     /// Details are on.
     public private(set) var showsDetails: Bool
     private let opened: Set<CardFold>
-    public private(set) var footer = Footer()
+    public internal(set) var footer = Footer()
     /// The act on one line, for a small panel, a list or a title.
     public private(set) var oneLine: String
 
@@ -383,6 +383,14 @@ public struct CardModel: Equatable {
     public func isOpen(_ f: CardFold) -> Bool { showsDetails || opened.contains(f) }
 
     public var approve: Button? { footer.buttons.first { $0.action == .approve } }
+
+    /// Leaves only what an invented request can do: Deny. No Approve, no key to trust, and no link to the help.
+    mutating func becomeDemo() {
+        footer.buttons.removeAll { $0.action != .deny }
+        footer.link = nil
+        footer.closesAfter = nil
+        trustLink = nil
+    }
 
     /// `review`: nil while the request loads, and for one that nobody can check.
     public init(_ review: Review?, relay: String, state s: CardState, words w: DeviceWords) {
