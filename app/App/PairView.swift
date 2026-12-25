@@ -106,16 +106,16 @@ private struct PasteControl: UIViewRepresentable {
 /// The end of a pairing after the setup.
 struct PairedPage: View {
     let relay: String
-    let hasKeysToInstall: Bool
-    let install: () -> Void
+    let isConnected: Bool
+    let connect: () -> Void
     let done: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            PairedHeader(relay: relay, text: hasKeysToInstall ? InstallKeysPage.why : nil, role: .act)
+            PairedHeader(relay: relay, text: nil, role: .act)
             VStack(spacing: Theme.Space.s) {
-                if hasKeysToInstall { SheetButton("Install the keys", action: install) }
-                SheetButton("Done", hasKeysToInstall ? .neutral : .primary, action: done)
+                if !isConnected { SheetButton("Connect your agent", action: connect) }
+                SheetButton("Done", isConnected ? .primary : .neutral, action: done)
             }
         }
     }

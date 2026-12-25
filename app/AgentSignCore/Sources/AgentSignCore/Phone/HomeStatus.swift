@@ -17,6 +17,8 @@ public struct HomeStatus: Equatable {
         case showRelay(rk: String?)
         /// The steps that put the public keys on the servers and on GitHub.
         case installKeys
+        /// The steps that put the relay on a server, and those that connect the agent to it.
+        case installRelay, connectAgent
     }
 
     public struct Button: Equatable {
@@ -99,7 +101,7 @@ extension HomeSnapshot {
     private var relayStatus: HomeStatus? {
         if relays.isEmpty {
             return HomeStatus("home.norelay", .gray, "Pair a relay", "Then your agent can ask this iPhone.",
-                              button("Pair a relay…", .pair), button("Try the demo", .tryDemo))
+                              button("Pair a relay…", .pair), button("Install the relay", .installRelay), button("Try the demo", .tryDemo))
         }
         if let r = relays.first(where: { $0.trouble == .unpaired })?.relay.name {
             return HomeStatus("home.unpaired", .danger, "Pair \(r) again",
@@ -189,6 +191,13 @@ extension HomeSnapshot {
     private var workStatus: HomeStatus {
         let open = waiting.filter { $0.end == nil }.count
         if open > 0 { return HomeStatus(open == 1 ? "home.waiting1" : "home.waiting3", .plain, open == 1 ? "1 request waits" : "\(open) requests wait") }
+        if let r = relays.first(where: { !$0.hasAsked }) {
+            return HomeStatus("home.firstrequest", .notice, "Waiting for the first request", relays.count > 1 ? "\(r.relay.name) never sent one." : nil,
+                              button("Connect your agent", .connectAgent))
+        }
+        if installText != nil {
+            return HomeStatus("home.install", .notice, "Install the keys", "Until then, logins fail.", button("Install the keys", .installKeys))
+        }
         if !relays.contains(where: { $0.banners.isWanted }) {
             let none = relays.allSatisfy { $0.banners == .notPossible }
             return HomeStatus("home.nobanners", .gray, "Ready while open",

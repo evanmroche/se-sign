@@ -46,8 +46,8 @@ final class KeyInstallTests: XCTestCase {
 
     func testTheAccessLineNamesTheRelay() throws {
         let k = try install("ssh-ca", relay: "lab-vm")
-        XCTAssertTrue(k.share.hasPrefix("cert-authority,principals=\"agent-sign-lab-vm\","))
-        XCTAssertTrue(k.share.hasSuffix(line))
+        XCTAssertTrue(k.share.contains("\ncert-authority,principals=\"agent-sign-lab-vm\","))
+        XCTAssertEqual(k.steps, ServerSetup(relay: "lab-vm", accessKey: line).page(.access).steps, "one guide, not two")
     }
 
     func testTheMainButtonIsTheFirstOpenKey() throws {

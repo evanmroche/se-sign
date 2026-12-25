@@ -73,15 +73,17 @@ No server yet? The iPhone app has a demo, and the Mac app shows a sample request
 
 5. **Pair.** `sudo agent-sign pair` prints a link. It also shows a code to scan when the package `qrencode` is
    installed. Follow the setup in the app.
-6. **Approve your first request.** Log in to the server again as the user of the agent. Then:
+6. **Connect your agent, and approve your first request.** On the server:
 
    ```sh
-   export SSH_AUTH_SOCK=/run/agent-sign/agent.sock
+   sudo -iu agent             # the user of the agent, with a new login
+   echo 'export SSH_AUTH_SOCK=/run/agent-sign/agent.sock' >> ~/.profile
+   . ~/.profile
    agent-sign-git-setup
-   git commit --allow-empty -S -m "Test"      # in a repo that you do not need
+   cd "$(mktemp -d)" && git init -q && git -c user.name=Test -c user.email=test@example.com commit --allow-empty -S -m "Test"
    ```
 
-   Without push, keep the iPhone app open to see the request.
+   Without push, keep the iPhone app open to see the request. Then restart the agent.
 
 [docs/operations.md](docs/operations.md#first-install) has the same way with every detail: the proxy, push,
 where each public key goes, and a second way in to your servers.

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The parts of the first start, in their order. The owner can skip each one.
-public enum SetupStep: String, Codable, CaseIterable, Sendable { case keys, pair, banners }
+public enum SetupStep: String, Codable, CaseIterable, Sendable { case keys, pair, banners, agent }
 
 /// What this iPhone remembers about the first start.
 public struct SetupState: Codable, Equatable, Sendable {
@@ -68,12 +68,14 @@ public struct SetupModel: Equatable {
             case .keys: isDone = keysReady
             case .pair: isDone = !relays.isEmpty
             // A relay that can send none leaves nothing to choose.
+            // Its first request says that the agent is connected.
+            case .agent: isDone = relays.contains(where: \.hasAsked)
             case .banners: isDone = relays.contains { $0.banners != .notAsked } && (!wanted || permission == .allowed)
             }
             if isDone { return Step(step: step, state: .done) }
             if state.skipped.contains(step) { return Step(step: step, state: .skipped) }
-            // Banners belong to a relay, so with none there is nothing to ask now.
-            if hasNow || (step == .banners && relays.isEmpty) { return Step(step: step, state: .later) }
+            // The last two belong to a relay, so with none there is nothing to do now.
+            if hasNow || (step != .pair && step != .keys && relays.isEmpty) { return Step(step: step, state: .later) }
             hasNow = true
             return Step(step: step, state: .now)
         }

@@ -67,24 +67,28 @@ struct HomePage: View {
     }
 
     @ViewBuilder private var waiting: some View {
-        let rows = home.waitingRows
+        let rows = home.waitingRows.filter { !$0.hasEnded }, ended = home.waitingRows.filter(\.hasEnded)
         if !rows.isEmpty || home.waitingText != nil {
             Section {
                 if let text = home.waitingText { NameText(text).textRole(.value, color: Theme.Ink.secondary) }
                 ForEach(rows) { r in
-                    Button { open(r.id) } label: {
-                        ListRow(lead: r.tone == .danger || r.tone == .notice ? .mark(r.tone) : .symbolName(r.symbol), title: r.act, second: r.second,
-                                trailing: r.trailing, isStrong: !r.hasEnded, opens: !r.hasEnded)
-                    }
-                    .disabled(r.hasEnded)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: r.spoken))
-                    .accessibilityAddTraits(r.hasEnded ? [] : .isButton)
+                    Button { open(r.id) } label: { row(r, r.tone == .danger || r.tone == .notice ? .mark(r.tone) : .symbolName(r.symbol)) }
+                        .accessibilityAddTraits(.isButton)
                 }
             } header: {
                 ListHeader("Waiting")
             }
         }
+        // For a moment, so that the owner sees what became of a request.
+        if !ended.isEmpty {
+            Section { ForEach(ended) { r in row(r, .symbolName(r.symbol)) } } header: { ListHeader("Just ended") }
+        }
+    }
+
+    private func row(_ r: HomeSnapshot.WaitingRow, _ lead: ListRow.Lead) -> some View {
+        ListRow(lead: lead, title: r.act, second: r.second, trailing: r.trailing, isStrong: !r.hasEnded, opens: !r.hasEnded)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: r.spoken))
     }
 
     /// Nothing here can cancel an access, so a row has no button.
@@ -138,7 +142,7 @@ struct HomePage: View {
                         ListRow(lead: k.text == nil ? .symbol(k.symbol) : .mark(k.tone), title: k.name, second: k.text)
                     }
                 }
-                if let text = home.installText {
+                if let text = home.installText, home.status.id != "home.install" {
                     NavigationLink(value: Route.installKeys) { ListRow(lead: .mark(.notice), title: "Install the keys", second: text) }
                 }
                 if home.canAddKey { Button(action: newKey) { ListRow(lead: .action(.add), title: "New key…") } }

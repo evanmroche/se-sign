@@ -120,8 +120,8 @@ final class PhonePageTests: XCTestCase {
         let setup = ServerSetup()
         XCTAssertEqual(setup.pages.count, 3)
         let commands = setup.pages.flatMap(\.steps).flatMap(\.commands).map(\.line)
-        XCTAssertEqual(ServerSetup.Topic.allCases.map { setup.page($0).topic }, [.relay, .keys, .access])
-        for p in setup.pages { XCTAssertLessThanOrEqual(p.steps.count, 4, "a page is short") }
+        XCTAssertEqual(ServerSetup.Topic.allCases.map { setup.page($0).topic }, [.relay, .agent, .access])
+        for p in setup.pages { XCTAssertLessThanOrEqual(p.steps.count, 5, "a page is short") }
         for c in commands { XCTAssertTrue(guides.contains(c), c) }
         for s in setup.pages.flatMap(\.steps) {
             for v in s.values { XCTAssertTrue(s.commands.contains { $0.line.contains(v.example) }, "\(v.example) is in no command of its step") }
@@ -136,12 +136,24 @@ final class PhonePageTests: XCTestCase {
     }
 
     func testTheServerSetupUsesTheOwnersKey() {
-        let line = ServerSetup(relay: "lab-vm", accessKey: "ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca").page(.access).steps[0].commands[0].line
+        let line = ServerSetup(relay: "lab-vm", accessKey: "ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca").page(.access).steps[1].commands[0].line
         XCTAssertTrue(line.hasPrefix("cert-authority,principals=\"agent-sign-lab-vm\","))
         XCTAssertTrue(line.hasSuffix(" ecdsa-sha2-nistp256 KEY iphone-agent-sign-ca"))
         // An iPhone from a store may have no Mac beside it.
         let text = "\(ServerSetup().pages)"
         for word in ["Mac", "cable", "Xcode"] { XCTAssertFalse(text.contains(word), word) }
+    }
+
+    /// What goes to the computer: every command of the page, and each other line is a comment.
+    func testTheScriptOfAPage() {
+        for p in ServerSetup(relay: "vm").pages {
+            let lines = p.script.split(separator: "\n").map(String.init)
+            XCTAssertEqual(lines.filter { !$0.hasPrefix("# ") }, p.steps.flatMap(\.commands).map(\.line))
+            for s in p.steps { XCTAssertTrue(lines.contains { $0.hasSuffix(". " + s.title) }, s.title) }
+        }
+        // The profile, not only this shell.
+        XCTAssertTrue(ServerSetup().page(.agent).script.contains(">> ~/.profile"))
+        XCTAssertFalse("\(ServerSetup(words: .mac).pages)".contains("this iPhone"))
     }
 
     #if canImport(SwiftUI)

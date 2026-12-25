@@ -14,7 +14,7 @@ struct SetupView: View {
     var body: some View {
         Group {
             if setup.current == nil {
-                SetupDonePage(relay: home.relays.last?.relay.name ?? "", keys: model.keyInstalls, open: { model.path = [$0] }, done: { model.finishSetup() })
+                SetupDonePage(relay: home.relays.last?.relay.name ?? "", isConnected: setup.steps.contains { $0.step == .agent && $0.state == .done }, keys: model.keyInstalls, open: { model.path = [$0] }, done: { model.finishSetup() })
             } else {
                 SetupPage(setup: setup, relays: home.relays, words: home.words, keyStep: keyStep, isAsking: isAsking,
                           hasDemo: model.openDemo != nil, act: act)
@@ -35,6 +35,7 @@ struct SetupView: View {
         case .openSettings: if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
         case .openNotices: model.perform(.openSettings)
         case .install: model.path = [.serverPage(.relay)]
+        case .connect: model.path = [.serverPage(.agent)]
         case .scan: model.screens.show(.scan)
         case .paste: model.screens.show(.paste)
         case .banners:
@@ -50,7 +51,7 @@ struct SetupView: View {
     }
 }
 
-/// Three steps on one screen: keys, relay, banners. Only the step that comes now has a button.
+/// Four steps on one screen: keys, relay, banners, agent. Only the step that comes now has a button.
 struct SetupPage: View {
     enum KeyStep: Equatable {
         case ready, making
@@ -59,7 +60,7 @@ struct SetupPage: View {
         case blocked(Words)
     }
 
-    enum Action { case makeKeys, openSettings, openNotices, install, scan, paste, banners, demo, skip(SetupStep) }
+    enum Action { case makeKeys, openSettings, openNotices, install, scan, paste, banners, connect, demo, skip(SetupStep) }
 
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.lessMotion) private var lessMotion
@@ -126,6 +127,22 @@ struct SetupPage: View {
         case .keys: keys(s.state, number)
         case .pair: pair(s.state, number)
         case .banners: banners(s.state, number)
+        case .agent: agent(s.state, number)
+        }
+    }
+
+    /// The relay is there, but no program uses it yet. The step ends by itself with the first request.
+    @ViewBuilder private func agent(_ state: SetupModel.StepState, _ number: Int) -> some View {
+        SetupStepRow(number, state, state == .done ? "Your agent is connected" : "Connect your agent",
+                     state == .now ? "A few commands on your server. Without them, no request comes." : nil) {
+            if state == .now {
+                HStack(spacing: Theme.Space.s) {
+                    ProgressView()
+                    NameText("Waiting for the first request").textRole(.value, color: Theme.Ink.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                SheetButton("Show the commands") { act(.connect) }
+            }
         }
     }
 
@@ -153,7 +170,7 @@ struct SetupPage: View {
     @ViewBuilder private func banners(_ state: SetupModel.StepState, _ number: Int) -> some View {
         if state == .done {
             let none = relays.allSatisfy { $0.banners == .notPossible }
-            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep this app open while your agent works." : nil, isOff: none) { EmptyView() }
+            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", nil, isOff: none) { EmptyView() }
         } else if state == .now, setup.noticesDenied {
             SetupStepRow(number, state, "Notifications are off", "If you skip this, you see requests only while this app is open.", isNotice: true) {
                 SheetButton(CardText.turnOnInSettings) { act(.openNotices) }
@@ -190,7 +207,7 @@ struct SetupPage: View {
             SheetButton("Install it first", .neutral) { act(.install) }
         }
         part("Then pair it", "On your server, run this. Then scan the code that it shows.") {
-            CommandRow("sudo agent-sign pair", isInRow: true)
+            CommandRow("sudo agent-sign pair")
             VStack(spacing: Theme.Space.s) {
                 SheetButton(PairProblem.scanTitle, symbol: .camera) { act(.scan) }
                 SheetButton("Paste a link instead", .neutral) { act(.paste) }
@@ -344,6 +361,8 @@ struct PairedHeader: View {
 /// The last screen of the setup: what is left on the servers. The main button is the first step that is open.
 struct SetupDonePage: View {
     let relay: String
+    /// A request came.
+    let isConnected: Bool
     let keys: [KeyInstall]
     var open: (Route) -> Void = { _ in }
     let done: () -> Void
@@ -352,16 +371,20 @@ struct SetupDonePage: View {
         let next = keys.next
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                PairedHeader(relay: relay, text: next == nil ? nil : InstallKeysPage.why, role: .pageTitle)
+                PairedHeader(relay: relay, text: !isConnected ? "Now connect your agent. Without that, no request comes." : next == nil ? nil : InstallKeysPage.why, role: .pageTitle)
                     .padding(.horizontal, Theme.Space.xs)
+                if !isConnected { agent }
                 if !keys.isEmpty { list }
-                tryIt
                 VStack(spacing: Theme.Space.s) {
-                    if let next {
+                    if !isConnected {
+                        SheetButton("Connect your agent") { open(.serverPage(.agent)) }
+                    } else if let next {
                         SheetButton("Install the \(next.key.label)") { open(.installKey(next.id)) }
-                        TextButton("Done, I do the rest later", action: done)
-                    } else {
+                    }
+                    if isConnected, next == nil {
                         SheetButton("Done", action: done)
+                    } else {
+                        TextButton("Done, I do the rest later", action: done)
                     }
                 }
             }
@@ -371,32 +394,30 @@ struct SetupDonePage: View {
         .background(Theme.background)
     }
 
-    private var list: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            header(keys.next == nil ? "Keys" : "Install the keys")
-            VStack(spacing: 0) {
-                ForEach(keys) { k in
-                    if k.id != keys.first?.id { Hairline(inset: Theme.Space.l) }
-                    Button { open(.installKey(k.id)) } label: { InstallRow(install: k, opens: true).padding(Self.padding) }.buttonStyle(PressStyle())
-                }
-            }
-            .background(Theme.surface, in: Self.shape)
-        }
-    }
-
-    private var tryIt: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            header("Then try it")
-            Button { open(.serverPage(.keys)) } label: {
-                ListRow(lead: .symbol(.commit), title: "Sign a test commit on \(relay)", opens: true).padding(Self.padding)
+    private var agent: some View {
+        group("Your agent") {
+            Button { open(.serverPage(.agent)) } label: {
+                ListRow(lead: .mark(.notice), title: "Connect your agent", second: "Waiting for the first request", opens: true).padding(Self.padding)
             }
             .buttonStyle(PressStyle())
-            .background(Theme.surface, in: Self.shape)
         }
     }
 
-    private static let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+    private var list: some View {
+        group(keys.next == nil ? "Keys" : "Install the keys") {
+            ForEach(keys) { k in
+                if k.id != keys.first?.id { Hairline(inset: Theme.Space.l) }
+                Button { open(.installKey(k.id)) } label: { InstallRow(install: k, opens: true).padding(Self.padding) }.buttonStyle(PressStyle())
+            }
+        }
+    }
+
     private static let padding = EdgeInsets(top: Theme.Space.m, leading: Theme.Space.l, bottom: Theme.Space.m, trailing: Theme.Space.l)
 
-    private func header(_ s: String) -> some View { ListHeader(s).padding(.horizontal, Theme.Space.l) }
+    private func group<V: View>(_ title: String, @ViewBuilder _ rows: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            ListHeader(title).padding(.horizontal, Theme.Space.l)
+            VStack(spacing: 0) { rows() }.background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        }
+    }
 }

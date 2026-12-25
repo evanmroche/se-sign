@@ -54,6 +54,7 @@ struct RootView: View {
             }
             .navigationDestination(for: Route.self) { RoutePage(route: $0) }
         }
+        .onChange(of: model.engine.waiting.open.first?.id) { model.openWhileConnecting() }
     }
 
     private func page(_ n: AppNotice) -> some View {
@@ -93,9 +94,9 @@ struct RootView: View {
             }
         case .paired(let relay):
             FitSheet {
-                PairedPage(relay: relay.name, hasKeysToInstall: model.home().installText != nil, install: {
+                PairedPage(relay: relay.name, isConnected: model.home().relays.first { $0.id == relay.rk }?.hasAsked == true, connect: {
                     close()
-                    model.path = [.installKeys]
+                    model.path = [.serverPage(.agent)]
                 }, done: close)
             }
         case .newKey: NewKeySheet()

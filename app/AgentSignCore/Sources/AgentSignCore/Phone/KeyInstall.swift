@@ -33,23 +33,17 @@ public struct KeyInstall: Equatable, Identifiable {
                 HelpStep("Open GitHub on your computer", "Go to Settings, SSH and GPG keys, New SSH key."),
                 HelpStep("Set Key type to Signing Key"),
                 HelpStep("Paste this key and save it", nil, .init(line)),
-                HelpStep("On your server, turn on signing", "As the user of your agent.", .init("agent-sign-git-setup")),
             ]
             share = line
             shareTitle = "Send the key to your computer"
             gitHub = URL(string: "https://github.com/settings/ssh/new")
         case .sshCA?:
-            let from = relay ?? "your server"
-            let trust = ServerSetup.trustLine(relay: relay, key: line)
+            let page = ServerSetup(relay: relay, accessKey: line).page(.access)
             place = "Only for access without asking each time"
-            why = "\(from) can then log in to another server for a time that you pick. Normal logins do not need this key."
-            steps = [
-                HelpStep("Find the address of \(from)", "Run this on \(from). Take the first address.", .init("hostname -I")),
-                HelpStep("Log in to the other server", "Use the account that your agent logs in with."),
-                HelpStep("Add this line to ~/.ssh/authorized_keys", "Put the address of step 1 in place of 10.0.0.30.", .init(trust)),
-            ]
-            share = trust
-            shareTitle = "Send the line to your computer"
+            why = "\(relay ?? "Your server") can then log in to another server for a time that you pick. Normal logins do not need this key."
+            steps = page.steps
+            share = page.script
+            shareTitle = "Send these steps to your computer"
         case .login?, nil:
             place = "On each server that your agent logs in to"
             why = "Until this is done, the logins that you approve fail."

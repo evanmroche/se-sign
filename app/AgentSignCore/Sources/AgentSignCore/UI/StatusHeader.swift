@@ -60,8 +60,8 @@ public struct StatusHeader: View {
                 .accessibilityAddTraits(.isHeader)
                 if let text { NameText(text).textRole(.value).padding(.top, Theme.Space.s) }
                 if !steps.isEmpty {
-                    // In large text two buttons have no room beside each other.
-                    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.s))
+                    // In large text two buttons, and at any size three, have no room beside each other.
+                    let layout = size.isAccessibilitySize || steps.count > 2 ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.s))
                         : AnyLayout(HStackLayout(spacing: Theme.Space.s))
                     layout {
                         ForEach(steps.indices, id: \.self) { i in

@@ -83,12 +83,12 @@ public enum Theme {
         #endif
     }
 
-    /// A quiet surface inside a row of a system list.
-    public static var surfaceInRow: Color {
+    /// Behind a command. On the iPhone it is a thin fill, so it looks the same on the page and in a row.
+    public static var commandSurface: Color {
         #if os(macOS)
-        Fill.neutral
+        cardSurface
         #else
-        Color(uiColor: .tertiarySystemGroupedBackground)
+        Color(uiColor: .tertiarySystemFill)
         #endif
     }
 

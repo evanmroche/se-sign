@@ -79,7 +79,7 @@ public struct VersionsModel: Equatable {
         } else {
             if statuses.isEmpty { first = StateLine(.plain, title, "No relay has answered yet") }
             else if isOlder, let newest { first = StateLine(.gray, title, "Your relays are on \(VersionText.clean(newest))") }
-            else { first = StateLine(.ok, title, "The same version as your relays") }
+            else { first = StateLine(.ok, title) }
             switch life.channel {
             case .xcode:
                 if let ends = life.ends { facts = [FactLine("Opens until", home.time.date(ends))] }
