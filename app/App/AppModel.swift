@@ -77,7 +77,7 @@ final class AppModel: ObservableObject {
                 }
             }
             if !made.isEmpty {
-                Store.log("Created keys: \(made.joined(separator: ", "))")
+                for name in made { Store.log(.madeKey, name) }
                 notice = "Made the keys: \(made.joined(separator: ", "))."
                 // A new transport key is a new identity: the relays only know the old one.
                 if made.contains("transport") && !Store.relays.isEmpty { notice! += " Pair each relay again." }
@@ -97,7 +97,7 @@ final class AppModel: ObservableObject {
             if !Keys.exists(.transport) { try Keys.create(.transport) }
             let current = PhoneKey.signing
             for k in current.isEmpty ? PhoneKey.defaults : current { try Keys.create(k) }
-            Store.log("Replaced the signing keys")
+            Store.log(.replacedKeys)
             notice = "New keys made. Install the new public keys on each host and on GitHub."
         } catch {
             notice = "Key creation failed: \(error)"
@@ -124,7 +124,7 @@ final class AppModel: ObservableObject {
         } catch {
             return "Key creation failed: \(error)"
         }
-        Store.log("Created key \(name)")
+        Store.log(.madeKey, name)
         reloadKeys()
         reload()
         let synced = await syncKeys()
@@ -156,7 +156,7 @@ final class AppModel: ObservableObject {
             reloadKeys()
             return "The keychain did not delete \(k.raw)."
         }
-        Store.log("Deleted key \(k.raw)")
+        Store.log(.deletedKey, k.raw)
         reloadKeys()
         reload()
         let synced = await syncKeys()
@@ -198,6 +198,7 @@ final class AppModel: ObservableObject {
             do {
                 try await RelayClient(relay: r).updateKeys(lines)
                 Store.setKeysStale(false, rk: r.rk)
+                Store.noteSentKeys(r.rk, lines)
             } catch {
                 failed.append(r.name)
                 Store.setKeysStale(true, rk: r.rk)
@@ -282,23 +283,26 @@ final class AppModel: ObservableObject {
         guard !keys.isEmpty, let transport = Keys.publicPoint(.transport) else {
             return "The keys are missing. Create them first."
         }
-        let relay = link.relay
+        var relay = link.relay
+        let device = Store.deviceName ?? UIDevice.current.name
+        relay.device = device
         // Two relays with one name would get the same certificate principal (security review M3).
         if let other = Store.relays.first(where: { $0.name == relay.name && $0.rk != relay.rk }) {
             return "A different relay named \(other.name) (rk \(other.rk)) is already paired. Forget it first if it was replaced."
         }
         do {
-            let res = try await RelayClient(relay: relay).pair(code: link.code, device: UIDevice.current.name,
+            let res = try await RelayClient(relay: relay).pair(code: link.code, device: device,
                                                                apnsToken: "", apnsEnv: Store.apnsEnv,
                                                                keys: keys, transportKey: transport)
             // The relay must say the same rk that the link's key gives.
             guard res.rk == relay.rk else { return "The relay answered with another identity (\(res.rk))." }
             Store.save(relay)
+            Store.noteSentKeys(relay.rk, keys)
             // A key change while the pairing waited went to the other relays only. Send this
             // relay the newest set on the next refresh.
             if keyLines() != keys { Store.setKeysStale(true, rk: relay.rk) }
             RelayClient.forgetPush(relay.rk)
-            Store.log("Paired \(relay.name)")
+            Store.log(.paired, relay.name)
             for notice in [res.updateNotice, RelayStatus.Push.notice(res.push, relay: relay.name, app: bundleID)] {
                 if let notice { Store.log(notice) }
             }
@@ -314,7 +318,7 @@ final class AppModel: ObservableObject {
     func forget(_ r: Relay) {
         Store.forget(r)
         RelayClient.forgetPush(r.rk)
-        Store.log("Forgot \(r.name)")
+        Store.log(.removedRelay, r.name)
         dropForgotten()
         reload()
     }
@@ -340,11 +344,13 @@ final class AppModel: ObservableObject {
         for r in Store.relays {
             do {
                 for req in try await RelayClient(relay: r).pending() {
-                    all.append(Pending(relay: r, request: req, review: Checks.review(req, relay: r, context: Store.checkContext())))
+                    all.append(Pending(relay: r, request: req, review: Store.review(req, relay: r)))
                 }
                 relayErrors[r.rk] = nil
+                Store.noteAnswer(r.rk)
             } catch {
                 relayErrors[r.rk] = "\(error)"
+                Store.noteFault(r.rk, error)
             }
         }
         pending = all.sorted { $0.request.created < $1.request.created }
@@ -376,9 +382,7 @@ final class AppModel: ObservableObject {
     }
 
     func unpin(_ fp: String) {
-        var p = Store.hostPins
-        p[fp] = nil
-        Store.hostPins = p
+        try? Store.removeHosts([fp])
         reload()
     }
 
