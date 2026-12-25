@@ -258,7 +258,7 @@ final class KeyPageSamples: SampleSet {
     }
 
     private func delete(_ id: String, _ k: PhoneKey, typed: String = "") -> Sample {
-        Sample(id, ends: ["new key list."]) {
+        Sample(id, ends: ["the same key again."]) {
             SampleSheet { DeleteKeyForm(key: k, relays: ["build-vm", "mac-mini"], refusal: nil, typed: typed) { _ in nil } close: {} }
         }
     }

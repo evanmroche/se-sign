@@ -208,7 +208,7 @@ final class KeySamples: SampleSet {
                 s.keys.insert(.init(name: "mac-git-work", fingerprint: s.keys[0].fingerprint, isEnclave: true), at: 1)
             }),
             change("desk.sheet.replace", .replaceMac("mac-git"), ends: ["used the old one."]) { $0.keys[0].dead = true },
-            change("desk.sheet.delete", .deleteMac("mac-login"), ends: ["the new key list."]),
+            change("desk.sheet.delete", .deleteMac("mac-login"), ends: ["the same key again."]),
             change("desk.sheet.delete.last", .deleteMac("mac-git"), ends: ["make another key."]) { $0.keys.removeLast(3) },
             change("desk.sheet.delete.done", .deleteMac("mac-login"), end(.ok, "Deleted mac-login"), ends: ["Deleted mac-login"], behind: { $0.keys.remove(at: 1) }),
             change("desk.sheet.delete.failed", .deleteMac("mac-login"), end(.danger, "mac-login was not deleted", CardText.Keys.cannotReadFiles("/Users/ada/.config/agent-sign/desk/keys.json").oneText, next: .tryAgain),

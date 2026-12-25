@@ -402,9 +402,9 @@ final class HomeSnapshotTests: XCTestCase {
         }
         XCTAssertEqual(p.keyList.text, "Not sent: the login-work key is new")
 
-        let banners: [(BannerState, String, RelayPageModel.BannerAction?)] = [
+        let banners: [(BannerState, String?, RelayPageModel.BannerAction?)] = [
             (.off, "Off", .turnOn), (.notAsked, "Off", .turnOn), (.notPossible, "Not possible", nil),
-            (.noAddress, "Agent Sign sends it again.", .sendAddress), (.failing, "Requests still show in this app.", .askToTurnOff),
+            (.noAddress, nil, .sendAddress), (.failing, "Requests still show in this app.", .askToTurnOff),
         ]
         for (state, text, action) in banners {
             p = page { $0.banners = state }
