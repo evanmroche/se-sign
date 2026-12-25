@@ -15,6 +15,8 @@ public struct KeyError: Error, CustomStringConvertible {
     public let description: String
     /// True when the owner canceled Face ID.
     public var canceled = false
+    /// What the owner can do about it, when the cause of a failed signature is known.
+    var trouble: SignTrouble?
     init(_ d: String, canceled: Bool = false) {
         description = d
         self.canceled = canceled
@@ -142,14 +144,16 @@ public enum Keys {
     static func load(_ k: PhoneKey) -> SecKey? { try? lookUp(k) }
 
     /// The key, or nil when the keychain says that there is none. Throws on any other answer.
-    private static func lookUp(_ k: PhoneKey) throws -> SecKey? {
-        let q: [String: Any] = [
+    /// `context`: shows the prompt when the key signs, and takes it away with `invalidate()`.
+    private static func lookUp(_ k: PhoneKey, context: LAContext? = nil) throws -> SecKey? {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrApplicationTag as String: k.tag,
             kSecAttrAccessGroup as String: keychainGroup,
             kSecReturnRef as String: true,
         ]
+        if let context { q[kSecUseAuthenticationContext as String] = context }
         var item: CFTypeRef?
         let status = copyMatching(q as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
@@ -240,21 +244,51 @@ public enum Keys {
         publicKeyBlob(k).flatMap { try? SSHPublicKey(blob: $0) }?.fingerprint
     }
 
-    /// Signs with the key. For login and git, the Secure Enclave shows Face ID itself.
+    /// Signs with the key. A signing key asks for Face ID, in the prompt of `context`.
     /// Returns the DER ECDSA signature over SHA-256(data).
-    public static func signDER(_ k: PhoneKey, _ data: Data, reason: String? = nil) throws -> Data {
-        guard let key = load(k) else { throw KeyError("The key \(k.raw) is missing. Create it in the app.") }
+    public static func signDER(_ k: PhoneKey, _ data: Data, reason: String? = nil, context: LAContext? = nil) throws -> Data {
+        if let reason { context?.localizedReason = reason }
+        guard let key = try lookUp(k, context: context) else {
+            var e = KeyError("The key \(k.raw) is missing. Create it in the app.")
+            e.trouble = .keyMissing(k.raw)
+            throw e
+        }
         var err: Unmanaged<CFError>?
         guard let sig = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, data as CFData, &err) as Data? else {
-            throw KeyError(err, or: "The key did not sign.", canceledText: "Face ID was canceled.")
+            let system = err.map { $0.takeUnretainedValue() as Error as NSError }
+            var e = KeyError(err, or: "The key did not sign.", canceledText: "Face ID was canceled.")
+            if k != .transport, !e.canceled { e.trouble = system.flatMap { signTrouble($0, biometry: biometryProblem()) } }
+            throw e
         }
         return sig
     }
 
     /// Signs `data` for the relay's client and returns the SSH signature blob.
-    public static func sshSign(_ k: PhoneKey, _ data: Data) throws -> Data {
+    public static func sshSign(_ k: PhoneKey, _ data: Data, reason: String? = nil, context: LAContext? = nil) throws -> Data {
         guard k != .transport else { throw KeyError("The transport key does not sign requests") }
-        return try SSHSignature.ecdsaP256Blob(der: try signDER(k, data))
+        return try SSHSignature.ecdsaP256Blob(der: try signDER(k, data, reason: reason, context: context))
+    }
+
+    /// Why Face ID or Touch ID cannot be used now. Nil: it can.
+    private static func biometryProblem() -> LAError.Code? {
+        var e: NSError?
+        guard !LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &e) else { return nil }
+        return e.flatMap { LAError.Code(rawValue: $0.code) }
+    }
+
+    /// The cause of a failed signature. A key of an older enrolment gives only a general error, so
+    /// `biometry` must first say that Face ID itself works. Nil: not known.
+    static func signTrouble(_ e: NSError, biometry: LAError.Code?) -> SignTrouble? {
+        let own = e.domain == LAErrorDomain ? LAError.Code(rawValue: e.code) : nil
+        for code in [own, biometry] {
+            switch code {
+            case .biometryLockout?: return .lockout
+            case .passcodeNotSet?, .biometryNotEnrolled?, .biometryNotAvailable?: return .notSetUp
+            default: break
+            }
+        }
+        let refused = e.domain == "CryptoTokenKit" || (e.domain == NSOSStatusErrorDomain && e.code == Int(errSecAuthFailed))
+        return refused && biometry == nil ? .keyDead : nil
     }
 }
 
