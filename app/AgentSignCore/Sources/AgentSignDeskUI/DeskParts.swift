@@ -26,16 +26,19 @@ extension Theme {
 
 /// A page of the window: its title, at most one button, and groups of rows. `rows`: the IDs of the
 /// rows that open, in their order, for the arrow keys.
-struct DeskPage<Action: View, Content: View>: View {
+struct DeskPage<Action: View, Top: View, Content: View>: View {
     @FocusState private var focused: String?
     /// The width that the scroll bar leaves. The title takes the same, so that both have the same edges.
     @State private var width: CGFloat?
     private let title: String
     private let rows: [String]
     private let action: Action
+    private let top: Top
     private let content: Content
 
-    init(_ title: String, rows: [String] = [], @ViewBuilder content: () -> Content, @ViewBuilder action: () -> Action) {
+    /// `top`: stays under the title while the content scrolls.
+    init(_ title: String, rows: [String] = [], @ViewBuilder content: () -> Content, @ViewBuilder action: () -> Action, @ViewBuilder top: () -> Top) {
+        self.top = top()
         self.title = title
         self.rows = rows
         self.action = action()
@@ -57,6 +60,9 @@ struct DeskPage<Action: View, Content: View>: View {
             .modifier(PageWidth())
             .frame(width: width)
             .frame(maxWidth: .infinity, alignment: .leading)
+            if Top.self != EmptyView.self {
+                top.padding(.bottom, Theme.Space.l).modifier(PageWidth()).frame(width: width).frame(maxWidth: .infinity, alignment: .leading)
+            }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Theme.Space.xl) { content }
@@ -75,9 +81,15 @@ struct DeskPage<Action: View, Content: View>: View {
     }
 }
 
-extension DeskPage where Action == EmptyView {
+extension DeskPage where Top == EmptyView {
+    init(_ title: String, rows: [String] = [], @ViewBuilder content: () -> Content, @ViewBuilder action: () -> Action) {
+        self.init(title, rows: rows, content: content, action: action) { EmptyView() }
+    }
+}
+
+extension DeskPage where Action == EmptyView, Top == EmptyView {
     init(_ title: String, rows: [String] = [], @ViewBuilder content: () -> Content) {
-        self.init(title, rows: rows, content: content) { EmptyView() }
+        self.init(title, rows: rows, content: content, action: { EmptyView() }, top: { EmptyView() })
     }
 }
 

@@ -80,6 +80,9 @@ struct PhoneDelivery: Codable, Equatable {
     /// How long Apple lets a TestFlight build work.
     static let lifetime: TimeInterval = 90 * 86400
 
+    /// macOS puts the name of the app and "is trying to" before it.
+    static func sendReason(_ release: String, _ number: String) -> String { "send Agent Sign \(release) (\(number)) to TestFlight" }
+
     static let noKey = FleetPlan.Outcome.needsYou("There is no upload key", next: "Run: agent-sign-desk phone key <AuthKey_….p8>", .noKey)
 
     /// The next build number, "<commits>.<rebuild>": above `last`, the newest one that this desk made.

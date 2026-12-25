@@ -1,5 +1,6 @@
 #if os(macOS)
 import AgentSignCore
+import AgentSignDeskUI
 import CryptoKit
 import Foundation
 import LocalAuthentication
@@ -11,6 +12,20 @@ import Security
 struct UploadKey {
     /// The desk's folder.
     let dir: URL
+    var enclave = Enclave()
+
+    /// What only the real Mac can do. A test gives software keys and an owner of its own.
+    struct Enclave {
+        /// Makes the key that opens the box in this mode. `data` goes to the disk.
+        var make: (PhoneDelivery.Upload) throws -> (data: Data, key: P256.KeyAgreement.PublicKey) = UploadKey.makeWrap
+        /// Opens a box with that key. macOS asks the owner, when the key wants it and the context allows it.
+        var open: (_ box: Data, _ wrap: Data, LAContext) throws -> Data = { box, wrap, c in
+            let k = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: wrap, authenticationContext: c)
+            return try UploadKey.open(box, to: k.publicKey) { try k.sharedSecretFromKeyAgreement(with: $0) }
+        }
+        /// Asks for Touch ID or the login password, and blocks until the owner answers.
+        var ask: (_ reason: String) throws -> LAContext = UploadKey.askOwner
+    }
 
     private var sealedURL: URL { dir.appendingPathComponent("upload-key.sealed") }
     private var wrapURL: URL { dir.appendingPathComponent("upload-key.wrap") }
@@ -42,9 +57,29 @@ struct UploadKey {
 
     // MARK: The files
 
-    /// Seals the text of a .p8 file for the mode, in place of the key that is there.
-    func save(_ pem: String, mode: PhoneDelivery.Upload) throws {
-        guard (try? P256.Signing.PrivateKey(pemRepresentation: pem)) != nil else { throw UpdateError("this is not an App Store Connect key") }
+    /// Seals the text of a .p8 file for the mode, in place of the key that is there. `then` belongs to it:
+    /// when any part fails, the old key comes back.
+    func save(_ pem: String, mode: PhoneDelivery.Upload, then: () throws -> Void = {}) throws {
+        guard UploadKeyForm.isKey(pem) else { throw UpdateError("this is not an App Store Connect key") }
+        let wrap = try enclave.make(mode), box = try Self.seal(Data(pem.utf8), to: wrap.key)
+        let old = try [sealedURL, wrapURL].map { fm.fileExists(atPath: $0.path) ? try Data(contentsOf: $0) : nil }
+        do {
+            try write(box, wrap.data)
+            try then()
+        } catch {
+            if let box = old[0], let wrap = old[1] { try? write(box, wrap) } else { try? remove() }
+            throw error
+        }
+    }
+
+    private func write(_ box: Data, _ wrap: Data) throws {
+        for (url, data) in [(sealedURL, box), (wrapURL, wrap)] {
+            try data.write(to: url, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    static func makeWrap(_ mode: PhoneDelivery.Upload) throws -> (data: Data, key: P256.KeyAgreement.PublicKey) {
         guard SecureEnclave.isAvailable else { throw UpdateError("this Mac has no Secure Enclave") }
         var err: Unmanaged<CFError>?
         let flags: SecAccessControlCreateFlags = mode == .auto ? [.privateKeyUsage] : [.privateKeyUsage, .userPresence]
@@ -53,11 +88,8 @@ struct UploadKey {
             if let err { throw err.takeRetainedValue() as Error }
             throw UpdateError("the access rule for the upload key was not made")
         }
-        let wrap = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: ac)
-        for (url, data) in [(sealedURL, try Self.seal(Data(pem.utf8), to: wrap.publicKey)), (wrapURL, wrap.dataRepresentation)] {
-            try data.write(to: url, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        }
+        let k = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: ac)
+        return (k.dataRepresentation, k.publicKey)
     }
 
     /// Opens the key. `reason`: the text of the Touch ID prompt. nil: no prompt may show, so only a
@@ -65,9 +97,11 @@ struct UploadKey {
     func open(_ reason: String?) throws -> String {
         let c = LAContext()
         if let reason { c.localizedReason = reason } else { c.interactionNotAllowed = true }
-        let wrap = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: Data(contentsOf: wrapURL), authenticationContext: c)
-        let d = try Self.open(Data(contentsOf: sealedURL), to: wrap.publicKey) { try wrap.sharedSecretFromKeyAgreement(with: $0) }
-        return String(decoding: d, as: UTF8.self)
+        return try open(c)
+    }
+
+    private func open(_ c: LAContext) throws -> String {
+        String(decoding: try enclave.open(Data(contentsOf: sealedURL), Data(contentsOf: wrapURL), c), as: UTF8.self)
     }
 
     func remove() throws {
@@ -94,21 +128,48 @@ struct UploadKey {
 
     // MARK: The owner
 
-    /// App Store Connect gives a key ID of 10 letters and digits, and an issuer ID that is a UUID.
-    static func badID(key: String, issuer: String) -> String? {
-        if key.range(of: #"\A[A-Z0-9]{10}\z"#, options: .regularExpression) == nil { return "\(key) is not a key ID" }
-        return UUID(uuidString: issuer) == nil ? "that is not an issuer ID" : nil
-    }
-
     /// Adds a key. Each upload then needs Touch ID.
     func add(_ pem: String, id: String, issuer: String) throws {
-        if let why = Self.badID(key: id, issuer: issuer) { throw UpdateError(why) }
+        if let why = UploadKeyForm(pem: pem, keyID: id, issuer: issuer).problem { throw UpdateError(why.text) }
         var d = PhoneDelivery.load(dir)
         // `d.save` would fail too, but only after the new key is there.
         guard d.readable else { throw PhoneDelivery.damaged }
-        try save(pem, mode: .ask)
         (d.upload, d.keyID, d.issuer, d.consent) = (.ask, id, issuer, 0)
+        try save(pem, mode: .ask) { try d.save(dir) }
+    }
+
+    /// The owner has read `SendAloneSheet` and turned the switch on. Touch ID comes first, always: a key
+    /// that is already open to this Mac would not ask. Only then the key is sealed for the mode `auto`,
+    /// and the consent is saved. When any step fails, the old key and the mode `ask` stay.
+    func sendAlone(now: Date) throws {
+        var d = PhoneDelivery.load(dir)
+        guard d.readable else { throw PhoneDelivery.damaged }
+        guard exists, d.upload != .off else { throw UpdateError("there is no upload key") }
+        let pem = try open(enclave.ask("send new versions to TestFlight without asking"))
+        (d.upload, d.consent, d.consentText) = (.auto, Int(now.timeIntervalSince1970), PhoneDelivery.consentText)
+        try save(pem, mode: .auto) { try d.save(dir) }
+    }
+
+    /// Turns that off, with no question. The consent goes first, so nothing is sent any more, also when
+    /// the key cannot be sealed again.
+    func askAgain() throws {
+        var d = PhoneDelivery.load(dir)
+        guard d.readable else { throw PhoneDelivery.damaged }
+        (d.upload, d.consent) = (exists ? .ask : .off, 0)
         try d.save(dir)
+        if exists { try save(open(nil), mode: .ask) }
+    }
+
+    static func askOwner(_ reason: String) throws -> LAContext {
+        let c = LAContext(), done = DispatchSemaphore(value: 0)
+        var failure: Error?
+        c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, e in
+            if !ok { failure = e ?? UpdateError("nobody confirmed it") }
+            done.signal()
+        }
+        done.wait()
+        if let failure { throw failure }
+        return c
     }
 
     /// Removes the key, and the setting that names it.

@@ -1,16 +1,18 @@
 #if os(macOS)
 import AgentSignCore
 import AppKit
+import Combine
 import SwiftUI
 
 /// The pages of the settings. A new page needs a case, its symbol, and its form.
 enum SettingsTab: String, CaseIterable {
-    case general, yubiKey
+    case general, yubiKey, phone
 
     var title: String {
         switch self {
         case .general: return "General"
         case .yubiKey: return "YubiKey"
+        case .phone: return "iPhone app"
         }
     }
 
@@ -18,6 +20,7 @@ enum SettingsTab: String, CaseIterable {
         switch self {
         case .general: return .settings
         case .yubiKey: return .yubiKey
+        case .phone: return .iPhone
         }
     }
 }
@@ -30,7 +33,9 @@ public final class SettingsWindowController {
     private let model: DeskModel
     private let shortcut: RequestShortcut
     private let open: @MainActor (DeskPlace) -> Void
+    let sheets = PhoneSheets()
     private(set) var window: NSWindow?
+    private var changes: AnyCancellable?
     private var toolbar: SettingsToolbar?
     private var host: NSHostingController<SettingsView>?
     private var closeObserver: NSObjectProtocol?
@@ -47,6 +52,14 @@ public final class SettingsWindowController {
         NSApp.activate()
         window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// The page of the iPhone app, also with the sheet for a new upload key.
+    public func showPhone(addKey: Bool) {
+        UserDefaults.standard.set(SettingsTab.phone.rawValue, forKey: Self.tabKey)
+        show()
+        select(.phone)
+        if addKey { sheets.open = .addKey }
     }
 
     /// Makes the window, not on the screen yet.
@@ -68,19 +81,28 @@ public final class SettingsWindowController {
             DeskSettings.turnOffYubiKeyDelete()
         }
         (window, toolbar, self.host) = (w, bar, host)
+        // This page gets groups or loses them, so the window follows, one turn later.
+        changes = model.$snapshot.map(\.fleet.phone).removeDuplicates().dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.fit() }
+        }
     }
 
     func select(_ tab: SettingsTab) {
         UserDefaults.standard.set(tab.rawValue, forKey: Self.tabKey)
+        host?.rootView = page(tab)
+        toolbar?.show(tab)
+        fit()
+    }
+
+    private func fit() {
         guard let window, let host else { return }
-        host.rootView = page(tab)
         // The pages have different heights. The toolbar stays where it is.
         let size = window.frameRect(forContentRect: NSRect(origin: .zero, size: host.view.fittingSize)).size
         window.setFrame(NSRect(x: window.frame.minX, y: window.frame.maxY - size.height, width: size.width, height: size.height), display: true)
     }
 
     private func page(_ tab: SettingsTab) -> SettingsView {
-        SettingsView(model: model, shortcut: shortcut, tab: tab, open: open)
+        SettingsView(model: model, shortcut: shortcut, tab: tab, open: open, sheets: sheets)
     }
 }
 
@@ -104,6 +126,8 @@ final class SettingsToolbar: NSObject, NSToolbarDelegate {
         window.toolbar = toolbar
         toolbar.selectedItemIdentifier = .init(selected.rawValue)
     }
+
+    func show(_ tab: SettingsTab) { toolbar.selectedItemIdentifier = .init(tab.rawValue) }
 
     private var identifiers: [NSToolbarItem.Identifier] { SettingsTab.allCases.map { .init($0.rawValue) } }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
@@ -130,6 +154,7 @@ struct SettingsView: View {
     @ObservedObject var shortcut: RequestShortcut
     let tab: SettingsTab
     let open: @MainActor (DeskPlace) -> Void
+    var sheets = PhoneSheets()
     static let width: CGFloat = 520
 
     var body: some View {
@@ -137,6 +162,7 @@ struct SettingsView: View {
             switch tab {
             case .general: GeneralSettings(desk: model.snapshot, actions: model.actions, shortcutTaken: shortcut.taken, open: open)
             case .yubiKey: YubiKeySettings(yubiKey: model.snapshot.yubiKey, actions: model.actions)
+            case .phone: PhoneSettings(phone: model.snapshot.fleet.phone, actions: model.actions, sheets: sheets)
             }
         }
         .formStyle(.grouped)
@@ -185,7 +211,7 @@ private struct GeneralSettings: View {
             Button { open(.updates) } label: {
                 LabeledContent {
                     HStack(spacing: Theme.Space.s) {
-                        Text(verbatim: desk.version).textRole(.note).monospacedDigit()
+                        Text(verbatim: FleetText.version(desk.version)).textRole(.note).monospacedDigit()
                         Image(.opensPage).textRole(.note).accessibilityHidden(true)
                     }
                 } label: {

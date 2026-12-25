@@ -6,7 +6,7 @@ import SwiftUI
 /// Invented data for the window and the menu. Start from `ready`, and change what the state is about.
 extension DeskSnapshot {
     static let sampleEmpty = DeskSnapshot(device: "mac-desk", version: "1.4.0", polled: true,
-                                          fleet: FleetSnapshot(release: .current, version: "1.4.0", summary: "Agent Sign Desk is up to date."))
+                                          fleet: FleetSnapshot(release: .current, version: "1.4.0"))
 
     static var sampleReady: DeskSnapshot {
         var s = sampleEmpty

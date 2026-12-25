@@ -1,4 +1,5 @@
 import AgentSignCore
+import AgentSignDeskUI
 import Foundation
 
 /// The rules of an update of every part: the relays, this desk, and the iPhone app. What is behind,
@@ -35,6 +36,8 @@ enum FleetPlan {
         case noGo, asRoot, notFound
         // The iPhone app.
         case locked, battery, notTrusted, noDevMode, noXcode, noXcodeGen, noSettings, noIdentity, checkingVersion
+        /// The app is built, and the iPhone did not take it.
+        case notInstalled
         /// build.env names no iPhone, so this Mac does not update it. It does not count.
         case notChosen
         /// The app on the iPhone stops soon, or stopped.
@@ -46,6 +49,20 @@ enum FleetPlan {
         case keyClosed
         /// phone-delivery.json cannot be read.
         case badDelivery
+    }
+
+    /// Why the desk cannot find a newer release now.
+    enum Trouble: String, Codable {
+        /// The list of trusted signers is missing.
+        case noSigners
+        /// This Mac was not installed from a release.
+        case unavailable
+        /// The newest commit is not signed by a key that the owner trusts.
+        case refused
+        /// The history of the branch was rewritten.
+        case rewritten
+        /// The check itself did not work.
+        case checkFailed
     }
 
     /// A release that the desk has verified.
@@ -144,6 +161,13 @@ enum FleetPlan {
         var upload: Upload?
         /// The owner chose to send the kept build. Only the next step takes it.
         var send: Bool?
+        /// When the app on the iPhone from TestFlight ends, and when this Mac can sign no new one.
+        var appEnds: Date?
+        var signingEnds: Date?
+
+        /// When it got another version, and when the last try failed. For the screens only.
+        var updated: Date?
+        var failed: Date?
 
         /// The name for `agent-sign-desk update retry <part>`.
         var handle: String { kind.isRelay ? name : id }
@@ -153,6 +177,7 @@ enum FleetPlan {
             var p = Part(id: id, name: name, kind: kind, version: version)
             (p.build, p.profileEnds, p.renewAt, p.renewTried) = (build, profileEnds, renewAt, renewTried)
             (p.device, p.installedCommit, p.installed, p.number) = (device, installedCommit, installed, number)
+            (p.appEnds, p.signingEnds, p.updated) = (appEnds, signingEnds, updated)
             // What Apple has goes on.
             p.upload = upload?.sent == nil ? nil : upload
             return p
@@ -175,8 +200,9 @@ enum FleetPlan {
         /// The owner started this update, so it goes on with automatic updates off.
         var owner = false
         var parts: [Part] = []
-        /// Why the desk cannot find a newer release now.
+        /// Why the desk cannot find a newer release now, for the details and for the screens.
         var problem: String?
+        var trouble: Trouble?
     }
 
     enum Standing: Equatable {
@@ -320,7 +346,10 @@ enum FleetPlan {
         r.parts = seen.map { s in
             var p = r.parts.first { $0.id == s.id } ?? Part(id: s.id, name: s.name, kind: s.kind)
             (p.name, p.kind) = (s.name, s.kind)
-            if !s.version.isEmpty { p.version = s.version }
+            if !s.version.isEmpty, s.version != p.version {
+                if !p.version.isEmpty { p.updated = now }
+                p.version = s.version
+            }
             p.device = s.device ?? p.device
             return p
         }
@@ -542,15 +571,14 @@ enum FleetPlan {
                     p.stopped = p.kind == .macRelay
                     fail(&p, p.kind == .desk ? "Agent Sign Desk did not restart" : "\(p.name) does not answer with the new version",
                          next: p.kind == .desk ? "Quit and open Agent Sign Desk" : "Look at ~/Library/Logs/agent-sign.log",
-                         p.kind == .desk ? .restart : .failed, now: now)
+                         p.kind == .desk ? .restart : .away, now: now)
                 }
                 return nil
             }
             interrupted(&p, started, now)
         }
         if s.crashed, !p.forced {
-            p.stopped = true
-            p.nextTry = nil
+            (p.stopped, p.nextTry, p.failed) = (true, nil, now)
             say(&p, .failed, .wentBack, "This version crashed at launch, so the desk put the old one back", next: "Wait for the next release, or choose Retry")
             return nil
         }
@@ -604,6 +632,7 @@ enum FleetPlan {
         }
         // The App Store has no end date.
         let ends = s.channel == "appstore" ? nil : up?.ends ?? s.ends
+        (p.appEnds, p.signingEnds) = (ends, s.signingEnds)
         let renew = ((s.standing == .current && s.channel != "xcode") || s.uploaded == .current) && soon(ends)
         if !renew, there {
             finish(&p)
@@ -695,7 +724,7 @@ enum FleetPlan {
         }
         if case .installPhone(let b) = a, case .done = o {
             // The profile of the new app counts from now on.
-            (p.renewTried, p.installed) = (now, now)
+            (p.renewTried, p.installed, p.updated) = (now, now, now)
             p.profileEnds = b.profileEnds
             p.renewAt = b.profileEnds.map { ends in
                 // A profile of a free account lasts 7 days only.
@@ -746,6 +775,8 @@ enum FleetPlan {
             p.nextTry = reason == .ready ? nil : now.addingTimeInterval(lookAgain)
             say(&p, .needsYou, reason, why, next: next)
         case .failed(let why, let next, let reason):
+            var reason = reason
+            if case .installPhone = a, reason == .failed { reason = .notInstalled }
             fail(&p, clean(why), next: next, reason, now: now)
             // The kept app can be the cause.
             switch a {
@@ -890,7 +921,7 @@ enum FleetPlan {
 
     private static func fail(_ p: inout Part, _ why: String, next: String?, _ reason: Reason, now: Date) {
         p.failures += 1
-        (p.since, p.asked, p.held, p.good, p.forced) = (nil, nil, nil, nil, false)
+        (p.since, p.asked, p.held, p.good, p.forced, p.failed) = (nil, nil, nil, nil, false, now)
         p.nextTry = p.stopped ? nil : now.addingTimeInterval(UpdateLogic.retryDelay(failures: p.failures))
         say(&p, .failed, reason, why, next: next)
     }
@@ -960,22 +991,9 @@ enum FleetPlan {
         return v.commit.map(UpdateLogic.short) ?? "development"
     }
 
-    /// The one line for the whole system.
-    static func overall(_ r: Rollout, automatic: Bool) -> String {
-        progress(r, automatic: automatic) + (r.problem.map { ". \($0)" } ?? "")
-    }
-
-    private static func progress(_ r: Rollout, automatic: Bool) -> String {
-        guard let t = r.target else { return "No checked release yet" }
-        let parts = counted(r)
-        let done = parts.filter { $0.state == .current }.count, n = parts.count
-        if done == n { return "Everything is up to date (\(t.release))" }
-        let started = automatic || r.owner || r.parts.contains { $0.since != nil }
-        var s = started ? "Update \(t.release): \(done) of \(n) done" : "Update \(t.release) is available: \(done) of \(n) parts have it"
-        let failed = parts.filter { $0.state == .failed }.count, you = parts.filter { $0.state == .needsYou }.count
-        if failed > 0 { s += ", \(failed) failed" }
-        if started, you > 0 { s += ", \(you) \(you == 1 ? "needs" : "need") you" }
-        return s
+    /// The one line for the whole system, in the words of the window.
+    static func overall(_ r: Rollout, automatic: Bool, delivery: PhoneDelivery = .init(), done: UpdateDone? = nil, now: Date = Date()) -> FleetText.Line {
+        FleetText.line(FleetSnapshot(r, automatic: automatic, delivery: delivery, done: done), ListTime(now: now, locale: .current, timeZone: .current))
     }
 
     /// The state of a part in words.
@@ -985,7 +1003,7 @@ enum FleetPlan {
     }
 
     /// The text of `agent-sign-desk update`.
-    static func report(_ r: Rollout, automatic: Bool, now: Date = Date()) -> String {
+    static func report(_ r: Rollout, automatic: Bool, delivery: PhoneDelivery = .init(), done: UpdateDone? = nil, now: Date = Date()) -> String {
         func again(_ p: Part) -> String {
             guard p.state == .failed, automatic || r.owner, let n = p.nextTry, n > now else { return "" }
             return ". The next try is at \(DeskState.timeFormat.string(from: n))"
@@ -993,7 +1011,7 @@ enum FleetPlan {
         let handles = r.parts.map(\.handle), versions = r.parts.map { label($0.version) }
         func pad(_ s: String, _ all: [String]) -> String { s.padding(toLength: all.map(\.count).max() ?? 0, withPad: " ", startingAt: 0) }
         let rows = r.parts.indices.map { "\(pad(handles[$0], handles))  \(pad(versions[$0], versions))  \(words(r.parts[$0]))\(again(r.parts[$0]))" }
-        return ([overall(r, automatic: automatic)] + rows).joined(separator: "\n")
+        return ([overall(r, automatic: automatic, delivery: delivery, done: done, now: now).text] + rows).joined(separator: "\n")
     }
 
     // MARK: The iPhone
