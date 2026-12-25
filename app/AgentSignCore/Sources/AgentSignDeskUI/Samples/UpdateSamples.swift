@@ -246,7 +246,7 @@ final class UpdateSamples: SampleSet {
             Sample(id, .window(Theme.Desk.window.width, Theme.Desk.window.height), ends: ends) { Self.window(f, nil, .overview) }
         }
         return [
-            overview("desk.update.ready", Fleet.sample(behind: true, automatic: false), ends: ["4 parts to update."]),
+            overview("desk.update.ready", { var f = old; (f.newerRelay, f.hasPrepared) = (nil, true); return f }(), ends: ["4 parts to update."]),
             overview("desk.update.running", Self.running, ends: ["step 2 of 4"]),
             overview("desk.update.needsyou", off, ends: ["there, once."]),
             overview("desk.update.done", done, ends: ["9:32"]),

@@ -431,6 +431,8 @@ final class FleetTextTests: XCTestCase {
         XCTAssertEqual(ready.readyUpdate, "1.5.0")
         XCTAssertEqual(line(ready).title, "Update 1.5.0 is ready")
         XCTAssertEqual(ready.parts.map { FleetText.row($0, in: ready, time).state }, ["Installs in a few minutes", "Up to date", "Ready to install", "Installs in a few minutes"])
+        let send = made { $0.phone.testFlight = true }
+        XCTAssertEqual(FleetText.row(send.parts[3], in: send, time).state, "Goes to TestFlight")
         let early = made { ($0.hasPrepared, $0.isPreparing) = (false, true) }
         XCTAssertNil(early.readyUpdate)
         XCTAssertEqual(line(early).title, "Update 1.5.0 is available")

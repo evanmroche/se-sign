@@ -295,6 +295,8 @@ public enum FleetText {
         case .behind:
             if p.kind == .mac, ReleaseVersion(p.version).map({ $0.commit == nil }) ?? false { return Row(.gray, "Your own build. A release replaces it.") }
             switch p.kind {
+            // iOS installs it later, after the owner sent it.
+            case .phone where testFlight: return Row(.gray, p.hasCopy ? "Ready to send to TestFlight" : "Goes to TestFlight")
             case .mac where f.hasPrepared, .phone where p.hasCopy: return Row(.gray, "Ready to install")
             case .mac where f.isPreparing: return Row(.busy, "Gets ready to install")
             // The relays build on their own machine.
