@@ -121,7 +121,7 @@ func FuzzHTTP(f *testing.F) {
 	until := now.Unix() + 100
 	cert := &ssh.Certificate{
 		Key: pub, CertType: ssh.UserCert, ValidPrincipals: []string{"agent-sign-" + cfg.Name},
-		KeyId:      "agent-sign " + cfg.Name + " req=" + certID + " until=" + strconv.FormatInt(until, 10) + " once",
+		KeyId:      "agent-sign " + cfg.Name + " req=" + certID + " until=" + strconv.FormatInt(until, 10),
 		ValidAfter: uint64(now.Unix() - 60), ValidBefore: uint64(until),
 		Permissions: ssh.Permissions{Extensions: map[string]string{"permit-pty": ""}},
 	}

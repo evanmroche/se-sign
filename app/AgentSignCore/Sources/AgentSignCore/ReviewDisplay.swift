@@ -312,11 +312,7 @@ extension Review {
     private mutating func oldAccess(_ f: AccessFacts) {
         title = "SSH access for \(relayName)"
         // Only what the certificate itself allows. How long a session stays open is up to the server.
-        var allows = "New SSH logins until the time ends"
-        if durations.contains(SSHCertCheck.oneTime) {
-            allows += ". One time: new SSH logins for \(SSHCertCheck.oneTime / 60) minutes. The server's session cap decides how long they stay open."
-        }
-        rows.append(.init("lock.open.fill", "Allows", allows))
+        rows.append(.init("lock.open.fill", "Allows", "New SSH logins until the time ends"))
         rows.append(.init("key.horizontal", "Certified key", f.fingerprint, .mono))
         rows.append(.init("person.fill", "Principal", f.principal))
     }

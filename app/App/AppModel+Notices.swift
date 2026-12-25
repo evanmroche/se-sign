@@ -14,7 +14,8 @@ extension AppModel {
         }
         let now = NoticeSettings(permission, banners: s.alertSetting != .disabled, timeSensitive: s.timeSensitiveSetting != .disabled)
         if now != notices { notices = now }
-        if permission == .allowed { UIApplication.shared.registerForRemoteNotifications() }
+        // The demo sends nothing, so this waits for its end.
+        if permission == .allowed, !showsDemo { UIApplication.shared.registerForRemoteNotifications() }
     }
 
     /// iOS asks only once. After a no, only its settings can turn notifications on.

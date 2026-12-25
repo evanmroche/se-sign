@@ -9,10 +9,11 @@ struct HomeView: View {
     var body: some View {
         // Around the list: inside of it, a section in a TimelineView becomes one row.
         TimelineView(.periodic(from: .now, by: 1)) { t in
-            HomePage(home: model.home(at: t.date), hasDemo: model.openDemo != nil, act: model.perform, open: open,
+            HomePage(home: model.home(at: t.date), hasDemo: model.openDemo != nil, note: model.demoWasStopped ? DemoView.stopped : nil, act: model.perform, open: open,
                      newKey: { model.screens.show(.newKey) })
         }
         .refreshable { await model.refresh() }
+        .onDisappear { model.demoWasStopped = false }
     }
 
     private func open(_ id: String) {
@@ -25,6 +26,8 @@ struct HomeView: View {
 struct HomePage: View {
     let home: HomeSnapshot
     var hasDemo = false
+    /// One gray line under the status.
+    var note: String?
     var act: (HomeStatus.Action) -> Void = { _ in }
     /// Opens the card of a request, by the ID of its row.
     var open: (String) -> Void = { _ in }
@@ -32,7 +35,9 @@ struct HomePage: View {
 
     var body: some View {
         List {
-            Section { status }
+            Section { status } footer: {
+                if let note { NameText(note).textRole(.note) }
+            }
             waiting
             access
             relays

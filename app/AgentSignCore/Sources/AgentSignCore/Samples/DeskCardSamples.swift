@@ -75,7 +75,6 @@ final class DeskCardSamples: SampleSet {
         let commit = Self.commit, access = Self.access
         return [
             sample("card.access.desk", ends: ["Return approves. Esc denies"]) { DeskSample(access(), keyboard: true) },
-            sample("card.access.2min", ends: ["Approve for 2 min"]) { DeskSample(access()) },
             sample("card.access.desk.8h", ends: ["I want 8 hours of access", "Esc denies"]) {
                 DeskSample(access(), left: 44, keyboard: true) { $0.actions.pick(8 * 3600) }
             },
@@ -127,11 +126,6 @@ final class DeskPhaseSamples: SampleSet {
             sample("phase.waiting.yubikey", ends: ["21 s left"]) { DeskSample(login(), .waitingForOwner(.yubiKey), left: 21) },
             sample("phase.waiting.touchid", ends: ["34 s left"]) { DeskSample(login(), .waitingForOwner(.biometry), left: 34) },
             sample("phase.waiting.password", ends: ["34 s left"]) { DeskSample(commit(), .waitingForOwner(.password), left: 34) },
-            sample("phase.approved.2min", ends: ["stay longer"]) {
-                var s = DeskSample(DeskCardSamples.access(), .approved)
-                s.card.picked = SSHCertCheck.oneTime
-                return s
-            },
             sample("phase.failed.notouch", ends: ["18 s left"]) { DeskSample(login(), .signFailed(.noTouch), left: 18) },
             failed("phase.failed.macunavailable", .macUnavailable, with: .biometry, ends: ["open its lid"]),
             failed("phase.failed.agent", .agentUnreachable, ends: ["run yk-load"]),

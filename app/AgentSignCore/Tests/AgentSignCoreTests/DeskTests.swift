@@ -561,10 +561,10 @@ final class DeskTests: XCTestCase {
         let t1 = String(data: o1.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         XCTAssertTrue(t1.contains("G Signed by the Mac enclave"), t1)
 
-        // 2. A YubiKey key that is not plugged in: refused at once, and git fails cleanly.
+        // 2. A YubiKey key that is not plugged in: only Deny is there, and git fails cleanly.
         let (c2, _) = try commit(absent, "Needs the YubiKey")
         let log2 = try await drain()
-        XCTAssertTrue(log2.first?.contains("YubiKey missing") == true, "\(log2)")
+        XCTAssertTrue(log2.first?.hasSuffix(": denied") == true, "\(log2)")
         try await finish(c2)
         XCTAssertNotEqual(c2.terminationStatus, 0)
     }

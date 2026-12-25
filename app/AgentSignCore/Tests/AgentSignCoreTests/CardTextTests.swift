@@ -133,8 +133,8 @@ final class CardTextTests: XCTestCase {
     // MARK: Small parts
 
     func testTimes() {
-        XCTAssertEqual([120, 900, 3600, 14400, 28800].map(CardText.time), ["2 min", "15 min", "1 h", "4 h", "8 h"])
-        XCTAssertEqual([120, 900, 3600, 28800].map(CardText.spokenTime), ["2 minutes", "15 minutes", "1 hour", "8 hours"])
+        XCTAssertEqual([900, 3600, 14400, 28800].map(CardText.time), ["15 min", "1 h", "4 h", "8 h"])
+        XCTAssertEqual([900, 3600, 28800].map(CardText.spokenTime), ["15 minutes", "1 hour", "8 hours"])
         XCTAssertEqual(CardText.timeLeft(48), "48 s left")
         XCTAssertEqual(CardText.spokenTimeLeft(1), "1 second left")
         XCTAssertEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 111].map(CardText.ordinal),
@@ -163,7 +163,7 @@ final class CardTextTests: XCTestCase {
     func testThePromptReason() {
         XCTAssertEqual(CardText.promptReason(checks.git(checks.commit("MARK\n")), picked: nil), "sign a commit")
         XCTAssertEqual(CardText.promptReason(checks.cert("yk-ca"), picked: 3600), "give SSH access for 1 h")
-        XCTAssertEqual(CardText.promptReason(checks.cert("yk-ca"), picked: 77), "give SSH access for 2 min")
+        XCTAssertEqual(CardText.promptReason(checks.cert("yk-ca"), picked: 77), "give SSH access for 15 min")
     }
 
     // MARK: Banners

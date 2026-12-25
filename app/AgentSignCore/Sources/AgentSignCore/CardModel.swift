@@ -270,7 +270,7 @@ public struct CardModel: Equatable {
         public var isEnabled: Bool
     }
 
-    /// The block under the times, for one time. The view gives all of them the height of the
+    /// The block under the times, for one of them. The view gives all of them the height of the
     /// tallest, so a new time moves nothing.
     public struct Grant: Equatable {
         public var seconds: Int
@@ -381,7 +381,7 @@ public struct CardModel: Equatable {
     /// Details are on.
     public private(set) var showsDetails: Bool
     private let opened: Set<CardFold>
-    public private(set) var footer = Footer()
+    public internal(set) var footer = Footer()
     /// The act on one line, for a small panel, a list or a title.
     public private(set) var oneLine: String
 
@@ -389,6 +389,14 @@ public struct CardModel: Equatable {
     public func isOpen(_ f: CardFold) -> Bool { showsDetails || opened.contains(f) }
 
     public var approve: Button? { footer.buttons.first { $0.action == .approve } }
+
+    /// Leaves only what an invented request can do: Deny. No Approve, no key to trust, and no link to the help.
+    mutating func becomeDemo() {
+        footer.buttons.removeAll { $0.action != .deny }
+        footer.link = nil
+        footer.closesAfter = nil
+        trustLink = nil
+    }
 
     /// `review`: nil while the request loads, and for one that nobody can check.
     public init(_ review: Review?, relay: String, state s: CardState, words w: DeviceWords) {
@@ -479,7 +487,7 @@ public struct CardModel: Equatable {
                 let until = clock(s.now.addingTimeInterval(TimeInterval(d)))
                 let long = Danger.access(d) != nil
                 grants.append(.init(seconds: d, isShown: d == picked, act: CardText.act(v, picked: d) ?? [],
-                                    rows: [Self.fromRow(v)].compactMap { $0 } + (long ? [] : Self.grantRows(d, until: until, relay: relay)),
+                                    rows: [Self.fromRow(v)].compactMap { $0 } + (long ? [] : Self.grantRows(until: until, relay: relay)),
                                     notice: long ? item(.longAccess(d), until: until) : nil))
             }
         }
@@ -522,10 +530,9 @@ public struct CardModel: Equatable {
         v.origin.map { .init("From", $0.text, "Signed with the key of \($0.relay)") }
     }
 
-    private static func grantRows(_ seconds: Int, until: String, relay: String) -> [CheckedRow] {
-        let when = seconds == SSHCertCheck.oneTime ? "For about \(CardText.spokenTime(seconds))" : "Until about \(until)"
-        return [.init("New logins", when, "Open sessions can stay longer. The server decides."),
-                .init("Where", "All servers set up for \(relay)")]
+    private static func grantRows(until: String, relay: String) -> [CheckedRow] {
+        [.init("New logins", "Until about \(until)", "Open sessions can stay longer. The server decides."),
+         .init("Where", "All servers set up for \(relay)")]
     }
 
     /// The host in the command says something only when this device does not already show it.
@@ -612,7 +619,7 @@ public struct CardModel: Equatable {
     private func makeFooter(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase, _ w: DeviceWords) -> Footer {
         var f = Footer()
         let until = s.accessUntil.map { CardText.clock($0, locale: s.locale, timeZone: s.timeZone) }
-        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, picked: s.choices.time, until: until, signedID: s.signedID, w) {
+        if let words = CardText.result(phase, v, relay: relay, timeLeft: s.timeLeft, until: until, signedID: s.signedID, w) {
             // Only an approval draws the mark in place of a symbol.
             let symbol = phase == .approved ? nil : CardText.resultSymbol(phase, w) ?? CardText.symbol(words.tone)
             f.result = .init(symbol: symbol, words: words)

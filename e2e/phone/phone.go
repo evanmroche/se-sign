@@ -494,8 +494,8 @@ func (p *Phone) SignGit(r Request) ([]byte, error) {
 }
 
 // SignCert builds and signs the SSH user certificate that a request asks for. It ends after
-// life. With once, it is a one-time certificate.
-func (p *Phone) SignCert(r Request, life time.Duration, once bool) (blob []byte, until int64, err error) {
+// life.
+func (p *Phone) SignCert(r Request, life time.Duration) (blob []byte, until int64, err error) {
 	s, err := p.signer(r, "ssh-ca")
 	if err != nil {
 		return nil, 0, err
@@ -507,9 +507,6 @@ func (p *Phone) SignCert(r Request, life time.Duration, once bool) (blob []byte,
 	now := time.Now()
 	until = now.Add(life).Unix()
 	id := fmt.Sprintf("agent-sign %s req=%s until=%d", p.Relay.Name, r.ID, until)
-	if once {
-		id += " once"
-	}
 	serial := make([]byte, 8)
 	rand.Read(serial)
 	cert := &ssh.Certificate{

@@ -13,18 +13,8 @@ public struct SSHCertCheck: RequestCheck {
     public let icon = "clock.badge.checkmark"
     public let verb = "SSH access"
     public let kind = RequestKind.access
-    /// The times on the card. The card selects the first by default. The desk adds "One time"
-    /// first: a certificate for logins in the next 2 minutes (see `oneTime`).
-    public var durations: [Int] {
-        // The phone's CA keys ("ssh-ca", "ssh-ca-<label>") have no "One time".
-        KeyNames.phoneKind(keyName) == .sshCA ? [15 * 60, 3600, 4 * 3600, 8 * 3600] : [Self.oneTime, 15 * 60, 3600, 4 * 3600, 8 * 3600]
-    }
-    /// "One time": a certificate that lets logins start in the next 2 minutes (the YubiKey touch,
-    /// the relay round trip, and clock skew come out of that time). sshd has no single-use rule,
-    /// so the certificate itself allows more than one login. Its key ID ends in " once", which
-    /// tells the host's session cap to apply its own limit for one-time logins, not the
-    /// certificate's end time.
-    public static let oneTime = 120
+    /// The times on the card, the same on each device. The card selects the first by default.
+    public let durations = [15 * 60, 3600, 4 * 3600, 8 * 3600]
 
     public func check(_ review: inout Review, request r: SignRequest, data: Data, context c: CheckContext) {
         // The data must be a plain public key of a type we certify, never a certificate.
@@ -52,7 +42,7 @@ public struct SSHCertCheck: RequestCheck {
         let until = now + UInt64(seconds)
         let fields = SSHCertificate.Fields(
             subject: data, caKey: caKey, serial: SSHCertificate.randomUInt64(),
-            keyID: "agent-sign \(relayName) req=\(r.id) until=\(until)" + (seconds == Self.oneTime ? " once" : ""),
+            keyID: "agent-sign \(relayName) req=\(r.id) until=\(until)",
             principal: SSHCertificate.principal(relay: relayName),
             validAfter: now - 150, validBefore: until)
         return try SSHCertificate.build(fields, sign: sign)

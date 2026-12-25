@@ -111,7 +111,7 @@ final class CardModelTests: XCTestCase {
 
     func testTheLevelFollowsThePickedTime() {
         let v = checks.cert("yk-ca")
-        let want: [(Int, RiskLevel, String?)] = [(120, .routine, nil), (900, .routine, nil), (3600, .routine, nil),
+        let want: [(Int, RiskLevel, String?)] = [(900, .routine, nil), (3600, .routine, nil),
                                                  (14400, .noticeWithSwitch, "I want 4 hours of access"), (28800, .high, "I want 8 hours of access")]
         for (time, level, toggle) in want {
             let m = card(v, .ready, .mac) { $0.choices.pick(time) }
@@ -124,14 +124,16 @@ final class CardModelTests: XCTestCase {
             XCTAssertEqual(m.times.filter(\.isPicked).map(\.seconds), [time])
         }
         let m = card(v, .ready, .mac)
-        XCTAssertEqual(m.act?.lines, ["Let build-vm log in", "to your servers for 2 minutes"])
-        XCTAssertEqual(m.approve?.text, "Approve for 2 min")
-        XCTAssertEqual(m.approve?.spoken, "Approve for 2 minutes")
-        XCTAssertEqual(m.grants[0].rows[1].value.whole, "For about 2 minutes")
-        XCTAssertEqual(m.grants[1].rows[1].value.whole, "Until about 00:15")
-        XCTAssertEqual(m.grants[4].notice?.sentence, "New logins until about 08:00, on all servers set up for build-vm.")
+        XCTAssertEqual(m.act?.lines, ["Let build-vm log in", "to your servers for 15 min"])
+        XCTAssertEqual(m.approve?.text, "Approve for 15 min")
+        XCTAssertEqual(m.approve?.spoken, "Approve for 15 minutes")
+        XCTAssertEqual(m.grants[0].rows[1].value.whole, "Until about 00:15")
+        XCTAssertEqual(m.grants[3].notice?.sentence, "New logins until about 08:00, on all servers set up for build-vm.")
         XCTAssertEqual(m.checkedTitle, "Set by this Mac")
-        XCTAssertEqual(card(checks.cert()).times.map(\.text), ["15 min", "1 h", "4 h", "8 h"])
+        for device in [m, card(checks.cert())] {
+            XCTAssertEqual(device.times.map(\.text), ["15 min", "1 h", "4 h", "8 h"])
+            XCTAssertEqual(device.times.map(\.isPicked), [true, false, false, false])
+        }
     }
 
     func testANewTimeTurnsItsSwitchOff() {
@@ -549,7 +551,8 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(words(.approved, .iPhone, checks.git(checks.commit())), ["Approved", "The commit is signed."])
         XCTAssertEqual(words(.approved, .iPhone, checks.cert()) { $0.accessUntil = Date(timeIntervalSince1970: 900) },
                        ["Approved until 00:15", "New logins until then. Open sessions can stay longer."])
-        XCTAssertEqual(words(.approved, .mac, checks.cert("yk-ca")), ["Approved for 2 minutes", "New logins until then. Open sessions can stay longer."])
+        XCTAssertEqual(words(.approved, .mac, checks.cert("yk-ca")) { $0.accessUntil = Date(timeIntervalSince1970: 900) },
+                       ["Approved until 00:15", "New logins until then. Open sessions can stay longer."])
         XCTAssertEqual(words(.tooLate(by: "mac-desk")), ["Too late: approved on mac-desk", "The signature was already sent."])
         XCTAssertEqual(words(.elsewhere(.deny, on: "mac\u{202E}")), ["Denied on mac\u{FFFD}", nil])
         XCTAssertEqual(words(.timeUp(gaveUp: false)), ["The time is over", "Asking build-vm how it ended."])

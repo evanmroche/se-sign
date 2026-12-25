@@ -72,7 +72,7 @@ closed() { if alive "$2"; then bad "$1"; else ok "$1"; fi; }
 open() { if alive "$2"; then ok "$1"; else bad "$1"; fi; }
 drop() { kill "$@" 2>/dev/null; wait "$@" 2>/dev/null; sleep 0.5; }
 newkey() { ssh-keygen -q -t ed25519 -N '' -C '' -f "$T/$1"; }
-for k in window once once2 many busy; do newkey $k; done
+for k in window many busy; do newkey $k; done
 
 echo "== a certificate window"
 cert "$T/window" 8 reqWindow
@@ -103,45 +103,28 @@ eq "exit status" "$rc" 0
 closed "the connection is gone" "$pid_w"
 has "one ntfy message" "$(cat "$T/ntfy.log")" "Ended 1 SSH connection"
 
-echo "== a one-time certificate"
-cert "$T/once" 120 reqOnce once
-connect a "$T/once"; connect b "$T/once"; connect c "$T/once"
-out=$(cap)
-has "the first login stays" "$out" "^keep: 127\.0\.0\.1:$port_a .* until "
-has "the second ends" "$out" "^ending: 127\.0\.0\.1:$port_b .*one-time certificate used again"
-has "the third ends" "$out" "^ending: 127\.0\.0\.1:$port_c .*one-time certificate used again"
-open "the first is open" "$pid_a"
-closed "the second is gone" "$pid_b"
-closed "the third is gone" "$pid_c"
-echo 890 >"$T/age"
-has "kept before ONCE_MAX" "$(cap --dry-run)" "^keep: 127\.0\.0\.1:$port_a "
-echo 901 >"$T/age"
-echo -901 >"$T/shift"
-has "ended at ONCE_MAX, 900 s by default" "$(cap --dry-run)" "would end: 127\.0\.0\.1:$port_a .*certificate window ended"
-{ cat "$T/cap.conf"; echo ONCE_MAX=2000; } >"$T/cap2.conf"
-has "ONCE_MAX is a setting" "$(CONF=$T/cap2.conf cap --dry-run)" "^keep: 127\.0\.0\.1:$port_a "
-rm "$T/age" "$T/shift"
-drop "$pid_a"
-connect d "$T/once"
-has "a later login ends too when the first has closed" "$(cap)" "ending: 127\.0\.0\.1:$port_d .*used again"
-closed "it is gone" "$pid_d"
-cert "$T/once2" 120 reqOther once
-connect e "$T/once2"
-has "another one-time certificate is its own" "$(cap)" "^keep: 127\.0\.0\.1:$port_e "
-drop "$pid_e"
-
 echo "== a certificate of the pinned CA with another key ID"
 newkey odd
 ssh-keygen -q -s "$T/ca" -I "agent-sign other-vm req=reqOdd until=$(($(date +%s) + 600))" -n agent-sign-build-vm -V -60s:+600s "$T/odd.pub"
 connect f "$T/odd"
 has "kept at first, and says why it is short" "$(cap)" "^keep: 127\.0\.0\.1:$port_f .*cannot read the end time.*0h15m.*RELAY_NAME"
 echo 901 >"$T/age"
-has "ended at ONCE_MAX, not at MAX_AGE" "$(cap --dry-run)" "would end: 127\.0\.0\.1:$port_f .*no readable end time"
+has "ended after 15 minutes, not at MAX_AGE" "$(cap --dry-run)" "would end: 127\.0\.0\.1:$port_f .*no readable end time"
 sed "s|^CA_FP_FILE=.*|CA_FP_FILE=$T/other.fp|" "$T/cap.conf" >"$T/cap5.conf"
 ssh-keygen -lf "$T/hostkey.pub" | awk '{print $2}' >"$T/other.fp"
 has "another CA keeps MAX_AGE" "$(CONF=$T/cap5.conf cap --dry-run)" "^keep: 127\.0\.0\.1:$port_f "
 rm "$T/age"
 drop "$pid_f"
+newkey more
+cert "$T/more" 28800 reqMore more
+connect g "$T/more"
+has "text after the end time: the end time does not count" "$(cap)" "^keep: 127\.0\.0\.1:$port_g .*cannot read the end time.*0h15m"
+echo 890 >"$T/age"
+has "text after the end time: kept for 15 minutes" "$(cap --dry-run)" "^keep: 127\.0\.0\.1:$port_g "
+echo 901 >"$T/age"
+has "text after the end time: ended after that" "$(cap --dry-run)" "would end: 127\.0\.0\.1:$port_g .*no readable end time"
+rm "$T/age"
+drop "$pid_g"
 
 echo "== many expired connections, and a slow ntfy server"
 cert "$T/many" 6 reqMany

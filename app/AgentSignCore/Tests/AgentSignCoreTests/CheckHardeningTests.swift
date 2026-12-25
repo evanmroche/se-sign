@@ -324,13 +324,32 @@ final class CheckHardeningTests: XCTestCase {
                                                         caKey: core.loginBlob) { _ in Data() })
     }
 
+    /// Every device signs the same times, and the key ID ends with the end time.
+    func testCertificateTimes() throws {
+        for key in ["ssh-ca", "yk-ca", "mac-ssh-ca"] {
+            let r = core.request(key: key, data: core.hostBlob, publicKey: core.loginBlob)
+            func certificate(_ seconds: Int?) throws -> Data {
+                try SSHCertCheck(keyName: key).certificate(request: r, data: core.hostBlob, relayName: "build-vm", duration: seconds,
+                                                           caKey: core.loginBlob) { _ in Data() }
+            }
+            for seconds in [900, 3600, 14400, 28800] {
+                let before = Int(Date().timeIntervalSince1970), cert = try certificate(seconds), after = Int(Date().timeIntervalSince1970)
+                let ids = (before...after).map { t in
+                    var w = SSHWriter()
+                    w.string("agent-sign build-vm req=\(r.id) until=\(t + seconds)")
+                    return w.data
+                }
+                XCTAssertTrue(ids.contains { cert.range(of: $0) != nil }, "\(key) \(seconds)")
+            }
+            for seconds in [nil, 0, 120, 901, 28801] { XCTAssertThrowsError(try certificate(seconds), "\(key) \(seconds ?? -1)") }
+        }
+    }
+
     func testCertificateCard() throws {
         let phone = cert(), desk = cert("yk-ca")
         XCTAssertEqual(phone.status, .approvable)
-        XCTAssertEqual(row(phone, "Allows")?.value, "New SSH logins until the time ends")
-        let allows = try XCTUnwrap(row(desk, "Allows")?.value)
-        XCTAssertTrue(allows.contains("One time: new SSH logins for 2 minutes. The server's session cap decides"), allows)
         for v in [phone, desk] {
+            XCTAssertEqual(row(v, "Allows")?.value, "New SSH logins until the time ends")
             XCTAssertEqual(row(v, "Certified key")?.value, try SSHPublicKey(blob: core.hostBlob).fingerprint)
             XCTAssertEqual(row(v, "Principal")?.value, "agent-sign-build-vm")
             XCTAssertEqual(v.visibleRows(showDetails: false).map(\.label), ["Allows", "Caller"])

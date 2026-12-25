@@ -169,8 +169,6 @@ func TestE2E(t *testing.T) {
 		{"Login", testLogin},
 		{"DeniedLogin", testDeniedLogin},
 		{"UnlockAndHostCap", testUnlockAndHostCap},
-		{"OneTimeUnlock", testOneTimeUnlock},
-		{"OneTimeCertUsedAgain", testOneTimeCertUsedAgain},
 		{"GitSignature", testGitSignature},
 		{"PerLoginKeyCap", testPerLoginKeyCap},
 		{"OtherUsersAreRefused", testOtherUsersAreRefused},
@@ -449,11 +447,11 @@ func runCap(t *testing.T, args ...string) string {
 }
 
 // unlock runs agent-sign-unlock and approves its certificate.
-func unlock(t *testing.T, p *Phone, life time.Duration, once bool) (out string, until int64) {
+func unlock(t *testing.T, p *Phone, life time.Duration) (out string, until int64) {
 	t.Helper()
 	done := start(t, "", asAgent("agent-sign-unlock")...)
 	r := next(t, p, done)
-	cert, until, err := p.SignCert(r, life, once)
+	cert, until, err := p.SignCert(r, life)
 	check(t, err)
 	check(t, p.Approve(r.ID, cert))
 	res := <-done
@@ -483,7 +481,7 @@ func mustEnd(t *testing.T, busy <-chan result) {
 // time from sshd's own log line, keeps the session until then, and then ends it.
 func testUnlockAndHostCap(t *testing.T, p *Phone) {
 	// Shorter than the card offers, so the test does not wait 15 minutes.
-	out, until := unlock(t, p, 25*time.Second, false)
+	out, until := unlock(t, p, 25*time.Second)
 	contains(t, out, "Unlocked until")
 	contains(t, must(t, "", throughMaster("echo", "VIA-MASTER")...), "VIA-MASTER")
 	// A busy master does not close by its own idle timer. Only the server's cap can end it.
@@ -495,65 +493,6 @@ func testUnlockAndHostCap(t *testing.T, p *Phone) {
 	time.Sleep(time.Until(time.Unix(until+2, 0)))
 	contains(t, runCap(t), "certificate window ended")
 	mustEnd(t, busy)
-}
-
-// testOneTimeUnlock opens a master with a one-time certificate. Its session may outlive the
-// certificate, but not the server's cap for it (5 seconds here).
-func testOneTimeUnlock(t *testing.T, p *Phone) {
-	out, _ := unlock(t, p, 2*time.Minute, true)
-	contains(t, out, "Unlocked for one session")
-	busy := start(t, "", throughMaster("sleep", "100")...)
-	time.Sleep(time.Second)
-	contains(t, runCap(t), "keep: "+vmIP+":")
-	// MAX_AGE keeps its hours, so only ONCE_MAX can end the session here.
-	conf := "/etc/agent-sign/session-cap-once.conf"
-	must(t, "", "exec", server, "sh", "-c",
-		"{ cat /etc/agent-sign/session-cap.conf; echo ONCE_MAX=5; } > "+conf)
-	time.Sleep(6 * time.Second)
-	contains(t, runCap(t, "-c", conf), "certificate window ended")
-	mustEnd(t, busy)
-}
-
-// testOneTimeCertUsedAgain opens two connections with one one-time certificate. The server's cap
-// keeps the first and ends the second.
-func testOneTimeCertUsedAgain(t *testing.T, p *Phone) {
-	const key = "/run/user/1000/once"
-	must(t, "", asAgent("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)...)
-	done := start(t, "", asAgent("agent-sign", "cert", "-key", "ssh-ca", "-in", key+".pub", "-out", key+"-cert.pub", "-sock", agentSock)...)
-	r := next(t, p, done)
-	cert, _, err := p.SignCert(r, 2*time.Minute, true)
-	check(t, err)
-	check(t, p.Approve(r.ID, cert))
-	if res := <-done; res.code != 0 {
-		t.Fatalf("agent-sign cert: exit %d\n%s", res.code, res.out)
-	}
-	// Each connection prints its client port, "<ip> <port> <ip> <port>", into its own file.
-	connect := func(name string) (busy <-chan result, port string) {
-		busy = start(t, "", asAgent("ssh", "-F", "/etc/ssh/ssh_config", "-o", "BatchMode=yes",
-			"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
-			"-o", "IdentityFile="+key, "-o", "CertificateFile="+key+"-cert.pub", "server",
-			`echo "$SSH_CONNECTION" > /tmp/`+name+`; sleep 100`)...)
-		time.Sleep(2 * time.Second)
-		f := strings.Fields(must(t, "", "exec", server, "cat", "/tmp/"+name))
-		if len(f) != 4 {
-			t.Fatalf("SSH_CONNECTION is %q", f)
-		}
-		return busy, f[1]
-	}
-	first, port1 := connect("once-1")
-	second, port2 := connect("once-2")
-	out := runCap(t)
-	contains(t, out, "keep: "+vmIP+":"+port1+" ")
-	contains(t, out, "ending: "+vmIP+":"+port2+" ")
-	contains(t, out, "one-time certificate used again")
-	mustEnd(t, second)
-	select {
-	case res := <-first:
-		t.Fatalf("the cap ended the first connection too: exit %d\n%s", res.code, res.out)
-	default:
-	}
-	must(t, "", "exec", server, "pkill", "-f", "^sleep 100$")
-	<-first
 }
 
 // testGitSignature commits with agent-sign-git, alone and with agent-sign.prefer (every device at
