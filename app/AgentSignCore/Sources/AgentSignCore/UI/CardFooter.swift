@@ -26,6 +26,8 @@ public struct CardButton: View {
             HStack(spacing: Theme.Space.s) {
                 if showsSymbol, let s = button.symbol { Icon(s, .button) }
                 Text(verbatim: button.text).multilineTextAlignment(.center)
+                    // It gets more lines before it would lose a word.
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .textRole(.button, color: ink)
             // The room of the sign is there on both sides from the start, so the text never moves.

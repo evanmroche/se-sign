@@ -85,8 +85,12 @@ final class DeskMotionTests: XCTestCase {
             if frames.last != panel.frame { frames.append(panel.frame) }
             return panel.frame.width == Theme.Size.smallPanelWidth
         })
-        XCTAssertGreaterThan(frames.count, 3)
+        // A slow Mac draws few steps, so their number says nothing. Each one is on the way.
+        let last = try XCTUnwrap(frames.last)
+        XCTAssertTrue(frames.contains { $0.width < first.width && $0.width > last.width }, "it went there in one step")
         for f in frames {
+            let part = Double((first.width - f.width) / (first.width - last.width))
+            XCTAssertEqual(f.height, DeskPlace.between(first, last, part).height, accuracy: 4)
             XCTAssertEqual(f.maxY, first.maxY)
             XCTAssertEqual(f.midX, first.midX, accuracy: 0.5)
         }
