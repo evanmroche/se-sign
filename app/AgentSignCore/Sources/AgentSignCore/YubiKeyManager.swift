@@ -29,6 +29,8 @@ public enum YubiKeyManager {
     }
 
     static let missing = "ykman is not installed. Install it with: brew install ykman"
+    static let isMissing = DeskKeyRules.Refusal(missing, Words(.notice, "Agent Sign needs ykman to make or delete keys on the YubiKey. Install it with:", command: "brew install ykman"))
+    static let anotherOne = Words(.danger, "This is another YubiKey than before. Nothing was changed.")
 
     /// The number of Yubico USB devices plugged in. Tests replace it.
     public static var usbDeviceCount: () -> Int = YubiKeyLoader.pluggedInCount
@@ -88,7 +90,7 @@ public enum YubiKeyManager {
     /// The serial of the one YubiKey plugged in. Refuses with two YubiKeys, or with none that
     /// has a serial. Needs no PIN.
     public static func serial() throws -> String {
-        guard ykman != nil else { throw DeskKeyRules.Refusal(missing) }
+        guard ykman != nil else { throw isMissing }
         return try DeskKeyRules.singleSerial(list: run(["list", "--serials"], timeout: 30), usbDevices: usbDeviceCount())
     }
 
@@ -97,7 +99,7 @@ public enum YubiKeyManager {
     public static func target(_ slot: KeyNames.YubiKeySlot, expectedBlob: Data, serial wanted: String?) throws -> Target {
         let serial = try Self.serial()
         if let wanted, wanted != serial {
-            throw DeskKeyRules.Refusal("The YubiKey plugged in (serial \(serial)) is not the one you confirmed (serial \(wanted)). Nothing changed.")
+            throw DeskKeyRules.Refusal("The YubiKey plugged in (serial \(serial)) is not the one you confirmed (serial \(wanted)). Nothing changed.", anotherOne)
         }
         let export = run(on: serial, ["piv", "keys", "export", slot.slot, "-"], timeout: 30)
         if let r = DeskKeyRules.slotKeyRefusal(export: export, expectedBlob: expectedBlob, slot: slot.slot, serial: serial) { throw r }
@@ -117,7 +119,8 @@ public enum YubiKeyManager {
     /// The error for a failed write: a clear refusal for a custom management key, else ykman's last line.
     static func failure(_ step: String, _ r: (code: Int32, output: String)) -> DeskKeyRules.Refusal {
         if DeskKeyRules.needsCustomManagementKey(r.output) {
-            return .init("The YubiKey uses a custom management key. Agent Sign does not ask for it. Use ykman yourself, or make the management key PIN-protected (ykman piv access change-management-key --protect).")
+            return .init("The YubiKey uses a custom management key. Agent Sign does not ask for it. Use ykman yourself, or make the management key PIN-protected (ykman piv access change-management-key --protect).",
+                         Words(.notice, CardText.Keys.ownManagementKey))
         }
         let last = DeskKeyRules.lastLine(r.output)
         return .init("\(step) failed: \(last.isEmpty ? "ykman exit \(r.code)" : last)")
@@ -133,12 +136,12 @@ public enum YubiKeyManager {
     public static func create(_ slot: KeyNames.YubiKeySlot, pin: String, serial wanted: String) throws -> Data {
         let serial = try Self.serial()
         guard serial == wanted else {
-            throw DeskKeyRules.Refusal("The YubiKey plugged in (serial \(serial)) is not the one checked before (serial \(wanted)). Nothing changed.")
+            throw DeskKeyRules.Refusal("The YubiKey plugged in (serial \(serial)) is not the one checked before (serial \(wanted)). Nothing changed.", anotherOne)
         }
         switch slotState(slot.slot, serial: serial) {
         case .empty: break
-        case .occupied(let why): throw DeskKeyRules.Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.")
-        case .unknown(let why): throw DeskKeyRules.Refusal("Cannot check that slot \(slot.slot) is empty: \(why)")
+        case .occupied(let why): throw DeskKeyRules.Refusal("Slot \(slot.slot) is not empty (\(why)). Agent Sign creates keys only in an empty slot.", CardText.Keys.slotNotEmpty(slot.slot))
+        case .unknown(let why): throw DeskKeyRules.Refusal("Cannot check that slot \(slot.slot) is empty: \(why)", CardText.Keys.cannotReadSlot(slot.slot))
         }
         let tmp = DeskKeyRules.tempPEM()
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -150,29 +153,39 @@ public enum YubiKeyManager {
         }
         let cert = run(on: serial, ["piv", "certificates", "generate", "--subject", DeskKeyRules.certificateSubject(slot), slot.slot, tmp.path], pin: pin)
         guard cert.code == 0 else {
-            throw DeskKeyRules.Refusal("\(failure("Making the certificate", cert).description) The key is in slot \(slot.slot) without a certificate, so the ssh-agent does not show it. To use the slot again: ykman --device \(serial) piv keys delete \(slot.slot) (YubiKey 5.7+), or ykman --device \(serial) piv certificates generate --subject 'CN=Agent Sign \(slot.name)' \(slot.slot) <public key>.")
+            throw DeskKeyRules.Refusal("\(failure("Making the certificate", cert).description) The key is in slot \(slot.slot) without a certificate, so the ssh-agent does not show it. To use the slot again: ykman --device \(serial) piv keys delete \(slot.slot) (YubiKey 5.7+), or ykman --device \(serial) piv certificates generate --subject 'CN=Agent Sign \(slot.name)' \(slot.slot) <public key>.",
+                                       CardText.Keys.noCertificate(slot: slot.slot, command: "ykman --device \(serial) piv keys delete \(slot.slot)"), canTryAgain: false)
         }
         return point
     }
 
+    public struct Deletion: Equatable, Sendable {
+        /// For the command line.
+        public var note: String
+        /// Why the key itself is still in the slot. nil: the slot is empty.
+        public var keyStays: String?
+    }
+
     /// Deletes the certificate and then the key in the target's slot, on the target's YubiKey
     /// only. Right before, it checks again that this YubiKey is the only one and that the slot
-    /// holds `expectedBlob`. Returns a note for the owner: on firmware before 5.7 the key cannot
-    /// be deleted and stays in the slot, hidden. Throws when nothing was deleted.
-    public static func delete(_ target: Target, expectedBlob: Data, pin: String) throws -> String {
-        guard ykman != nil else { throw DeskKeyRules.Refusal(missing) }
+    /// holds `expectedBlob`. On firmware before 5.7 the key cannot be deleted and stays in the slot,
+    /// hidden. Throws when nothing was deleted.
+    public static func delete(_ target: Target, expectedBlob: Data, pin: String) throws -> Deletion {
+        guard ykman != nil else { throw isMissing }
         let t = try self.target(target.slot, expectedBlob: expectedBlob, serial: target.serial)
         let slot = t.slot
         let cert = run(on: t.serial, ["piv", "certificates", "delete", slot.slot], pin: pin)
         let certGone = cert.code == 0 || cert.output.lowercased().contains("no certificate")
         guard certGone else { throw failure("Deleting the certificate", cert) }
         let key = run(on: t.serial, ["piv", "keys", "delete", slot.slot], pin: pin)
-        if key.code == 0 { return "Deleted the key and its certificate from YubiKey slot \(slot.slot)." }
-        if key.output.lowercased().contains("no key") { return "Deleted the certificate from slot \(slot.slot). The slot held no key." }
+        if key.code == 0 { return .init(note: "Deleted the key and its certificate from YubiKey slot \(slot.slot).") }
+        if key.output.lowercased().contains("no key") { return .init(note: "Deleted the certificate from slot \(slot.slot). The slot held no key.") }
         if DeskKeyRules.keyDeleteUnsupported(key.output) {
-            return "Deleted the certificate from slot \(slot.slot). This YubiKey cannot delete keys (that needs firmware 5.7), so the key stays in the slot. Agent Sign and the ssh-agent no longer show it."
+            return .init(note: "Deleted the certificate from slot \(slot.slot). This YubiKey cannot delete keys (that needs firmware 5.7), so the key stays in the slot. Agent Sign and the ssh-agent no longer show it.",
+                         keyStays: CardText.Keys.oldFirmware)
         }
-        return "Deleted the certificate from slot \(slot.slot), but not the key (\(DeskKeyRules.lastLine(key.output))). The key stays in the slot, hidden from the ssh-agent."
+        return .init(note: "Deleted the certificate from slot \(slot.slot), but not the key (\(DeskKeyRules.lastLine(key.output))). The key stays in the slot, hidden from the ssh-agent.",
+                     keyStays: "Agent Sign deleted its certificate, and the key stays hidden in the slot.")
     }
 }
 #endif

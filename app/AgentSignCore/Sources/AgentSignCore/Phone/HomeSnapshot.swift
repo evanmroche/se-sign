@@ -107,7 +107,7 @@ public struct RelayState: Equatable, Identifiable {
 
 extension RelayTrouble {
     /// No route to the relay answered. The other troubles are an answer that says why.
-    var isNoAnswer: Bool {
+    public var isNoAnswer: Bool {
         switch self {
         case .noAnswer, .offline, .notReached, .localNetworkBlocked, .maybeLocalNetwork: return true
         default: return false
