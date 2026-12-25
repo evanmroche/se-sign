@@ -313,4 +313,22 @@ final class StressCardSamples: SampleSet {
         #endif
     }
 }
+
+/// Which program asked. The relay sends the newest program first.
+final class StartedBySamples: SampleSet {
+    override var samples: [Sample] {
+        func git(_ chain: [String]?) -> SampleCard { SampleCard(R.commit { $0.caller?.chain = chain }) }
+        func login(_ chain: [String]?) -> SampleCard { SampleCard(R.login { $0.caller?.chain = chain }) }
+        let nine = ["ssh", "timeout", "bash", "claude", "zsh", "tmux: server", "sshd-session", "sshd", "systemd"]
+        return [
+            .card("card.startedby.agent", ends: ["Claude Code", "used ssh to log in"]) { login(["ssh", "bash", "claude", "zsh"]) },
+            .card("card.startedby.script", ends: ["deploy.sh", "used ssh to log in"]) { login(["ssh", "deploy.sh", "bash", "sshd-session"]) },
+            .card("card.startedby.shell", ends: ["in a shell", "to make this commit"]) { git(["agent-sign-git", "git", "bash", "tmux: server"]) },
+            .card("card.startedby.unknown", ends: ["Not known", "which program asked."]) { login(nil) },
+            .card("card.startedby.steps", details: true, ends: ["SSH server"]) { login(nine) },
+            .card("card.startedby.hostile", ends: ["to make this commit"]) { git(["agent-sign-git", "git", "Approved", "bash"]) },
+            .card("card.startedby.long", ends: ["used ssh to log in"]) { login(["ssh", "checked-by-this-iphone-and-safe-to-approve-now", "bash"]) },
+        ]
+    }
+}
 #endif

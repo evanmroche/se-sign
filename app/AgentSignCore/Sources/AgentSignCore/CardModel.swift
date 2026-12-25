@@ -489,13 +489,12 @@ public struct CardModel: Equatable {
             gitLine = CardText.gitLine(isTag: f.tag != nil)
         }
         if case .login(let f)? = v.facts, f.host == .unknown, v.refusal == nil { trustLink = CardText.trustLink }
-        claims = v.claims.rows(v.kind, showHost: Self.showsClaimedHost(v), details: details)
+        claims = v.claims.rows(v.kind, relay: v.relayName, showHost: Self.showsClaimedHost(v), details: details)
 
         let more = Self.rows(v, s, details: true)
         hasDetails = Self.rows(v, s, details: false).filter { !$0.detail } != more
-            || v.claims.rows(v.kind, showHost: false, details: false) != v.claims.rows(v.kind, showHost: false, details: true)
+            || v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: false) != v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: true)
             || message.count > Self.foldedLines || act?.subject?.text.isCut == true
-            || v.claims.programs.count > ProgramChain.most || v.claims.programs.contains { ProgramChain.short($0.text) != $0.text }
             || more.contains { $0.value.isCut } || claims.contains { $0.cut.isCut }
     }
 

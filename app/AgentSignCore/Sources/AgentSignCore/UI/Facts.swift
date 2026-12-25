@@ -205,7 +205,7 @@ private struct RowBody: View {
     let isOpen: Bool
     let spoken: String
     let isFocused: Bool
-    var chain: [Claim]?
+    var origin: Origin?
     let showAll: () -> Void
 
     /// A fingerprint or a hash is too wide to stand beside its label.
@@ -221,14 +221,14 @@ private struct RowBody: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let chain { ProgramChain(chain, all: isOpen) } else { drawnValue }
+                    if let origin { StartedByView(origin, whole: isOpen) } else { drawnValue }
                     if let second { NameText(second).textRole(.note) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(CopyMenu(text: value.whole))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: spoken))
-                if value.isCut, !isOpen, chain == nil {
+                if value.isCut, !isOpen, origin == nil {
                     CardLink(text: CardText.moreCharacters(value.more), isFocused: isFocused, action: showAll)
                         .padding(.top, 2)
                 }
@@ -358,11 +358,17 @@ public struct ClaimGroup: View {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 GroupHeader(CardText.claimsTitle)
                 ForEach(rows.indices, id: \.self) { i in
-                    let row = rows[i], open = isOpen(row)
-                    RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
-                            column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
-                            isOpen: open, spoken: Self.spoken(row, isOpen: open),
-                            isFocused: focused == .fold(.claim(row.label)), chain: row.chain) { showAll(row) }
+                    let row = rows[i]
+                    // The steps are there only with details on, and with them every name is whole.
+                    let open = isOpen(row) || rows.contains { $0.label == Origin.steps }
+                    if row.label == Origin.steps, let origin = row.origin {
+                        StepList(origin.programs)
+                    } else {
+                        RowBody(label: row.label, value: row.cut, mono: row.mono, color: Theme.Ink.secondary,
+                                column: Theme.rowPadding.leading + Theme.Size.labelColumn - start / scale,
+                                isOpen: open, spoken: Self.spoken(row, isOpen: open),
+                                isFocused: focused == .fold(.claim(row.label)), origin: row.origin) { showAll(row) }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -373,7 +379,7 @@ public struct ClaimGroup: View {
     }
 
     static func spoken(_ row: ClaimRow, isOpen: Bool) -> String {
-        if let chain = row.chain { return "\(CardText.spokenClaim) \(ProgramChain.spoken(chain, all: isOpen))" }
+        if let origin = row.origin { return "\(CardText.spokenClaim) \(origin.spoken)" }
         return "\(CardText.spokenClaim) \(row.label), \(isOpen ? row.value.text : row.cut.shown)"
     }
 }

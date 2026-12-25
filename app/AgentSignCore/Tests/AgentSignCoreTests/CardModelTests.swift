@@ -268,11 +268,11 @@ final class CardModelTests: XCTestCase {
         let from = CheckedRow("From", "dev on build-vm", "Signed with the key of build-vm")
         XCTAssertEqual(card(known).checked, [from, .init("Host", "web-01", "Matches the key you trust")])
         XCTAssertEqual(card(known).claims.map(\.label), ["Started by"])
-        XCTAssertEqual(card(known).claims[0].value.text, "claude, bash, ssh")
-        XCTAssertEqual(card(known).claims[0].chain?.map(\.text), ["claude", "bash", "ssh"])
+        XCTAssertEqual(card(known).claims[0].value.text, "Claude Code (claude, bash, ssh)")
+        XCTAssertEqual(card(known).claims[0].origin?.programs.map(\.text), ["claude", "bash", "ssh"])
         let open = card(known) { $0.choices.showDetails = true }
         XCTAssertEqual(open.checked.map(\.label), ["From", "Host", "Host key", "User", "Service"])
-        XCTAssertEqual(open.claims.map(\.label), ["Started by", "Command"])
+        XCTAssertEqual(open.claims.map(\.label), ["Started by", "Steps", "Command"])
         XCTAssertNil(open.trustLink)
         // An alias in the command is normal: a second line, and no notice.
         let alias = card(checks.login(pins: [fp: "web-01"]))
@@ -318,21 +318,61 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(card(checks.git(Data("hi".utf8))).from?.value.whole, "dev on build-vm")
     }
 
-    func testTheProgramChain() {
-        let names = { (n: [String]) in n.map { Claim($0)! } }
-        XCTAssertEqual(ProgramChain.pills(names(["agent", "bash", "ssh"]), all: false), ["agent", "bash", "ssh"])
-        let six = names(["a", "b", "c", "d", "e", "f"])
-        XCTAssertEqual(ProgramChain.pills(six, all: false), ["a", "b", "c", "d", "+2"])
-        XCTAssertEqual(ProgramChain.pills(six, all: true), ["a", "b", "c", "d", "e", "f"])
-        XCTAssertEqual(ProgramChain.spoken(names(["agent", "bash", "ssh"]), all: false), "Started by agent, which ran bash, which ran ssh.")
-        XCTAssertEqual(ProgramChain.spoken(six, all: false), "Started by a, which ran b, which ran c, which ran d, and 2 more.")
+    func testWhichProgramAsked() {
+        func origin(_ names: [String], _ kind: RequestKind = .commit) -> Origin {
+            Origin(names.compactMap { Claim($0) }, for: kind, relay: "build-vm")
+        }
+        // The oldest program first.
+        let cases: [([String], RequestKind, String, String)] = [
+            (["zsh", "claude", "bash", "git", "agent-sign-git"], .commit, "Claude Code", "used git to make this commit"),
+            (["zsh", "claude", "bash", "git", "agent-sign-git"], .tag, "Claude Code", "used git to make this tag"),
+            (["claude", "bash", "ssh"], .login, "Claude Code", "used ssh to log in"),
+            (["systemd", "sshd", "sshd-session", "-zsh", "tmux: server", "bash", "claude", "agent-sign-unlo"], .access, "Claude Code", "asked for SSH access"),
+            // An agent wins over a program before it.
+            (["wrapper", "codex", "ssh"], .login, "Codex", "used ssh to log in"),
+            (["bash", "deploy.sh", "make", "ssh"], .login, "deploy.sh", "used ssh to log in"),
+            (["bash", "node", "git", "agent-sign-git"], .commit, "node", "used git to make this commit"),
+            (["zsh", "sudo", "env", "timeout", "xargs", "ssh"], .login, "A person or script in a shell", "used ssh to log in"),
+            (["git", "agent-sign-git"], .commit, "A person or script", "used git to make this commit"),
+            // Only what the names say.
+            (["python3"], .login, "python3", "asked to log in"),
+            (["python3"], .commit, "python3", "asked to sign this commit"),
+            ([], .login, "Not known", "build-vm did not say which program asked."),
+            // A name that only looks like a known one stays as it is.
+            (["claude-approved", "git"], .commit, "claude-approved", "used git to make this commit"),
+            (["agent-sign-approved", "ssh"], .login, "agent-sign-approved", "used ssh to log in"),
+            (["Approved", "ssh"], .login, "Approved", "used ssh to log in"),
+        ]
+        for (names, kind, name, did) in cases {
+            let o = origin(names, kind)
+            XCTAssertEqual(o.name(whole: false), name, "\(names)")
+            XCTAssertEqual(o.did, did, "\(names)")
+        }
+        let claude = origin(["claude", "bash", "git", "agent-sign-git"])
+        XCTAssertEqual(claude.text, "Claude Code (claude, bash, git, agent-sign-git)")
+        XCTAssertEqual(claude.spoken, "started by Claude Code, which used git to make this commit.")
+        XCTAssertEqual(origin(["bash", "git"]).spoken, "started by a person or script in a shell, which used git to make this commit.")
+        XCTAssertEqual(Origin.note("agent-sign-git"), "Agent Sign’s helper for git")
+        XCTAssertNil(Origin.note("agent-sign-approved"), "not a program of ours")
+        XCTAssertNil(Origin.note("git"), "the name says it")
+        XCTAssertNil(Origin.note("node"))
+
         let long = "the-start-of-a-long-program-name-and-its-end"
-        XCTAssertEqual(ProgramChain.short(long), "the-start-of…and-its-end")
-        XCTAssertEqual(ProgramChain.short(long).count, ProgramChain.maxName)
-        XCTAssertEqual(ProgramChain.pills(names([long]), all: true), [long])
-        // The end of a cut name can be opened.
-        let v = checks.login(pins: [fp: "server"]) { $0.caller = .init(chain: [long]) }
+        XCTAssertEqual(origin([long]).name(whole: false), "the-start-of…and-its-end")
+        XCTAssertEqual(origin([long]).name(whole: true), long)
+    }
+
+    /// With details off there is no technical name. With them, every program shows.
+    func testTheStepsAreDetails() {
+        let chain = (1...20).map { "program-\($0)" }
+        let v = checks.login(pins: [fp: "server"]) { $0.caller?.chain = chain }
+        XCTAssertEqual(card(v).claims.map(\.label), ["Started by"])
         XCTAssertTrue(card(v).hasDetails)
+        let open = card(v) { $0.choices.showDetails = true }
+        XCTAssertEqual(open.claims.map(\.label), ["Started by", "Steps", "Command"])
+        XCTAssertEqual(open.claims[1].origin?.programs.map(\.text), chain.reversed())
+        let none = card(checks.login(pins: [fp: "server"]) { $0.caller = nil }) { $0.choices.showDetails = true }
+        XCTAssertEqual(none.claims.map(\.value.text), ["Not known"])
         // A relay cannot fill the card with programs.
         XCTAssertEqual(checks.login { $0.caller?.chain = Array(repeating: "x", count: 100_000) }.claims.programs.count, RelayClaims.maxPrograms)
     }

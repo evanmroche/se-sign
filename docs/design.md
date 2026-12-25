@@ -375,7 +375,7 @@ A pairing code stays usable after a `409`, and nothing changes.
 - `key`: the name of the paired key that `public_key` matches.
 - `device`: the paired device that holds the key.
 - `caller` comes from `SO_PEERCRED` and `/proc` at the time of the request. `chain` is the
-  `comm` names of the process and up to 4 parents. The card shows `user` in the row **From**, and the rest
+  `comm` names of the process and up to 8 parents. The card shows `user` in the row **From**, and the rest
   as reported details. See "The checks (the app)".
 - `binds`: every `session-bind@openssh.com` the client sent on this agent connection, in order.
   Empty for a git signature.
@@ -410,7 +410,17 @@ it. A relay that someone took over can still send another user. The user stands 
 `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, at most 32 characters, with a `$` at the end or not. With any other
 name, the row has the relay alone, and the name is a reported detail.
 
-**Started by** shows `chain` with the first program first. The card draws 4 programs, and the details all.
+**Started by** says which program asked, and under it what the program did, for example `Claude Code` and
+`used git to make this commit`. The app picks the program from `chain`, which can have up to 32 names:
+
+1. A coding agent that the app knows, anywhere in the chain. It gets its usual name.
+2. Else the first program that is not a shell, `git`, `ssh`, a helper of Agent Sign, or a part of the system
+   such as `sshd`, `sudo` or `tmux`. It shows with its own name.
+3. Else `A person or script in a shell`.
+4. With no chain, `Not known`.
+
+The details have the row **Steps** with every program, the first one first. A program can choose its own name,
+so all of this is a reported detail.
 
 The same code (`AgentSignCore`) runs the checks in the service extension (banner text), the content
 extension (card), the app (its request list), and the desk.
