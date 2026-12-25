@@ -117,7 +117,7 @@ struct ShowsEnd: ViewModifier {
     func body(content: Content) -> some View {
         content.onAppear {
             Task {
-                for _ in 0..<3 {
+                for _ in 0..<8 {
                     try? await Task.sleep(for: .milliseconds(100))
                     for case let w as UIWindowScene in UIApplication.shared.connectedScenes { w.windows.forEach(scroll) }
                 }
