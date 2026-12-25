@@ -20,7 +20,7 @@ the steps.
 - **What you approve.** The phone shows only what it checked itself. For an SSH login it verifies
   the server's `session-bind` signature and the login request. For a git signature it hashes the
   payload and compares the hash with the one it is asked to sign. Text the server could make up (the
-  calling program, the folder, the repo's remote) is labeled as the server's claim.
+  calling program, the folder, the repo's remote) stands apart, under `<relay> says (not checked)`.
 - **The link between phone and relay.** The phone pins the relay's Ed25519 key at pairing and drops
   any response the relay did not sign. A Secure Enclave transport key signs every phone call: the
   relay's ID, the method, the path, a time, a nonce, the app's version, and a hash of the body. So a
@@ -30,7 +30,7 @@ the steps.
   you run `agent-sign unpair`.
 - **Your notifications.** Apple sees a fixed text, the time, the push address, and the app's bundle ID.
   It does not see the relay's name or the request ID, once the app has given the relay a notification
-  key. The app does that when you open it.
+  key. The app does that when you turn on banners for the relay. Before that, the relay has no push address.
 - **Time limits.** The SSH server refuses new logins with a certificate after the time that you
   picked. With the session cap from `contrib/`, it also ends open sessions then. This holds for a
   target user with no root rights. See below for root.
@@ -47,22 +47,24 @@ the steps.
 - **Root on the server ends the time limit.** A session with root rights, or full sudo, can stop the
   session cap or give itself lasting access. Use a target user with fewer rights where you can.
   After a root window, check `authorized_keys`, cron, and systemd units.
-- **"One time" needs the session cap.** sshd has no single-use rule. The certificate itself allows
-  new logins for 2 minutes. The session cap on the server keeps only the first connection, and ends
+- **Access for 2 minutes is not a single login.** sshd has no single-use rule. The certificate itself
+  allows new logins for 2 minutes. The session cap on the server keeps only the first connection, and ends
   it after 15 minutes by default. It runs every minute, so another connection can live until its
   next run. The cap ends the SSH connection. A command that runs without a terminal can go on.
 - **A git card shows the commit, not the diff.** Before approving a commit that changes something
   sensitive (an access policy, for example), read the diff on a trusted screen.
 - **A release subject is special.** Approve a commit that starts with `Agent Sign release: ` only when
-  you mean to release Agent Sign. Your updaters install it. The remote is not trusted: whoever controls
-  it can hold updates back, or offer any newer release that you signed.
-- **A suggested host name is a claim.** For an unknown host, **Trust as "…"** can suggest the name
-  in the ssh command that the relay's machine reports. Compare the fingerprint first.
+  you mean to release Agent Sign. The card has a switch for it, because your updaters install it. The
+  remote is not trusted: whoever controls it can hold updates back, or offer any newer release that you
+  signed.
+- **The name of a trusted host is yours.** To trust a host key, you type its name in the app or on the
+  Mac. The name in the ssh command is only a claim of the relay's machine. The Mac fills in a name only
+  from its own `known_hosts`. Compare the fingerprint first.
 - **A host certificate counts as its key only.** Agent Sign checks the key in it. It does not check who
   signed the certificate, its names, or its dates.
 - **Some logins do not name the host in the signature.** This is so for servers without
   `publickey-hostbound` (OpenSSH before 8.9, GitLab.com, Bitbucket). The card shows a **Host check**
-  warning.
+  row. It warns when earlier logins to the same host key did name it.
 - **The YubiKey keys sign both kinds.** `yk-git` and `yk-login` can each sign a login or a commit.
   The card shows which one it is. Authorize each key only where you want it. The keys of the iPhone
   and the Mac's Secure Enclave sign one kind only.
