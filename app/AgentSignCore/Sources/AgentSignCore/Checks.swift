@@ -318,18 +318,10 @@ public protocol RequestCheck {
     func check(_ review: inout Review, request: SignRequest, data: Data, context: CheckContext)
     /// Times the owner can pick on the card, in seconds. Empty: no choice.
     var durations: [Int] { get }
-    /// What Approve sends as `signature`. Runs after Face ID would be shown, off the main thread.
-    func answer(request: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data
 }
 
 public extension RequestCheck {
     var durations: [Int] { [] }
-
-    /// The default answer: an SSH signature over `data` with the method's key.
-    func answer(request: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data {
-        guard let key = PhoneKey(name: keyName) else { throw KeyError("No key for \(keyName)") }
-        return try Keys.sshSign(key, data)
-    }
 }
 
 public enum Checks {

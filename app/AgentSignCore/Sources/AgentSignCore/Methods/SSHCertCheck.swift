@@ -42,15 +42,6 @@ public struct SSHCertCheck: RequestCheck {
         review.status = .approvable
     }
 
-    public func answer(request r: SignRequest, data: Data, relay: Relay, duration: Int?) throws -> Data {
-        guard let key = PhoneKey(name: keyName), let ca = Keys.publicKeyBlob(key) else {
-            throw KeyError("The SSH access key \(keyName) is missing.")
-        }
-        return try certificate(request: r, data: data, relayName: relay.name, duration: duration, caKey: ca) { tbs in
-            try SSHSignature.ecdsaP256Blob(der: try Keys.signDER(key, tbs))
-        }
-    }
-
     /// Builds the certificate for `duration` seconds. `sign` returns an SSH signature blob over
     /// the bytes it gets, made with the CA key `caKey`.
     public func certificate(request r: SignRequest, data: Data, relayName: String, duration: Int?, caKey: Data,
