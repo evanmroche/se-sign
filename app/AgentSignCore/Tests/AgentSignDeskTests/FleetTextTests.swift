@@ -73,7 +73,7 @@ final class FleetTextTests: XCTestCase {
         expect(.left, .gray, "Update 1.5.0: 3 of 4 done", "The iPhone is left. It updates when you connect or unlock it.")
         (f.automatic, f.started) = (false, false)
         f.parts[2] = part(.mac, .needsYou, .behind)
-        expect(.available, .plain, "Update 1.5.0 is ready", "Signed by a key you trust. 2 parts to update.", "Update everything")
+        expect(.available, .plain, "Update 1.5.0 is available", "Signed by a key you trust. 2 parts to update.", "Update everything")
         f.parts[2] = part(.mac)
         f.parts[3] = part(.phone, .needsYou, .behind)
         expect(.behind, .gray, "1 part is behind", "The newest release is 1.5.0.", "Update everything")
@@ -166,7 +166,7 @@ final class FleetTextTests: XCTestCase {
             (.unchecked, .desk, .waiting, false, "Not checked", .gray),
             (.queued, .macRelay, .waiting, false, "Waits for another step on this Mac", .gray),
             (.noRelay, .desk, .waiting, false, "Waits until a relay answers", .gray),
-            (.behind, .relay, .needsYou, false, "Behind", .gray),
+            (.behind, .relay, .needsYou, false, "Installs in a few minutes", .gray),
             (.asked, .relay, .updating, false, "Asked to check for the update", .busy),
             (.checking, .relay, .updating, false, "Checking the release, step 1 of 4", .busy),
             (.building, .relay, .updating, false, "Building, step 2 of 4", .busy),
@@ -419,6 +419,44 @@ final class FleetTextTests: XCTestCase {
         XCTAssertEqual(FleetText.automatic(fleet { $0.phone = .init(testFlight: true, usesPassword: true) }), "The iPhone app still waits for your login password.")
     }
 
+    /// A click installs at once only what is built and checked.
+    func testWhenAnUpdateIsReady() {
+        func made(_ change: (inout FleetSnapshot) -> Void = { _ in }) -> FleetSnapshot {
+            fleet(part(.relay, .needsYou, .behind), part(.mac, .needsYou, .behind), part(.phone, .needsYou, .behind)) { f in
+                (f.started, f.automatic, f.hasPrepared) = (false, false, true)
+                change(&f)
+            }
+        }
+        let ready = made()
+        XCTAssertEqual(ready.readyUpdate, "1.5.0")
+        XCTAssertEqual(line(ready).title, "Update 1.5.0 is ready")
+        XCTAssertEqual(ready.parts.map { FleetText.row($0, in: ready, time).state }, ["Installs in a few minutes", "Up to date", "Ready to install", "Installs in a few minutes"])
+        let early = made { ($0.hasPrepared, $0.isPreparing) = (false, true) }
+        XCTAssertNil(early.readyUpdate)
+        XCTAssertEqual(line(early).title, "Update 1.5.0 is available")
+        XCTAssertEqual(line(early).button, .updateAll, "the owner need not wait")
+        XCTAssertEqual(FleetText.row(early.parts[2], in: early, time).state, "Gets ready to install")
+        for (why, change) in [("not checked", { $0.checked = false }), ("refused", { $0.release = .refused }), ("rewritten", { $0.release = .rewritten }), ("it runs", { $0.started = true }),
+                              ("no release", { $0.target = nil })] as [(String, (inout FleetSnapshot) -> Void)] { XCTAssertNil(made(change).readyUpdate, why) }
+        XCTAssertNil(fleet { $0.started = false; $0.hasPrepared = true }.readyUpdate, "it is installed")
+        XCTAssertEqual(fleet(part(.relay, .needsYou, .behind)) { $0.started = false }.readyUpdate, "1.5.0", "this Mac has nothing to prepare")
+        XCTAssertEqual(line(fleet { $0.release = .checkFailed(next: nil); $0.checksByItself = false }).sentence, "Click Check now to try again.")
+    }
+
+    func testTheTwoSwitches() throws {
+        let suite = "agent-sign-checks-test", d = try XCTUnwrap(UserDefaults(suiteName: suite))
+        d.removePersistentDomain(forName: suite)
+        defer { d.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(DeskSettings.checks(d))
+        XCTAssertFalse(DeskSettings.installs(d))
+        d.set(true, forKey: DeskSettings.autoKey)
+        XCTAssertTrue(DeskSettings.installs(d))
+        DeskSettings.setChecks(false, d)
+        XCTAssertFalse(DeskSettings.checks(d) || DeskSettings.installs(d))
+        DeskSettings.setChecks(true, d)
+        XCTAssertFalse(DeskSettings.installs(d), "it does not come back by itself")
+    }
+
     // MARK: Other places
 
     func testTheOverviewAndTheMenu() {
@@ -443,7 +481,7 @@ final class FleetTextTests: XCTestCase {
         let off = fleet(part(.relay, .needsYou, .off))
         XCTAssertEqual(menu(off), [.item(.init(title: "Update 1.5.0: 3 of 4 done", second: "vm needs you: turn updates on there, once.", mark: .status(.notice), action: .open(.part("rk1"))))])
         let ready = fleet(part(.mac, .needsYou, .behind)) { $0.started = false }
-        XCTAssertEqual(menu(ready), [.header("Update 1.5.0 is ready"), .item(.init(title: "Update everything", action: .updateAll))])
+        XCTAssertEqual(menu(ready), [.header("Update 1.5.0 is available"), .item(.init(title: "Update everything", action: .updateAll))])
         let n = DeskNavigation()
         n.go(.part("rk1"))
         XCTAssertEqual(n.tab, .updates)

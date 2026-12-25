@@ -160,7 +160,9 @@ struct SettingsView: View {
     var body: some View {
         Form {
             switch tab {
-            case .general: GeneralSettings(desk: model.snapshot, actions: model.actions, shortcutTaken: shortcut.taken, open: open)
+            case .general:
+                GeneralSettings(desk: model.snapshot, actions: model.actions, shortcutTaken: shortcut.taken, open: open)
+                UpdateSettings(fleet: model.snapshot.fleet, actions: model.actions)
             case .yubiKey: YubiKeySettings(yubiKey: model.snapshot.yubiKey, actions: model.actions)
             case .phone: PhoneSettings(phone: model.snapshot.fleet.phone, actions: model.actions, sheets: sheets)
             }

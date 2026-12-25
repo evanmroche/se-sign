@@ -128,6 +128,7 @@ public enum FleetText {
             return Line(kind: .stopped, tone: .notice, title: "Update \(version) stopped",
                         sentence: "No relay answers. Start one, or connect this Mac to its network.")
         case .checkFailed(let next):
+            if !f.checksByItself { return Line(kind: .checkFailed, tone: .notice, title: "Could not check for updates", sentence: "Click Check now to try again.") }
             return Line(kind: .checkFailed, tone: .gray, title: "Could not check for updates",
                         sentence: at("Agent Sign tries again", next, time).ifEmpty("Agent Sign tries again by itself.").trimmingCharacters(in: .whitespaces))
         default: break
@@ -163,7 +164,7 @@ public enum FleetText {
                 return Line(kind: .behind, tone: .gray, title: behind.count == 1 ? "1 part is behind" : "\(behind.count) parts are behind",
                             sentence: "The newest release is \(version).", button: .updateAll, part: behind[0].id)
             }
-            return Line(kind: .available, tone: .plain, title: "Update \(version) is ready",
+            return Line(kind: .available, tone: .plain, title: "Update \(version) is \(f.readyUpdate == nil ? "available" : "ready")",
                         sentence: "Signed by a key you trust. \(open.count == 1 ? "1 part" : "\(open.count) parts") to update.", button: .updateAll)
         }
 
@@ -293,7 +294,12 @@ public enum FleetText {
         case .unchanged: return Row(.ok, "Up to date. \(New) changed nothing here.")
         case .behind:
             if p.kind == .mac, ReleaseVersion(p.version).map({ $0.commit == nil }) ?? false { return Row(.gray, "Your own build. A release replaces it.") }
-            return Row(.gray, "Behind")
+            switch p.kind {
+            case .mac where f.hasPrepared, .phone where p.hasCopy: return Row(.gray, "Ready to install")
+            case .mac where f.isPreparing: return Row(.busy, "Gets ready to install")
+            // The relays build on their own machine.
+            case .relay, .macRelay, .mac, .phone: return Row(.gray, "Installs in a few minutes")
+            }
         case .queued: return Row(.gray, "Waits for \(waitsFor(p, f))")
         case .noRelease: return Row(.gray, "No release to compare with yet", f.canUpdate ? "Click Check now." : nil)
         case .unchecked: return Row(.gray, "Not checked")

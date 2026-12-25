@@ -346,8 +346,11 @@ source. There are no release downloads.
 
 - The desk checks 60 seconds after it starts, then every 6 hours. After a failed check it tries again
   after 5 minutes, then twice as long each time, up to 6 hours.
-- **Install updates automatically** is off by default. Turn it on under **Updates** in the window. When it is
-  off, the desk checks and shows what is behind, but installs nothing by itself.
+- **Check for updates automatically** is on by default. When it is off, only a click contacts the source.
+- **Install updates automatically** is off by default. Both switches are in the settings, under **General**.
+- The desk builds its own next version in advance, at a low priority. It does this on power, or with more
+  than 30% battery, and it does not start while a request waits. The click then only replaces the app. "The prepared
+  version of the desk" in [../docs/design.md](../docs/design.md) has the rules.
 - **Check now** works with the setting on or off. **Update everything** shows when a part is behind. It
   updates every part, the relays first.
 - When the desk restarts itself, an open window comes back on the page **Updates**.
@@ -367,6 +370,7 @@ These files are in `~/.config/agent-sign/desk/`:
 | `update-requests` | What the command line asked. The desk takes it and removes it. |
 | `update-script` | It exists only while a script of an update runs |
 | `iphone/` | A built iPhone app that waits |
+| `staged.json` | The prepared version of the desk: its folder, its commit, and its hash |
 | `phone-delivery.json` | How the iPhone gets a new version |
 | `upload-key.sealed`, `upload-key.wrap` | The sealed upload key. Only this Mac can open it. |
 
@@ -374,7 +378,8 @@ These files are in `~/.config/agent-sign/desk/`:
 
 1. It builds the commit from a clean extract (`git archive`), not from your working tree.
 2. It checks the bundle ID, the commit in the app, and the code signature. It starts the new app
-   once with `list` in an empty folder.
+   once with `list` in an empty folder. Directly before the swap, it checks that the bundle did not
+   change after its build.
 3. It waits until no request is at work, no card is open, and no key change runs. It keeps a
    finished build for the next try.
 4. It swaps the app, writes the new commit to `source.json`, and restarts the LaunchAgent. When it

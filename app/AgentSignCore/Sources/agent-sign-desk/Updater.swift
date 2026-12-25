@@ -3,6 +3,7 @@ import AgentSignCore
 import AgentSignDeskUI
 #if os(macOS)
 import AppKit
+import CryptoKit
 #endif
 
 /// The pure parts of the updater: source.json, commits, branches, and what a check found.
@@ -585,7 +586,8 @@ enum UpdateWorker {
 
     /// Runs `<tree>/install.sh --mac --stage <stage> --commit <commit>` in its own process
     /// group. The full commit goes in AgentSignCommit. Returns the staged app.
-    static func build(tree: URL, stage: URL, commit: String) throws -> URL {
+    /// `inBackground`: nobody waits for it, so it gets what the Mac does not need.
+    static func build(tree: URL, stage: URL, commit: String, inBackground: Bool = false) throws -> URL {
         let fm = FileManager.default
         if fm.fileExists(atPath: stage.path) { try fm.removeItem(at: stage) }
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -594,9 +596,11 @@ enum UpdateWorker {
         guard rv?.isRegularFile == true, rv?.isSymbolicLink != true else { throw UpdateError("the commit has no install.sh") }
         log("building: install.sh --mac --stage \(stage.path) --commit \(commit)")
         fflush(stdout)
-        let r = spawn(script.path, ["--mac", "--stage", stage.path, "--commit", commit],
-                      env: cleanEnv(agent: false), cwd: tree.path, timeout: buildTimeout, echo: true)
-        if r.timedOut { throw UpdateError("the build took more than 30 minutes") }
+        let command = [script.path, "--mac", "--stage", stage.path, "--commit", commit]
+        let all = inBackground ? ["/usr/sbin/taskpolicy", "-b"] + command : command
+        let time = inBackground ? 4 * buildTimeout : buildTimeout
+        let r = spawn(all[0], Array(all.dropFirst()), env: cleanEnv(agent: false), cwd: tree.path, timeout: time, echo: true)
+        if r.timedOut { throw UpdateError("the build took more than \(Int(time / 60)) minutes") }
         guard r.status == 0 else {
             throw UpdateError("the build failed (\(r.status)): see the log")
         }
@@ -631,16 +635,52 @@ enum UpdateWorker {
         return bin
     }
 
-    /// Before the swap: the staged app has a valid code signature, and it starts. A rollback runs
-    /// in the new app, so an app that cannot start could not roll back. `list` reads the state
-    /// and prints it. The state folder is an empty temporary one, never the owner's.
-    static func selfCheck(_ app: URL, commit: String, codesign: String = "/usr/bin/codesign") throws {
-        let bin = try checkBundle(app, commit: commit)
+    /// The tool that checks a code signature. Only a test changes it.
+    static var codesign = "/usr/bin/codesign"
+
+    static func checkSignature(_ app: URL, codesign: String = UpdateWorker.codesign) throws {
         let c = run(codesign, ["--verify", "--strict", app.path], env: cleanEnv(agent: false))
         guard c.status == 0 else {
             log("codesign (\(c.status)): \(c.output)")
             throw UpdateError("the new app has no valid code signature")
         }
+    }
+
+    /// The SHA-256 of a whole bundle: each path below it with its type, its mode, and its content or link
+    /// target. Each field has its length before it, so no two bundles give the same bytes.
+    static func bundleHash(_ app: URL) throws -> String {
+        var h = SHA256()
+        func add(_ d: Data) {
+            withUnsafeBytes(of: UInt64(d.count).bigEndian) { h.update(bufferPointer: $0) }
+            h.update(data: d)
+        }
+        func walk(_ url: URL, _ path: String) throws {
+            var s = stat()
+            guard lstat(url.path, &s) == 0 else { throw UpdateError("cannot read \(path) of the new app: \(String(cString: strerror(errno)))") }
+            add(Data(path.utf8))
+            add(Data("\(s.st_mode)".utf8))
+            switch s.st_mode & S_IFMT {
+            case S_IFDIR:
+                for n in try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() { try walk(url.appendingPathComponent(n), "\(path)/\(n)") }
+            case S_IFLNK: add(Data(try FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8))
+            case S_IFREG: add(Data(try FleetSteps.hash(url).utf8))
+            default: throw UpdateError("\(path) of the new app is no plain file")
+            }
+        }
+        try walk(app, "")
+        return Data(h.finalize()).hex
+    }
+
+    static func checkHash(_ app: URL, _ hash: String) throws {
+        guard try bundleHash(app) == hash else { throw UpdateError("the new app changed after its build") }
+    }
+
+    /// Before the swap: the staged app has a valid code signature, and it starts. A rollback runs
+    /// in the new app, so an app that cannot start could not roll back. `list` reads the state
+    /// and prints it. The state folder is an empty temporary one, never the owner's.
+    static func selfCheck(_ app: URL, commit: String, codesign: String = UpdateWorker.codesign) throws {
+        let bin = try checkBundle(app, commit: commit)
+        try checkSignature(app, codesign: codesign)
         let state = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-sign-desk-selfcheck-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: state) }
@@ -762,6 +802,8 @@ enum UpdateWorker {
     struct Staged: Codable {
         var dir: String
         var commit: String
+        /// `bundleHash` of the app, from right after its build. A file without it is from an older desk.
+        var hash: String
     }
 
     /// A new stage folder name next to the installed app, unique to this attempt.
@@ -779,17 +821,17 @@ enum UpdateWorker {
     }
 
     /// The marker, when it names a stage folder next to the installed app.
-    static func readMarker(next installed: URL) -> (dir: URL, commit: String)? {
+    static func readMarker(next installed: URL) -> (dir: URL, commit: String, hash: String)? {
         guard let data = try? Data(contentsOf: markerURL),
               let m = try? JSONDecoder().decode(Staged.self, from: data), UpdateLogic.isCommit(m.commit)
         else { return nil }
         let dir = URL(fileURLWithPath: m.dir, isDirectory: true)
         guard isStage(dir, next: installed) else { return nil }
-        return (dir, m.commit)
+        return (dir, m.commit, m.hash)
     }
 
-    static func writeMarker(stage: URL, commit: String) throws {
-        let data = try JSONEncoder().encode(Staged(dir: stage.path, commit: commit))
+    static func writeMarker(stage: URL, commit: String, hash: String) throws {
+        let data = try JSONEncoder().encode(Staged(dir: stage.path, commit: commit, hash: hash))
         try data.write(to: markerURL, options: .atomic)
     }
 
@@ -798,9 +840,9 @@ enum UpdateWorker {
         if fm.fileExists(atPath: markerURL.path) { try? fm.removeItem(at: markerURL) }
     }
 
-    /// The staged build of `commit`, when the marker names it and it passes checkBundle. Else
-    /// it deletes the staged build that the marker names, and the marker.
-    static func stagedBuild(next installed: URL, commit: String) -> (stage: URL, app: URL)? {
+    /// The staged build of `commit`, when the marker names it, it is still the app of that build, and its
+    /// code signature is good. Else it deletes the staged build that the marker names, and the marker.
+    static func stagedBuild(next installed: URL, commit: String) -> (stage: URL, app: URL, hash: String)? {
         guard let m = readMarker(next: installed) else {
             removeMarker()
             return nil
@@ -809,7 +851,9 @@ enum UpdateWorker {
         if m.commit == commit {
             do {
                 try checkBundle(app, commit: commit)
-                return (m.dir, app)
+                try checkHash(app, m.hash)
+                try checkSignature(app)
+                return (m.dir, app, m.hash)
             } catch {
                 log("the staged build of \(commit) is not usable: \(UpdateError.text(error))")
             }
@@ -818,6 +862,44 @@ enum UpdateWorker {
         try? FileManager.default.removeItem(at: m.dir)
         return nil
     }
+
+    /// Deletes the staged build that the marker names: there is nothing to install.
+    static func dropStaged(next installed: URL) {
+        if let m = readMarker(next: installed) {
+            log("deleted the prepared version \(UpdateLogic.short(m.commit)): it is not needed")
+            try? FileManager.default.removeItem(at: m.dir)
+        }
+        removeMarker()
+    }
+
+    /// Builds `commit` for a later install: the checks and the steps of an install, without the swap. A
+    /// good build that is there already stays. The marker comes last, so a build that stopped in the
+    /// middle is never used.
+    static func prepare(_ s: UpdateLogic.Source, stamped: String?, commit: String, next installed: URL) throws {
+        _ = try trusted(s, stamped: stamped, commit: commit)
+        if stagedBuild(next: installed, commit: commit) != nil { return }
+        let fm = FileManager.default, stage = newStage(next: installed)
+        let work = fm.temporaryDirectory.appendingPathComponent("agent-sign-desk-prepare-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: work) }
+        do {
+            try fm.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let tree = work.appendingPathComponent("tree", isDirectory: true)
+            try extract(s, commit: commit, into: tree)
+            let app = try build(tree: tree, stage: stage, commit: commit, inBackground: true)
+            // The hash first: the self-check starts the app.
+            let hash = try bundleHash(app)
+            try selfCheck(app, commit: commit)
+            try checkHash(app, hash)
+            try writeMarker(stage: stage, commit: commit, hash: hash)
+        } catch {
+            try? fm.removeItem(at: stage)
+            throw error
+        }
+        log("prepared \(commit) in \(stage.path)")
+    }
+
+    /// The charge, when this Mac runs on its battery.
+    static func battery() -> Int? { FleetPlan.battery(run("/usr/bin/pmset", ["-g", "batt"]).output) }
 
     /// At start: deletes the stage folders next to the app, except the one that the marker names.
     static func cleanStages(next installed: URL) {
@@ -855,9 +937,13 @@ enum UpdateWorker {
     /// take it, it swaps back. `proven`: the running version reached a relay. An unproven version
     /// does not replace the previous app that an earlier update kept: that one is the last known
     /// good app, and a rollback must bring it back.
-    static func replace(_ installed: URL, with app: URL, base: UpdateLogic.Source, commit: String, proven: Bool) throws {
+    ///
+    /// `hash`: of the app right after its build. The app can have waited for hours, so it counts now. Only a
+    /// test leaves it out.
+    static func replace(_ installed: URL, with app: URL, base: UpdateLogic.Source, commit: String, proven: Bool, hash: String? = nil) throws {
         let fm = FileManager.default
         try checkBundle(app, commit: commit)
+        if let hash { try checkHash(app, hash) }
         // Without previous-commit, the previous app is only a leftover: a good poll deletes that
         // file first, then the app.
         let keep = !proven && fm.fileExists(atPath: previousURL(for: installed).path)
@@ -1098,6 +1184,16 @@ final class Updater: ObservableObject {
     @Published private(set) var unavailableReason: String?
     /// The newest release that a check trusted. The other parts get it too.
     @Published private(set) var target: FleetPlan.Target?
+    /// The commit whose app is built and waits for the owner's click. And: a build for that runs.
+    @Published private(set) var prepared: String?
+    @Published private(set) var isPreparing = false
+    private var preparation: Task<Void, Never>?
+    private var prepareFailures = 0
+    private var nextPrepare = Date.distantPast
+    /// For tests: the battery, what happens in place of a restart, and the settings.
+    var battery: @Sendable () -> Int? = { UpdateWorker.battery() }
+    var restartApp: ((URL) -> Void)?
+    var checksByItself: () -> Bool = { DeskSettings.checks() }
     /// "Install and restart": the update of every part, the relays first. nil: only this app.
     var updateAll: (() -> Void)?
     /// A check of this process ended, and the last one that ended did not refuse the branch. An older
@@ -1231,7 +1327,7 @@ final class Updater: ObservableObject {
     /// Starts the timer: the first automatic check 60 s after start, then every 6 h.
     func start() {
         guard loop == nil else { return }
-        let auto = UserDefaults.standard.bool(forKey: DeskSettings.autoKey) ? "on" : "off"
+        let auto = DeskSettings.installs() ? "on" : "off"
         log(unavailableReason ?? "commit \(runningCommit ?? "?"), automatic updates \(auto)")
         watchForExit()
         finishInstall()
@@ -1281,10 +1377,17 @@ final class Updater: ObservableObject {
         }
     }
 
-    private func tick() async {
+    #if DEBUG
+    /// For tests: the next automatic check is due.
+    func checkNowForTests() { nextAuto = .distantPast }
+    #endif
+
+    /// Each 30 s. With the checks off, it contacts nothing.
+    func tick() async {
         // install.sh can write source.json and the pinned signers after this process started.
         if !busy { reload() }
-        guard canUpdate, installedCommit == nil, !busy, Date() >= nextAuto else { return }
+        defer { startPreparation() }
+        guard canUpdate, installedCommit == nil, !busy, checksByItself(), Date() >= nextAuto else { return }
         // With automatic updates off, too: the desk says what is behind. `FleetState` installs.
         nextAuto = Date().addingTimeInterval(Self.checkInterval)
         await check(automatic: true)
@@ -1325,6 +1428,11 @@ final class Updater: ObservableObject {
                 return nil
             }
             // The release changes only other parts: there is nothing to install here.
+            if !(found.candidate && standing != .current), preparation == nil {
+                prepared = nil
+                let installed = installed
+                await Task.detached { UpdateWorker.dropStaged(next: installed) }.value
+            }
             if found.candidate, standing != .current {
                 log("commit \(found.newest) is available")
                 phase = .available(found.newest)
@@ -1349,6 +1457,48 @@ final class Updater: ObservableObject {
         return nil
     }
 
+    // MARK: The prepared version
+
+    /// Starts to prepare the version that the last check offered, when this is a good moment.
+    private func startPreparation() {
+        guard preparation == nil, case .available(let commit) = phase, commit != prepared, Date() >= nextPrepare else { return }
+        Task { await prepare() }
+    }
+
+    /// Builds the version that the last check offered. The click then only replaces the app.
+    func prepare() async {
+        if let preparation { return await preparation.value }
+        guard canUpdate, checked, installedCommit == nil, let src = source, case .available(let commit) = phase, commit == target?.commit, commit != prepared,
+              // It crashed here before. Only the owner's click tries it again.
+              commit != crashedBefore else { return }
+        // A request comes first.
+        guard PollGate.shared.isIdle else { return }
+        let mark = stamped, installed = installed, battery = battery, before = cleanup
+        let work = Task { @MainActor in
+            await before?.value
+            if let charge = await Task.detached(operation: { battery() }).value, charge <= FleetPlan.minBattery { return }
+            isPreparing = true
+            // Another version that waited is not the newest one any more.
+            prepared = nil
+            let failure = await Task.detached { () -> Error? in
+                do { try UpdateWorker.prepare(src, stamped: mark, commit: commit, next: installed) } catch { return error }
+                return nil
+            }.value
+            isPreparing = false
+            if let failure {
+                prepareFailures += 1
+                nextPrepare = Date().addingTimeInterval(UpdateLogic.retryDelay(failures: prepareFailures))
+                log("cannot prepare \(UpdateLogic.short(commit)): \(UpdateError.text(failure))")
+            } else {
+                prepareFailures = 0
+                prepared = commit
+            }
+        }
+        preparation = work
+        await work.value
+        preparation = nil
+    }
+
     /// The owner's "Install and restart".
     func install(_ commit: String) async {
         if let updateAll { updateAll() } else { await installDesk(commit) }
@@ -1370,6 +1520,12 @@ final class Updater: ObservableObject {
         // Busy before the first await, so a second click does not start a second install.
         phase = .installing("preparing")
         await cleanup?.value
+        // The build that runs can be this one.
+        if let preparation {
+            began(.building)
+            await preparation.value
+        }
+        prepared = nil
         var stage = UpdateWorker.newStage(next: installed)
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-sign-desk-update-\(UUID().uuidString)", isDirectory: true)
@@ -1381,12 +1537,11 @@ final class Updater: ObservableObject {
             log("installing \(commit) into \(installed.path)")
             phase = .installing("checking commit \(short)")
             let base = try await Task.detached { try UpdateWorker.trusted(src, stamped: mark, commit: commit) }.value
-            let app: URL
+            let app: URL, hash: String
             if let staged = await Task.detached(operation: { UpdateWorker.stagedBuild(next: installed, commit: commit) }).value {
                 // An earlier attempt built this commit, then waited for an approval card.
                 log("using the staged build of \(commit) in \(staged.stage.path)")
-                stage = staged.stage
-                app = staged.app
+                (stage, app, hash) = staged
             } else {
                 phase = .installing("extracting commit \(short)")
                 began(.unpacking)
@@ -1397,11 +1552,12 @@ final class Updater: ObservableObject {
                 phase = .installing("building commit \(short), this takes minutes")
                 began(.building)
                 let target = stage
-                app = try await Task.detached { () throws -> URL in
+                (app, hash) = try await Task.detached { () throws -> (URL, String) in
                     let app = try UpdateWorker.build(tree: tree, stage: target, commit: commit)
                     try UpdateWorker.checkBundle(app, commit: commit)
-                    try UpdateWorker.writeMarker(stage: target, commit: commit)
-                    return app
+                    let hash = try UpdateWorker.bundleHash(app)
+                    try UpdateWorker.writeMarker(stage: target, commit: commit, hash: hash)
+                    return (app, hash)
                 }.value
             }
             phase = .installing("testing the new app")
@@ -1418,7 +1574,7 @@ final class Updater: ObservableObject {
             do {
                 let proven = sawGoodPoll
                 try await Task.detached {
-                    try UpdateWorker.replace(installed, with: app, base: base, commit: commit, proven: proven)
+                    try UpdateWorker.replace(installed, with: app, base: base, commit: commit, proven: proven, hash: hash)
                 }.value
             } catch {
                 PollGate.shared.release()
@@ -1520,6 +1676,7 @@ final class Updater: ObservableObject {
     /// the new app after this copy quits.
     private func restart(_ app: URL) {
         willRestart?()
+        if let restartApp { return restartApp(app) }
         let target = "gui/\(getuid())/\(UpdateWorker.bundleID)"
         let printed = UpdateWorker.run("/bin/launchctl", ["print", target])
         let loaded = printed.status == 0

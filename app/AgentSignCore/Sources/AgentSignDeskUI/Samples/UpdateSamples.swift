@@ -81,17 +81,16 @@ final class UpdateSamples: SampleSet {
 
     private var update: [Sample] {
         var ready = Fleet.sample(behind: true), one = Fleet.sample(automatic: false), waiting = Self.running, done = Fleet.sample()
-        ready.release = .available
-        // The moment before the first part starts.
+        (ready.automatic, ready.started, ready.hasPrepared) = (false, false, true)
         one.parts[0] = Fleet.sample(behind: true).parts[0]
         waiting.parts[1] = Fleet.sample().parts[1]
         (waiting.parts[2].state, waiting.parts[2].phase) = (.waiting, .request)
         (done.doneAt, done.doneParts, done.parts[3].version, done.parts[3].phase) = (Self.now - 540, 3, "1.3.2+\(Fleet.sampleOld)", .unchanged)
         done.parts[3].updated = Self.now - 30 * 86_400
-        var off = ready
-        (off.automatic, off.started) = (false, false)
+        var early = ready
+        (early.hasPrepared, early.isPreparing) = (false, true)
         return [
-            page("update.available", ready, ends: ["4 parts to update."]), page("update.autooff", off, ends: ["4 parts to update."]),
+            page("update.available", ready, ends: ["Ready to install"]), page("update.preparing", early, ends: ["Gets ready to install"]),
             page("update.behind", one, ends: ["newest release is 1.4.0."]), page("update.running", Self.running, ends: ["1 of 4 done"]),
             page("update.waiting", waiting, ends: ["for your answer."]), page("update.done", done, ends: ["9:32"]),
             page("update.doneleft", Self.left, ends: ["connect or unlock it."]),

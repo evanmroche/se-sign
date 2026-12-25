@@ -4,7 +4,7 @@ import AppKit
 import SwiftUI
 
 /// Is every part on the same release, and if not, is there one step for the owner? One line for the whole
-/// system, one row for each part, and the switch. `FleetText` has the words.
+/// system, and one row for each part. `FleetText` has the words. The switches are in the settings.
 struct UpdatesPage: View {
     @EnvironmentObject private var navigation: DeskNavigation
     @Environment(\.now) private var now
@@ -28,7 +28,6 @@ struct UpdatesPage: View {
                     }
                 }
                 if !fleet.otherDevices.isEmpty { otherDevices }
-                DeskGroup { automatic }
             } action: {
                 Button("Check now") { actions.check() }
                     .keyboardShortcut("r")
@@ -59,20 +58,6 @@ struct UpdatesPage: View {
                 .accessibilityElement(children: .combine)
             }
         }
-    }
-
-    private var automatic: some View {
-        Toggle(isOn: Binding { fleet.automatic } set: { actions.setAutomatic($0) }) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Install updates automatically").textRole(.row)
-                if let text = FleetText.automatic(fleet) { NameText(text).textRole(.note) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .toggleStyle(.switch)
-        .tint(Theme.Switch.on)
-        .disabled(!fleet.canUpdate)
-        .padding(Theme.rowPadding)
     }
 
     private func run(_ b: FleetButton, _ part: PartSnapshot?) {

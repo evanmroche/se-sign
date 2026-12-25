@@ -104,7 +104,10 @@ final class UpdateWorkerTests: XCTestCase {
     }
 
     /// `home` stays in the deleted folder: a later call cannot reach the real one.
-    override func tearDown() { try? fm.removeItem(at: dir) }
+    override func tearDown() {
+        UpdateWorker.codesign = "/usr/bin/codesign"
+        try? fm.removeItem(at: dir)
+    }
 
     // MARK: Helpers
 
@@ -377,7 +380,7 @@ final class UpdateWorkerTests: XCTestCase {
         let base = try UpdateWorker.trusted(s, stamped: ids[0], commit: ids[1])
         let tree = dir.appendingPathComponent("tree"), stage = UpdateWorker.newStage(next: installed)
         try UpdateWorker.extract(base, commit: ids[1], into: tree)
-        let app = try UpdateWorker.build(tree: tree, stage: stage, commit: ids[1])
+        let app = try UpdateWorker.build(tree: tree, stage: stage, commit: ids[1], inBackground: true), hash = try UpdateWorker.bundleHash(app)
         try UpdateWorker.selfCheck(app, commit: ids[1])
         XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.home.appendingPathComponent("Library/LaunchAgents").path))
         XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.home.appendingPathComponent("Applications").path))
@@ -388,7 +391,7 @@ final class UpdateWorkerTests: XCTestCase {
         try Data("x".utf8).write(to: bad.appendingPathComponent("Contents/Resources/MenuBarIcon.png"))
         XCTAssertThrowsError(try UpdateWorker.selfCheck(bad, commit: ids[1])) { XCTAssertTrue("\($0)".contains("code signature"), "\($0)") }
 
-        try UpdateWorker.replace(installed, with: app, base: base, commit: ids[1], proven: true)
+        try UpdateWorker.replace(installed, with: app, base: base, commit: ids[1], proven: true, hash: hash)
         XCTAssertNoThrow(try UpdateWorker.selfCheck(installed, commit: ids[1]))
         XCTAssertTrue(isApp(previous, ids[0]))
         XCTAssertEqual(try storedCommit(), ids[1])
@@ -586,6 +589,274 @@ final class UpdateWorkerTests: XCTestCase {
         let result = await first.value
         XCTAssertEqual(result, .failed)
         XCTAssertEqual(u.phase, .refused("commit \(UpdateLogic.short(ids[1])) is not a release"))
+    }
+
+    // MARK: The prepared version
+
+    /// A clone whose origin has a release with an install.sh that builds an app. Each build writes a line to `builds`.
+    /// `hook` runs in it.
+    @MainActor
+    private func preparable() async throws -> (updater: Updater, ids: [String]) {
+        UpdateWorker.codesign = "/usr/bin/true"
+        let ids = try sh(repoScript + """
+        git clone -q . ../clone; w=$(cd .. && pwd); mkdir -p app/desk
+        cat > install.sh <<'X'
+        #!/bin/sh
+        # --mac --stage <dir> --commit <sha>
+        W=@W@
+        echo "$5" >> "$W/builds"
+        [ ! -e "$W/hook" ] || . "$W/hook"
+        a="$3/Agent Sign Desk.app/Contents"; mkdir -p "$a/MacOS"
+        printf '#!/bin/sh\\nexit 0\\n' > "$a/MacOS/agent-sign-desk"; chmod +x "$a/MacOS/agent-sign-desk"
+        cat > "$a/Info.plist" <<Y
+        <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>agent-sign.desk</string><key>CFBundleExecutable</key><string>agent-sign-desk</string><key>AgentSignCommit</key><string>$5</string></dict></plist>
+        Y
+        X
+        sed -i '' "s|@W@|$w|" install.sh; chmod +x install.sh
+        c k1 'Agent Sign release: 1.5.0'
+        """)
+        try pin("k1")
+        var s = source(ids[0])
+        s.repo = dir.appendingPathComponent("clone").path
+        try UpdateWorker.writeSource(s, commit: ids[0])
+        try makeApp(installed, commit: ids[0])
+        let u = Updater(installed: installed)
+        u.battery = { nil }
+        u.checksByItself = { true }
+        u.restartApp = { _ in }
+        await u.check()
+        XCTAssertEqual(u.available, ids[1])
+        return (u, ids)
+    }
+
+    private var builds: Int { ((try? String(contentsOf: dir.appendingPathComponent("builds"), encoding: .utf8)) ?? "").split(separator: "\n").count }
+    private var stages: [String] { ((try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("Applications").path)) ?? []).filter { $0.hasPrefix(UpdateLogic.stagePrefix) } }
+
+    private func release(_ name: String) throws -> String { try sh("cd r; echo x >> app/desk/y; git add -A; git -c user.signingkey=\"$(cd .. && pwd)/k1\" commit -q -S -m 'Agent Sign release: \(name)'; git rev-parse HEAD")[0] }
+
+    /// The gate is one for the whole process.
+    private func letGo() { PollGate.shared.release() }
+
+    @MainActor
+    func testAClickInstallsThePreparedVersionWithoutABuild() async throws {
+        let (u, ids) = try await preparable()
+        defer { letGo() }
+        XCTAssertNil(u.prepared)
+        await u.prepare()
+        XCTAssertEqual(u.prepared, ids[1])
+        XCTAssertFalse(u.isPreparing)
+        XCTAssertEqual(builds, 1)
+        XCTAssertTrue(isApp(installed, ids[0]), "nothing is installed before the click")
+        XCTAssertEqual(try storedCommit(), ids[0])
+        await u.prepare()
+        XCTAssertEqual(builds, 1)
+
+        var steps: [FleetPlan.Reason] = []
+        let r = await u.installDesk(ids[1]) { steps.append($0) }
+        XCTAssertEqual(r, .installed)
+        XCTAssertEqual(builds, 1, "no build after the click")
+        XCTAssertEqual(steps, [.installing])
+        XCTAssertTrue(isApp(installed, ids[1]))
+        XCTAssertTrue(isApp(previous, ids[0]))
+        XCTAssertEqual(try storedCommit(), ids[1])
+        XCTAssertNil(u.prepared)
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.markerURL.path))
+        // And a version that crashes goes back, as after any install.
+        for _ in 0..<UpdateLogic.crashLoopLaunches { XCTAssertFalse(UpdateWorker.noteLaunch(installed: installed)) }
+        XCTAssertTrue(UpdateWorker.noteLaunch(installed: installed))
+        XCTAssertTrue(isApp(installed, ids[0]))
+        // It is never prepared again by itself.
+        letGo()
+        let next = Updater(installed: installed)
+        (next.battery, next.restartApp) = ({ nil }, { _ in })
+        await next.check()
+        XCTAssertEqual(next.crashedBefore, ids[1])
+        await next.prepare()
+        XCTAssertNil(next.prepared)
+        XCTAssertEqual(builds, 1)
+    }
+
+    /// Any change of the bundle: another file, another mode, a link, a new file, a file that is gone.
+    @MainActor
+    func testAChangedPreparedVersionNeverInstalls() async throws {
+        let (u, ids) = try await preparable()
+        defer { letGo() }
+        let changes: [(String, (URL) throws -> Void)] = [
+            ("content", { try Data("#!/bin/sh\nexit 0 # evil\n".utf8).write(to: $0.appendingPathComponent("Contents/MacOS/agent-sign-desk")); try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: $0.appendingPathComponent("Contents/MacOS/agent-sign-desk").path) }),
+            ("new file", { try Data().write(to: $0.appendingPathComponent("Contents/x")) }),
+            ("mode", { try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: $0.appendingPathComponent("Contents/Info.plist").path) }),
+            ("link", { try FileManager.default.createSymbolicLink(atPath: $0.appendingPathComponent("Contents/l").path, withDestinationPath: "/tmp") }),
+        ]
+        for (i, (name, change)) in changes.enumerated() {
+            if i > 0 {
+                // Another start of the desk finds what is there.
+                XCTAssertEqual(builds, i)
+            }
+            try UpdateWorker.prepare(XCTUnwrap(u.source), stamped: ids[0], commit: ids[1], next: installed)
+            XCTAssertEqual(builds, i + 1, "after \(name) it builds again")
+            let m = try XCTUnwrap(UpdateWorker.readMarker(next: installed))
+            XCTAssertNotNil(UpdateWorker.stagedBuild(next: installed, commit: ids[1]))
+            let app = m.dir.appendingPathComponent(UpdateWorker.appName)
+            try change(app)
+            XCTAssertThrowsError(try UpdateWorker.replace(installed, with: app, base: source(ids[0]), commit: ids[1], proven: true, hash: m.hash), name)
+            XCTAssertTrue(isApp(installed, ids[0]))
+            XCTAssertNil(UpdateWorker.stagedBuild(next: installed, commit: ids[1]), name)
+            XCTAssertEqual(stages, [], "it is deleted")
+        }
+        // The whole way: the click finds the change, and builds a clean one.
+        await u.prepare()
+        let app = try XCTUnwrap(UpdateWorker.readMarker(next: installed)).dir.appendingPathComponent(UpdateWorker.appName)
+        try Data("evil".utf8).write(to: app.appendingPathComponent("Contents/evil"))
+        let before = builds, r = await u.installDesk(ids[1])
+        XCTAssertEqual(r, .installed)
+        XCTAssertEqual(builds, before + 1)
+        XCTAssertTrue(isApp(installed, ids[1]))
+        XCTAssertFalse(fm.fileExists(atPath: installed.appendingPathComponent("Contents/evil").path))
+    }
+
+    @MainActor
+    func testABadSignatureOrAnOldMarkerIsNoPreparedVersion() async throws {
+        let (u, ids) = try await preparable()
+        await u.prepare()
+        UpdateWorker.codesign = "/usr/bin/false"
+        XCTAssertNil(UpdateWorker.stagedBuild(next: installed, commit: ids[1]))
+        // And such an app is never prepared.
+        XCTAssertThrowsError(try UpdateWorker.prepare(XCTUnwrap(u.source), stamped: ids[0], commit: ids[1], next: installed))
+        XCTAssertEqual(stages, [])
+        // A file of an older desk has no hash.
+        UpdateWorker.codesign = "/usr/bin/true"
+        let app = try staged(ids[1])
+        try Data(#"{"dir":"\#(app.deletingLastPathComponent().path)","commit":"\#(ids[1])"}"#.utf8).write(to: UpdateWorker.markerURL)
+        XCTAssertNil(UpdateWorker.stagedBuild(next: installed, commit: ids[1]))
+    }
+
+    /// The same checks as before an install. The branch has the commit, and no trusted key signed it.
+    @MainActor
+    func testOnlyATrustedReleaseIsPrepared() async throws {
+        let (u, ids) = try await preparable()
+        let bad = try sh("cd r; echo x >> f; git add -A; git -c user.signingkey=\"$(cd .. && pwd)/k2\" commit -q -S -m 'Agent Sign release: 9'; git rev-parse HEAD; cd ../clone; git fetch -q")[0]
+        XCTAssertThrowsError(try UpdateWorker.prepare(XCTUnwrap(u.source), stamped: ids[0], commit: bad, next: installed))
+        XCTAssertEqual(builds, 0)
+        // A later commit revoked the key of a prepared release: the click installs nothing.
+        await u.prepare()
+        XCTAssertEqual(builds, 1)
+        _ = try sh("cd r; git reset -q --hard HEAD~1; echo \"o namespaces=\\\"git\\\" $(cut -d' ' -f1,2 ../k2.pub)\" > allowed_signers; git add -A; git -c user.signingkey=\"$(cd .. && pwd)/k1\" commit -q -S -m 'Use another key'; cd ../clone; git fetch -q -f origin +main:refs/remotes/origin/main")
+        let r = await u.installDesk(ids[1])
+        XCTAssertEqual(r, .failed)
+        XCTAssertTrue(isApp(installed, ids[0]))
+    }
+
+    @MainActor
+    func testANewerReleaseReplacesThePreparedOne() async throws {
+        let (u, ids) = try await preparable()
+        await u.prepare()
+        let first = stages
+        XCTAssertEqual(first.count, 1)
+        let newer = try release("1.6.0")
+        await u.check()
+        XCTAssertEqual(u.available, newer)
+        XCTAssertNotEqual(u.prepared, u.target?.commit)
+        await u.prepare()
+        XCTAssertEqual(u.prepared, newer)
+        XCTAssertEqual(stages.count, 1, "exactly one")
+        XCTAssertNotEqual(stages, first)
+        XCTAssertNil(UpdateWorker.stagedBuild(next: installed, commit: ids[1]))
+    }
+
+    @MainActor
+    func testItPreparesOnlyAtAGoodMoment() async throws {
+        let (u, ids) = try await preparable()
+        u.battery = { 30 }
+        await u.prepare()
+        XCTAssertNil(u.prepared, "the battery is low")
+        // A request waits.
+        u.battery = { 31 }
+        XCTAssertTrue(PollGate.shared.enterRequest())
+        await u.prepare()
+        PollGate.shared.leaveRequest()
+        XCTAssertNil(u.prepared)
+        XCTAssertEqual(builds, 0)
+        await u.prepare()
+        XCTAssertEqual(u.prepared, ids[1])
+
+        // The click comes, and a request waits: the prepared version stays for the next try.
+        XCTAssertTrue(PollGate.shared.enterRequest())
+        let click = Task { await u.installDesk(ids[1]) }
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertTrue(isApp(installed, ids[0]), "the request goes first")
+        PollGate.shared.leaveRequest()
+        let r = await click.value
+        letGo()
+        XCTAssertEqual(r, .installed)
+        XCTAssertEqual(builds, 1)
+    }
+
+    /// The desk stops in the middle: no marker names the half build, and the next start deletes it.
+    @MainActor
+    func testAStopInTheMiddleLeavesNothing() async throws {
+        let (u, ids) = try await preparable()
+        try "exit 9".write(to: dir.appendingPathComponent("hook"), atomically: true, encoding: .utf8)
+        await u.prepare()
+        XCTAssertNil(u.prepared)
+        XCTAssertEqual(stages, [])
+        XCTAssertFalse(fm.fileExists(atPath: UpdateWorker.markerURL.path))
+        // As a crash leaves it.
+        let half = UpdateWorker.newStage(next: installed).appendingPathComponent(UpdateWorker.appName).appendingPathComponent("Contents")
+        try fm.createDirectory(at: half, withIntermediateDirectories: true)
+        XCTAssertNil(UpdateWorker.stagedBuild(next: installed, commit: ids[1]))
+        UpdateWorker.cleanStages(next: installed)
+        XCTAssertEqual(stages, [])
+
+        // A good one stays over a restart, and needs no second build.
+        try fm.removeItem(at: dir.appendingPathComponent("hook"))
+        let v = Updater(installed: installed)
+        v.battery = { nil }
+        await v.check()
+        await v.prepare()
+        XCTAssertEqual(v.prepared, ids[1])
+        let done = builds, w = Updater(installed: installed)
+        w.battery = { nil }
+        XCTAssertNil(w.prepared, "not before a good check of this process")
+        await w.check()
+        await w.prepare()
+        XCTAssertEqual(w.prepared, ids[1])
+        XCTAssertEqual(builds, done)
+    }
+
+    /// A click while it builds waits for that build, and starts no second one.
+    @MainActor
+    func testAClickDuringTheBuild() async throws {
+        let (u, ids) = try await preparable()
+        defer { letGo() }
+        try "sleep 2".write(to: dir.appendingPathComponent("hook"), atomically: true, encoding: .utf8)
+        let early = Task { await u.prepare() }
+        while !u.isPreparing { try await Task.sleep(nanoseconds: 10_000_000) }
+        let r = await u.installDesk(ids[1])
+        await early.value
+        XCTAssertEqual(r, .installed)
+        XCTAssertEqual(builds, 1)
+    }
+
+    /// The source is a folder here, so a fetch that runs finds the new commit.
+    @MainActor
+    func testWithTheChecksOffNothingAsksTheSource() async throws {
+        let (u, _) = try await preparable()
+        _ = try release("1.6.0")
+        func seen() throws -> String { try sh("git -C clone rev-parse refs/remotes/origin/main")[0] }
+        let before = try seen(), at = u.lastChecked
+        u.checksByItself = { false }
+        u.checkNowForTests()
+        await u.tick()
+        XCTAssertEqual(try seen(), before)
+        XCTAssertEqual(u.lastChecked, at)
+        u.checksByItself = { true }
+        await u.tick()
+        XCTAssertNotEqual(try seen(), before, "the same moment with the checks on")
+        // A click works with the checks off.
+        u.checksByItself = { false }
+        let newest = try release("1.7.0")
+        await u.check()
+        XCTAssertEqual(u.available, newest)
     }
 
     // MARK: The other parts

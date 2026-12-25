@@ -17,7 +17,9 @@ public struct DeskActions {
     public var updateAll: @MainActor () -> Void = {}
     /// Tries one part again, by its ID.
     public var retry: @MainActor (_ part: String) -> Void = { _ in }
+    /// "Install updates automatically" and "Check for updates automatically".
     public var setAutomatic: @MainActor (Bool) -> Void = { _ in }
+    public var setChecks: @MainActor (Bool) -> Void = { _ in }
     /// Restarts into a version that is in place already.
     public var restart: @MainActor () -> Void = {}
     /// Sends the built iPhone app to TestFlight.

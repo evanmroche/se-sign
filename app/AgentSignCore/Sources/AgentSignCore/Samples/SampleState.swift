@@ -409,7 +409,7 @@ public struct SampleState: Equatable {
     update.current mac no
     update.notarelease mac no
     update.available mac no
-    update.autooff mac no
+    update.preparing mac no
     update.behind mac no
     update.running mac no
     update.finish mac no
