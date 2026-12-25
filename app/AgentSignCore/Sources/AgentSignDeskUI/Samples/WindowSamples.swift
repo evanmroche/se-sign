@@ -168,7 +168,7 @@ final class WindowSamples: SampleSet {
                            key: isCommit ? "mac-git" : "mac-login")
         }
         return [
-            page("desk.history", .history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)], ends: ["can change these."]) { _ in },
+            page("desk.history", .history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)], ends: ["ops on build-vm"]) { _ in },
             page("desk.history.empty", .history, ends: ["No requests yet"]) { $0.history = [] },
             // As high as the list, so that every kind shows.
             Sample("desk.history.kinds", .window(Theme.Desk.window.width, 1200), ends: ["signature: approved"]) { Self.window(.history) { $0.history = kinds } },

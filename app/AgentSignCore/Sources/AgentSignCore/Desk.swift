@@ -913,7 +913,7 @@ public final class DeskKeyManager: @unchecked Sendable {
             return keys.filter { $0.name != name }
         }
         return Outcome(ok: true, message: "Removed \(name) from Agent Sign. The key stays on the YubiKey.",
-                       words: Words(.ok, "Removed \(name)", "The key stays on the YubiKey."), sync: await sync())
+                       words: Words(.ok, "Removed \(name)"), sync: await sync())
     }
 
     /// Adds a key that the agent shows for a YubiKey slot and keys.json lacks.
@@ -939,7 +939,7 @@ public final class DeskKeyManager: @unchecked Sendable {
         guard YubiKeyManager.usbDeviceCount() <= 1 else { throw Refusal("More than one YubiKey is plugged in.", Words(.notice, CardText.Keys.twoYubiKeys)) }
         if let serial = try? yubiKeySerial() { try refuseEmptyYubiKey(serial) }
         try checkPIN(pin)
-        return Outcome(ok: true, message: "Loaded the YubiKey into the ssh-agent.", words: Words(.ok, "The YubiKey is loaded", "It signs with a touch."), sync: SyncReport())
+        return Outcome(ok: true, message: "Loaded the YubiKey into the ssh-agent.", words: Words(.ok, "The YubiKey is loaded"), sync: SyncReport())
     }
 
     /// Makes a key in an empty YubiKey slot, loads it into the agent, and adds it. Only with
@@ -1021,7 +1021,7 @@ public final class DeskKeyManager: @unchecked Sendable {
             return now.filter { $0.name != name }
         }
         var ok = true
-        var message: String, words = Words(.ok, "Deleted \(name)", "The slot is empty.")
+        var message: String, words = Words(.ok, "Deleted \(name)")
         do {
             let gone = try yubiKeyDelete(target, key.blob, pin)
             store.log(.deletedKey, name)

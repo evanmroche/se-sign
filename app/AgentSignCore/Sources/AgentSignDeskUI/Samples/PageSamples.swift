@@ -185,7 +185,7 @@ final class KeySamples: SampleSet {
     }
 
     private func change(_ id: String, _ action: KeyAction, _ stage: KeySheet.Stage = .question, typed: String = "", ends: [String],
-                        desk: (inout DeskSnapshot) -> Void = { _ in }, behind: (inout DeskSnapshot) -> Void = { _ in }) -> Sample {
+                        behind: (inout DeskSnapshot) -> Void = { _ in }, desk: (inout DeskSnapshot) -> Void = { _ in }) -> Sample {
         sheet(id, .keys, ends: ends, desk: desk, behind: behind) { KeySheet(action: action, desk: $0, actions: DeskActions(), stage: stage, typed: typed, close: {}) }
     }
 
@@ -221,11 +221,11 @@ final class KeySamples: SampleSet {
         let make = KeyAction.createOnYubiKey("yk-ca")
         return [
             change("desk.sheet.ykremove", .removeYubiKey("yk-git"), ends: ["add it again."]),
-            change("desk.sheet.ykremove.done", .removeYubiKey("yk-git"), end(.ok, "Removed yk-git", "The key stays on the YubiKey."), ends: ["on the YubiKey."], behind: { $0.keys.removeLast() }),
+            change("desk.sheet.ykremove.done", .removeYubiKey("yk-git"), end(.ok, "Removed yk-git"), ends: ["Removed yk-git"], behind: { $0.keys.removeLast() }),
             change("desk.sheet.ykdelete", delete, typed: "yk-git", ends: ["same key again."]),
             change("desk.sheet.ykdelete.pin", delete, .pin, ends: ["3 wrong PINs."]),
             change("desk.sheet.ykdelete.running", delete, .running, ends: ["Deleting the key"]) { $0.keyWork = .deleting },
-            change("desk.sheet.ykdelete.done", delete, end(.ok, "Deleted yk-git", "The slot is empty."), ends: ["slot is empty."], behind: { $0.keys.removeLast(); $0.yubiKey.loaded = ["yk-login"] }),
+            change("desk.sheet.ykdelete.done", delete, end(.ok, "Deleted yk-git"), ends: ["Deleted yk-git"], behind: { $0.keys.removeLast(); $0.yubiKey.loaded = ["yk-login"] }),
             change("desk.sheet.ykdelete.failed", delete, end(.danger, "yk-git was not deleted", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake", make, ends: ["3 wrong PINs."]),
             change("desk.sheet.ykmake.running", make, .running, ends: ["while it waits."]) { $0.keyWork = .touch },
@@ -241,7 +241,7 @@ final class KeySamples: SampleSet {
             change("desk.sheet.ykload", .loadYubiKey, ends: ["3 wrong PINs."]) { $0.yubiKey.loaded = [] },
             change("desk.sheet.ykload.wrong", .loadYubiKey, end(.danger, "The YubiKey was not loaded", CardText.pin(.wrong).oneText, next: .tryAgain), ends: ["3 wrong PINs."]) { $0.yubiKey.loaded = [] },
             change("desk.sheet.ykload.blocked", .loadYubiKey, end(.danger, "The YubiKey was not loaded", CardText.pin(.blocked).oneText, command: CardText.pin(.blocked).command), ends: ["yourself in Terminal:"]) { $0.yubiKey.loaded = [] },
-            change("desk.sheet.ykload.done", .loadYubiKey, end(.ok, "The YubiKey is loaded", "It signs with a touch."), ends: ["with a touch."]),
+            change("desk.sheet.ykload.done", .loadYubiKey, end(.ok, "The YubiKey is loaded"), ends: ["is loaded"]),
         ]
     }
 }

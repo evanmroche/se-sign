@@ -1311,7 +1311,7 @@ The name of a key tells its kind. The checks find the kind from the name.
   device holds a key name, the desk tries only every 5 minutes, because the owner must solve that.
 - The desk can remove a YubiKey key from Agent Sign and leave it on the YubiKey. It deletes the key
   from the YubiKey only when the setting **Allow deleting keys from the YubiKey** is on. The
-  setting is off by default, and turns off again after each YubiKey delete. A YubiKey delete also
+  setting is off by default, and turns off again after a YubiKey delete that worked. A YubiKey delete also
   asks for the PIN.
 
 ## Offline fallback
