@@ -201,7 +201,8 @@ public struct ApprovalCardView<Extra: View>: View {
         isCompact && !sawEnd && (!shownNotices.isEmpty || !model.times.isEmpty)
     }
 
-    private var endIsOnScreen: Bool { isCompact && viewport > 0 && noticeEnd <= viewport }
+    /// One point of room, because the end of a scroll is not always a whole number.
+    private var endIsOnScreen: Bool { isCompact && viewport > 0 && noticeEnd <= viewport + 1 }
 
     @ViewBuilder private var pinned: some View {
         let mayPin = model.pinnedLine != nil || model.grants.contains { $0.notice != nil }

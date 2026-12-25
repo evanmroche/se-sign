@@ -16,7 +16,7 @@ public enum PushStep: Equatable {
         case .request(let relay, let rid, _): self = .fetch(relay, rid: rid)
         case .ended: self = .show(.over, card: false)
         // Only a paired relay can put its own text on the screen.
-        case .unknown: self = sealed ? .show(.unpaired, card: false) : .show(.unpaired, card: true)
+        case .unknown: self = .show(.unpaired, card: !sealed)
         case .empty: self = .show(.empty, card: false)
         case .unreadable: self = .keep
         }
@@ -48,6 +48,12 @@ public enum Banners {
         }
     }
 
+    /// The relay, but only once: some titles name it already.
+    static func subtitle(_ b: CardText.Banner, relay: String?) -> String {
+        guard let relay, b != .noFetch(relay: relay), b != .timeout(relay: relay) else { return "" }
+        return relay
+    }
+
     /// `asked`: the request that the push names.
     static func text(_ r: SignRequest, asked: String, relay: Relay, context: CheckContext) -> CardText.Banner {
         var v = Checks.content(r, relay: relay, context: context)
@@ -63,7 +69,7 @@ extension Banners {
     /// Writes the banner. `subtitle`: the relay, when a paired one asks.
     public static func write(_ b: CardText.Banner, relay: String? = nil, card: Bool = true, into c: UNMutableNotificationContent) {
         c.title = b.title
-        c.subtitle = relay ?? ""
+        c.subtitle = subtitle(b, relay: relay)
         c.body = b.body
         if b.quiet {
             c.sound = nil

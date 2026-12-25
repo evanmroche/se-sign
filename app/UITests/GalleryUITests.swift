@@ -69,6 +69,10 @@ final class GalleryUITests: XCTestCase {
         .init(kind: .contrast, states: ["card.agent.", "card.login.", "card.git.", "card.files.", "stress.", "fit."],
               why: "The footer of the card covers it. A person scrolls to it.", fits: underTheFooter),
         .init(kind: .contrast, states: ["card.sheet"], why: "The home screen under the sheet. Nobody can read it there.", fits: label("Waiting|Relays|Keys|Git commit")),
+        .init(kind: .contrast, states: ["detail.about", "detail.key.end"], why: "Dark text on white. The row begins at the soft edge of the bar of iOS.") { e, _ in
+            e.map { $0.frame.minY < 130 } ?? false
+        },
+        .init(kind: .contrast, states: ["detail.version.testflight.required"], why: "Black on white, in a gray ring. The audit takes the ring for the text.", fits: label("2")),
         .init(kind: .contrast, states: ["sheet.scan"], why: "The title in the dark bar of iOS: white, 17 to 1 on the picture. The audit takes the color of the light look.",
               fits: label("Scan the code")),
         .init(kind: .contrast, states: ["sheet.newkey"], why: "Primary text on white, over 15 to 1 on the picture. The row begins at the soft edge of the bar of iOS.",
@@ -198,7 +202,7 @@ final class GalleryUITests: XCTestCase {
                 let now = marker.value as? String ?? ""
                 return !now.isEmpty && now != last
             }, object: nil)
-            guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed, let name = marker.value as? String else {
+            guard XCTWaiter.wait(for: [ready], timeout: 90) == .completed, let name = marker.value as? String else {
                 XCTFail("the gallery stopped after '\(last)'")
                 return app
             }

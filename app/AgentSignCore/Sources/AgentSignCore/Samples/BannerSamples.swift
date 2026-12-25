@@ -51,7 +51,8 @@ private struct BannerPicture: View {
                             Spacer(minLength: Theme.Space.s)
                             if !size.isAccessibilitySize { Text("now").font(.footnote).foregroundStyle(Theme.Ink.secondary) }
                         }
-                        if let relay { Text(verbatim: relay).font(.subheadline.weight(.medium)) }
+                        let subtitle = Banners.subtitle(b, relay: relay)
+                        if !subtitle.isEmpty { Text(verbatim: subtitle).font(.subheadline.weight(.medium)) }
                         Text(verbatim: b.body).font(.subheadline).lineLimit(4)
                     }
                     .foregroundStyle(Theme.Ink.primary)

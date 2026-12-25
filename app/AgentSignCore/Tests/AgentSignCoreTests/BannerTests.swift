@@ -90,7 +90,7 @@ final class BannerTests: XCTestCase {
         XCTAssertEqual(c.interruptionLevel, .passive)
         XCTAssertEqual(c.categoryIdentifier, "")
         c = written(.timeout(relay: "build-vm"), relay: "build-vm", card: true)
-        XCTAssertEqual([c.title, c.subtitle, c.body], ["Request from build-vm", "build-vm", "Press and hold to get the details."])
+        XCTAssertEqual([c.title, c.subtitle, c.body], ["Request from build-vm", "", "Press and hold to get the details."])
         XCTAssertNotNil(c.sound)
         XCTAssertEqual(c.interruptionLevel, .timeSensitive)
     }
