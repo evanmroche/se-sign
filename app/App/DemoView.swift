@@ -54,7 +54,8 @@ struct DemoPage: View {
                         NameText("See how requests look. The demo has no keys. It signs nothing and sends nothing.")
                             .textRole(.row, color: Theme.Ink.secondary)
                             .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets())
+                            // At the edge, the round corner of the row would cut the text.
+                            .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.xs, bottom: 0, trailing: Theme.Space.xs))
                     }
                     Section {
                         ForEach(DemoExample.allCases) { e in
@@ -134,6 +135,7 @@ extension AppModel {
         showsDemo = false
         screens.close(AppSheet.demo)
         DemoBanner.remove()
+        Task { await checkNotices() }
     }
 
     /// A real request ends the demo at once. It does not open by itself.
