@@ -557,7 +557,7 @@ public struct CardModel: Equatable {
             out += trusted.map { .init("Key you trust for \(name)", $0, mono: true) }
         }
         if !f.knownAs.isEmpty {
-            out.append(.init("This Mac", "known_hosts has this key as \(f.knownAs.prefix(4).joined(separator: ", "))"))
+            out.append(knownHostsRow(f.knownAs))
         }
         out.append(.init("User", f.account, detail: true))
         if !f.namesHostKey, f.pin?.namedHostKey != true {
@@ -568,6 +568,10 @@ public struct CardModel: Equatable {
         }
         out.append(.init("Service", f.service, detail: true))
         return out
+    }
+
+    static func knownHostsRow(_ names: [String]) -> CheckedRow {
+        .init("This Mac", "known_hosts has this key as \(names.prefix(4).joined(separator: ", "))")
     }
 
     private static func gitRows(_ f: GitFacts) -> [CheckedRow] {
