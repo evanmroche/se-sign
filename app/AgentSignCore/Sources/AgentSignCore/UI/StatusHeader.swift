@@ -42,6 +42,7 @@ public struct StatusHeader: View {
     #endif
 
     public var body: some View {
+        // A title alone stands beside the middle of the tile.
         HStack(alignment: lines.isEmpty && text == nil && steps.isEmpty ? .center : .top, spacing: Theme.Space.m) {
             AgentSignTile(size: Self.tile)
             VStack(alignment: .leading, spacing: 0) {

@@ -20,6 +20,10 @@ enum Route: Hashable {
     case settings, deviceName, versions, serverSetup
     /// Every relay and its banners.
     case relays
+    /// `Set up a server`, open at one of its pages.
+    case serverSteps(Int)
+    /// The keys that the owner puts on the servers and on GitHub, and the steps for one of them, by its raw name.
+    case installKeys, installKey(String)
 
     /// The request that the owner did not expect.
     enum Unexpected: Hashable {
@@ -48,6 +52,10 @@ struct RoutePage: View {
         case .deviceName: DeviceNameView()
         case .versions: VersionsView()
         case .serverSetup: ServerSetupView()
+        case .serverSteps(let page):
+            ServerSetupPages(setup: ServerSetup(relay: AppModel.shared.engine.relays.first?.name, accessKey: Keys.sshLine(.sshCA)), shown: page)
+        case .installKeys: InstallKeysView()
+        case .installKey(let name): InstallKeyView(name: name)
         case .relays: RelaysView()
         }
     }

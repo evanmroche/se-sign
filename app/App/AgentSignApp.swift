@@ -58,7 +58,7 @@ struct RootView: View {
 
     private func page(_ n: AppNotice) -> some View {
         FitSheet {
-            NoticePage(words: n.words, button: n.button?.title, run: {
+            NoticePage(words: n.words, detail: n.detail, button: n.button?.title, run: {
                 close()
                 if let b = n.button { model.perform(b.action) }
             }, close: close)
@@ -91,11 +91,13 @@ struct RootView: View {
                     Task { await model.setBanners(on, rk: relay.rk) }
                 }
             }
-        case .paired(let relay, let isFirst):
-            FitSheet { PairedPage(relay: relay.name, keys: isFirst ? PublicKeyRow.all(model.keys) : [], tryIt: {
-                close()
-                model.path = [.serverSetup]
-            }, done: close) }
+        case .paired(let relay):
+            FitSheet {
+                PairedPage(relay: relay.name, hasKeysToInstall: model.home().installText != nil, install: {
+                    close()
+                    model.path = [.installKeys]
+                }, done: close)
+            }
         case .newKey: NewKeySheet()
         case .deleteKey(let k): DeleteKeySheet(key: k)
         case .replaceKeys(let only): ReplaceKeysSheet(only: only)

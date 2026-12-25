@@ -263,6 +263,7 @@ public struct SampleState: Equatable {
     home.keymissing iphone no
     home.nokeys iphone no
     home.norelay iphone no
+    home.install iphone no
     home.unpaired iphone no
     home.pushoff.new iphone no
     home.pushoff.denied iphone no
@@ -331,7 +332,14 @@ public struct SampleState: Equatable {
     setup.step3 iphone no
     setup.step3.denied iphone no
     setup.done iphone no
+    setup.done.part iphone no
+    setup.done.all iphone no
+    install.keys iphone no
+    install.login iphone no
+    install.git iphone no
+    install.access iphone no
     setup.done.later iphone no
+    setup.paired.first iphone no
     sheet.pair iphone no
     sheet.pair.working iphone no
     sheet.paste iphone no
@@ -343,6 +351,7 @@ public struct SampleState: Equatable {
     pair.oldlink iphone no
     pair.offline iphone no
     pair.identity iphone no
+    pair.notconfirmed iphone no
     pair.full iphone no
     pair.keyheld iphone no
     pair.cannotsave iphone no

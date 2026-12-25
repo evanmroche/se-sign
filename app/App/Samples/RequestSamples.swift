@@ -22,7 +22,7 @@ final class RequestSamples: SampleSet {
                     .background(Theme.Fill.neutral)
             },
             Sample("banner.unpairedtap", ends: ["Close"]) {
-                NavigationStack { HomePage(home: SampleHome.home()) }
+                NavigationStack { HomePage(home: SampleHome.home()) }.tint(Theme.Ink.link)
                     .sheet(isPresented: .constant(true)) { FitSheet { NoticePage(words: PhoneText.notPaired, button: "Pair a relay…", run: {}, close: {}) } }
             },
             trust("sheet.trust", ends: ["db-02"]),
@@ -42,7 +42,7 @@ private struct OverHome<Content: View>: View {
     @StateObject private var model = AppModel()
 
     var body: some View {
-        NavigationStack { HomePage(home: SampleHome.home()) }
+        NavigationStack { HomePage(home: SampleHome.home()) }.tint(Theme.Ink.link)
             .sheet(isPresented: .constant(true)) { content().environmentObject(model) }
     }
 }

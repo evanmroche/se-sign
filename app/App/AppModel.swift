@@ -17,8 +17,8 @@ enum AppSheet: @preconcurrency Identifiable {
     case pair(PairingLink)
     /// The question after a pairing: may this relay send banners?
     case banners(Relay, BannerOffer)
-    /// The end of a pairing after the setup. `isFirst`: no server knows the keys yet.
-    case paired(Relay, isFirst: Bool)
+    /// The end of a pairing after the setup.
+    case paired(Relay)
     case newKey
     case deleteKey(PhoneKey)
     /// Nil: every key. Else the keys that failed the last time.
@@ -32,7 +32,7 @@ enum AppSheet: @preconcurrency Identifiable {
         case .paste: return "paste"
         case .pair(let l): return "pair \(l.code)"
         case .banners(let r, _): return "banners \(r.rk)"
-        case .paired(let r, _): return "paired \(r.rk)"
+        case .paired(let r): return "paired \(r.rk)"
         case .newKey: return "newKey"
         case .deleteKey(let k): return "deleteKey \(k.raw)"
         case .replaceKeys: return "replaceKeys"
@@ -46,6 +46,8 @@ enum AppSheet: @preconcurrency Identifiable {
 /// The result of something the owner did, and at most one next step.
 struct AppNotice {
     var words: Words
+    /// The raw text of iOS, for the owner who wants it.
+    var detail: String?
     var button: HomeStatus.Button?
 }
 
@@ -167,6 +169,7 @@ final class AppModel: ObservableObject {
         case .tryAgain: Task { await refresh() }
         case .sendAddress(let rk): Task { await engine.sendAddress(rk: rk) }
         case .sendKeys(let rk): Task { await engine.sendKeys(to: rk) }
+        case .installKeys: path = [.installKeys]
         case .showRelay(let rk): path = [rk.map { .relay($0) } ?? .relays]
         }
     }
@@ -175,7 +178,9 @@ final class AppModel: ObservableObject {
         if let u = URL(string: link) { UIApplication.shared.open(u) }
     }
 
-    func say(_ words: Words, _ button: HomeStatus.Button? = nil) { screens.say(AppNotice(words: words, button: button)) }
+    func say(_ words: Words, _ button: HomeStatus.Button? = nil, detail: String? = nil) {
+        screens.say(AppNotice(words: words, detail: detail, button: button))
+    }
 }
 
 /// Runs the engine while the app is in front. Outside of the home screen, so a picture of that screen

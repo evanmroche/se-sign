@@ -6,15 +6,23 @@ import SwiftUI
 struct PushPathPage: View {
     let relay: String
     let offer: BannerOffer
+    @State var showsWay = false
     let answer: (Bool) -> Void
 
     var body: some View {
         let words = PhoneText.bannerOffer(offer, relay: relay)
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             NameText(words.fact).textRole(.act).accessibilityAddTraits(.isHeader)
-            // An older relay does not seal its pushes, so the picture would be wrong.
-            if offer == .direct { BannerWay(relay: relay) }
             if let s = words.sentence { NameText(s).textRole(.value, color: Theme.Ink.secondary) }
+            // An older relay does not seal its pushes, so the picture would be wrong.
+            if offer == .direct {
+                DisclosureGroup(isExpanded: $showsWay) {
+                    BannerWay(relay: relay).padding(.top, Theme.Space.s)
+                } label: {
+                    Text("Who can read a banner").textRole(.value, color: Theme.Ink.link).fontWeight(.medium).multilineTextAlignment(.leading)
+                }
+                .tint(Theme.Ink.link)
+            }
             VStack(spacing: Theme.Space.s) {
                 if offer == .notPossible {
                     SheetButton("Done") { answer(false) }
@@ -42,9 +50,6 @@ struct BannersPage: View {
                 }
             } header: {
                 ListHeader("Banners")
-            } footer: {
-                if let why = home.relays.first.map({ RelayPageModel($0, in: home) })?.bannerFooter, home.relays.count == 1 { Text(verbatim: why) }
-                else { Text("Open a relay to turn its banners on or off.") }
             }
         }
         .listStyle(.insetGrouped)

@@ -248,6 +248,12 @@ public enum Store {
         set { set("setup", newValue) }
     }
 
+    /// The new keys that no server and no GitHub knows yet, by name. The owner says when one is installed.
+    public static var keysToInstall: [String] {
+        get { get("keysToInstall", [String].self) ?? [] }
+        set { set("keysToInstall", newValue) }
+    }
+
     /// Opens the setup on a new iPhone. An install that has keys or a relay already does not need it.
     public static func startSetup(hasKeys: Bool) {
         if setup == nil { setup = SetupState(isOpen: !hasKeys && relays.isEmpty) }

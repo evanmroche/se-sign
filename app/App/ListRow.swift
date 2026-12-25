@@ -25,21 +25,28 @@ struct ListRow: View {
     var opens = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
-            leadView
-            VStack(alignment: .leading, spacing: 1) {
-                NameText(title).textRole(.row, color: isAction ? Theme.Ink.link : nil).fontWeight(isStrong ? .semibold : nil)
-                if let second { NameText(second).textRole(.note) }
-                if size.isAccessibilitySize, let trailing { trailingText(trailing) }
+        HStack(spacing: Theme.Size.leadGap) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Size.leadGap) {
+                leadView
+                words
+                if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            if !size.isAccessibilitySize, let trailing { trailingText(trailing) }
             if opens {
+                // In the middle, as the system draws it.
                 Image(.opensPage).font(TextRole.note.font()).fontWeight(.semibold).foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            NameText(title).textRole(.row, color: isAction ? Theme.Ink.link : nil).fontWeight(isStrong ? .semibold : nil)
+            if let second { NameText(second).textRole(.note) }
+            if size.isAccessibilitySize, let trailing { trailingText(trailing) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     private var isAction: Bool { if case .action = lead { return true } else { return false } }
@@ -59,7 +66,25 @@ struct ListRow: View {
     }
 
     private func symbol(_ s: String, _ color: Color) -> some View {
-        Image(systemName: s).textRole(.value, color: color).fontWeight(.medium).frame(width: column).accessibilityHidden(true)
+        LeadSymbol(name: s, color: color, column: column)
+    }
+}
+
+/// A symbol in its column. A wide one, as the one for commits, gets smaller, so it never touches the text.
+struct LeadSymbol: View {
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 17
+    @ScaledMetric(relativeTo: .body) private var lift: CGFloat = 6
+    let name: String
+    let color: Color
+    let column: CGFloat
+
+    var body: some View {
+        Image(systemName: name).resizable().scaledToFit().fontWeight(.medium).foregroundStyle(color)
+            .frame(width: min(side * 1.15, column), height: side)
+            .frame(width: column)
+            // The middle of the symbol is at the middle of the capitals.
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + lift }
+            .accessibilityHidden(true)
     }
 }
 

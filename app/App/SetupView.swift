@@ -14,8 +14,7 @@ struct SetupView: View {
     var body: some View {
         Group {
             if setup.current == nil {
-                SetupDonePage(relay: home.relays.last?.relay.name ?? "", keys: PublicKeyRow.all(model.keys), tryIt: { model.path = [.serverSetup] },
-                              done: { model.finishSetup() })
+                SetupDonePage(relay: home.relays.last?.relay.name ?? "", keys: model.keyInstalls, open: { model.path = [$0] }, done: { model.finishSetup() })
             } else {
                 SetupPage(setup: setup, relays: home.relays, words: home.words, keyStep: keyStep, isAsking: isAsking,
                           hasDemo: model.openDemo != nil, act: act)
@@ -35,6 +34,7 @@ struct SetupView: View {
             Task { keyStep = await model.makeMissingKeys(quiet: true).map { .failed($0) } ?? .ready }
         case .openSettings: if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
         case .openNotices: model.perform(.openSettings)
+        case .install: model.path = [.serverSteps(0)]
         case .scan: model.screens.show(.scan)
         case .paste: model.screens.show(.paste)
         case .banners:
@@ -59,8 +59,9 @@ struct SetupPage: View {
         case blocked(Words)
     }
 
-    enum Action { case makeKeys, openSettings, openNotices, scan, paste, banners, demo, skip(SetupStep) }
+    enum Action { case makeKeys, openSettings, openNotices, install, scan, paste, banners, demo, skip(SetupStep) }
 
+    @Environment(\.dynamicTypeSize) private var size
     let setup: SetupModel
     let relays: [RelayState]
     var words = DeviceWords.iPhone
@@ -94,7 +95,11 @@ struct SetupPage: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     AgentSignTile(size: Self.tile).padding(.bottom, Theme.Space.s)
                     NameText("Set up Agent Sign").textRole(.pageTitle).accessibilityAddTraits(.isHeader)
-                    NameText("Your agents ask. You approve with \(words.biometry.rawValue).").textRole(.row, color: Theme.Ink.secondary)
+                    // In large text, the step that comes now needs the room.
+                    if setup.current == .keys || !size.isAccessibilitySize {
+                        NameText("Your coding agent asks before it logs in to a server or signs a commit. You approve here, with \(words.biometry.rawValue).")
+                            .textRole(.row, color: Theme.Ink.secondary)
+                    }
                 }
                 .padding(.horizontal, Theme.Space.xs)
                 VStack(alignment: .leading, spacing: 0) {
@@ -125,9 +130,9 @@ struct SetupPage: View {
 
     @ViewBuilder private func keys(_ state: SetupModel.StepState, _ number: Int) -> some View {
         if state == .done {
-            SetupStepRow(number, state, "Keys made", "For SSH logins, git and SSH access.")
+            SetupStepRow(number, state, "Keys made", nil)
         } else {
-            SetupStepRow(number, state, "Make your keys", state == .now ? SetupModel.keysText : "Skipped. Pairing a relay makes them.") {
+            SetupStepRow(number, state, "Make your keys", state == .now ? SetupModel.keysText : "Skipped") {
                 if state == .now { keysNow }
             }
         }
@@ -136,26 +141,24 @@ struct SetupPage: View {
     @ViewBuilder private func pair(_ state: SetupModel.StepState, _ number: Int) -> some View {
         if state == .done {
             let one = relays.count == 1
-            SetupStepRow(number, state, "\(names) \(one ? "is" : "are") paired", "\(one ? "It" : "They") can ask this iPhone for signatures.")
+            SetupStepRow(number, state, "\(names) \(one ? "is" : "are") paired", nil)
         } else {
-            SetupStepRow(number, state, "Pair a relay", state == .now ? "On your server, run:" : "The relay is the program on your server that sends requests.") {
+            SetupStepRow(number, state, "Connect your server", state == .now ? "The relay is a small program on your server. It sends the requests here." : nil) {
                 if state == .now { pairNow }
             }
         }
     }
 
-    private static let whyBanners = "A request waits for 60 seconds only. A banner tells you at once."
-
     @ViewBuilder private func banners(_ state: SetupModel.StepState, _ number: Int) -> some View {
         if state == .done {
             let none = relays.allSatisfy { $0.banners == .notPossible }
-            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep the app open while your agent works." : nil)
+            SetupStepRow(number, state, none ? "\(names) cannot send banners" : "Banners chosen", none ? "Keep the app open while your agent works." : nil, isOff: none) { EmptyView() }
         } else if state == .now, setup.noticesDenied {
-            SetupStepRow(number, state, "Notifications are off", Self.whyBanners, isNotice: true) {
+            SetupStepRow(number, state, "Notifications are off", "If you skip this, you see requests only while this app is open.", isNotice: true) {
                 SheetButton(CardText.turnOnInSettings) { act(.openNotices) }
             }
         } else {
-            SetupStepRow(number, state, "Choose banners", Self.whyBanners) {
+            SetupStepRow(number, state, "Choose banners", state == .now ? PhoneText.whyBanners : nil) {
                 if state == .now { SheetButton("Choose banners…", isRunning: isAsking) { act(.banners) } }
             }
         }
@@ -182,15 +185,25 @@ struct SetupPage: View {
     }
 
     @ViewBuilder private var pairNow: some View {
-        CommandRow("sudo agent-sign pair", isInRow: true)
-        NameText("Then scan the code that it shows.").textRole(.value, color: Theme.Ink.secondary)
-        VStack(spacing: Theme.Space.s) {
-            SheetButton("Scan the code", symbol: .camera) { act(.scan) }
-            SheetButton("I have a link instead", .neutral) { act(.paste) }
+        part("First, install the relay", "Skip this if your server has it.") {
+            SheetButton("Install it first", .neutral) { act(.install) }
         }
-        NavigationLink(value: Route.serverSetup) {
-            Text("No relay on your server yet?").textRole(.value, color: Theme.Ink.link).fontWeight(.medium)
-                .frame(maxWidth: .infinity, minHeight: Theme.Size.hitArea)
+        part("Then pair it", "On your server, run this. Then scan the code that it shows.") {
+            CommandRow("sudo agent-sign pair", isInRow: true)
+            VStack(spacing: Theme.Space.s) {
+                SheetButton(PairProblem.scanTitle, symbol: .camera) { act(.scan) }
+                SheetButton("Paste a link instead", .neutral) { act(.paste) }
+            }
+        }
+    }
+
+    private func part<V: View>(_ title: String, _ text: String, @ViewBuilder content: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            VStack(alignment: .leading, spacing: 2) {
+                NameText(title).textRole(.noticeTitle, color: Theme.Ink.primary)
+                NameText(text).textRole(.value, color: Theme.Ink.secondary)
+            }
+            content()
         }
     }
 
@@ -209,10 +222,12 @@ private struct SetupStepRow<Content: View>: View {
     let title: String
     let text: String?
     let isNotice: Bool
+    /// Done, and there is nothing to be glad about.
+    let isOff: Bool
     let content: Content
 
-    init(_ number: Int, _ state: SetupModel.StepState, _ title: String, _ text: String?, isNotice: Bool = false, @ViewBuilder content: () -> Content) {
-        (self.number, self.state, self.title, self.text, self.isNotice) = (number, state, title, text, isNotice)
+    init(_ number: Int, _ state: SetupModel.StepState, _ title: String, _ text: String?, isNotice: Bool = false, isOff: Bool = false, @ViewBuilder content: () -> Content) {
+        (self.number, self.state, self.title, self.text, self.isNotice, self.isOff) = (number, state, title, text, isNotice, isOff)
         self.content = content()
     }
 
@@ -245,6 +260,7 @@ private struct SetupStepRow<Content: View>: View {
 
     @ViewBuilder private var mark: some View {
         switch state {
+        case .done where isOff: Image(.denied).resizable().scaledToFit().foregroundStyle(Theme.Dot.idle)
         case .done: Image(.approved).resizable().scaledToFit().foregroundStyle(Theme.Dot.ok)
         case .now where isNotice: Image(.notice).resizable().scaledToFit().foregroundStyle(Theme.Dot.warning)
         case .now: Circle().fill(Theme.Ink.primary).overlay { digit(Theme.surface) }
@@ -266,8 +282,8 @@ private struct KeyLine: View {
     let name, use: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            Image(symbol).textRole(.value, color: Theme.Ink.secondary).fontWeight(.medium).frame(width: column).accessibilityHidden(true)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+            LeadSymbol(name: symbol.rawValue, color: Theme.Ink.secondary, column: column)
             VStack(alignment: .leading, spacing: 0) {
                 NameText(name).textRole(.value)
                 NameText(use).textRole(.note)
@@ -328,22 +344,6 @@ struct PublicKeyRow: Identifiable {
     }
 }
 
-struct PairedHeader: View {
-    @ScaledMetric(relativeTo: .largeTitle) private var mark: CGFloat = 40
-    let relay: String
-    let isFirst: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Image(.approved).resizable().scaledToFit().frame(width: mark, height: mark).foregroundStyle(Theme.Dot.ok)
-                .padding(.bottom, Theme.Space.s).accessibilityHidden(true)
-            NameText("\(relay) is paired").textRole(isFirst ? .pageTitle : .act).accessibilityAddTraits(.isHeader)
-            NameText(isFirst ? "One thing is left: your servers must accept the new keys." : "Requests from it now come to this iPhone.")
-                .textRole(.row, color: Theme.Ink.secondary)
-        }
-    }
-}
-
 /// The public keys. A tap opens the share sheet.
 struct PublicKeyRows: View {
     let keys: [PublicKeyRow]
@@ -363,25 +363,73 @@ struct PublicKeyRows: View {
     }
 }
 
-/// What is left on the servers, with the public keys to share.
-struct InstallKeys: View {
+struct PairedHeader: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var mark: CGFloat = 40
     let relay: String
-    let keys: [PublicKeyRow]
-    /// Opens the page that says how to sign the first commit.
-    let tryIt: () -> Void
+    let text: String?
+    let role: TextRole
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            header("Install the public keys")
-            PublicKeyRows(keys: keys)
-            NameText("Tap a key to share it with your computer. \(keys.count == 3 ? "All three" : "All keys") also show on \(relay) with:").textRole(.note)
-                .padding(.horizontal, Theme.Space.l)
-            CommandRow("ssh-add -L")
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Image(.approved).resizable().scaledToFit().frame(width: mark, height: mark).foregroundStyle(Theme.Dot.ok)
+                .padding(.bottom, Theme.Space.s).accessibilityHidden(true)
+            NameText("\(relay) is paired").textRole(role).accessibilityAddTraits(.isHeader)
+            if let text { NameText(text).textRole(.row, color: Theme.Ink.secondary) }
         }
+    }
+}
+
+/// The last screen of the setup: what is left on the servers. The main button is the first step that is open.
+struct SetupDonePage: View {
+    let relay: String
+    let keys: [KeyInstall]
+    var open: (Route) -> Void = { _ in }
+    let done: () -> Void
+
+    var body: some View {
+        let next = keys.next
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.xl) {
+                PairedHeader(relay: relay, text: next == nil ? nil : InstallKeysPage.why, role: .pageTitle)
+                    .padding(.horizontal, Theme.Space.xs)
+                if !keys.isEmpty { list }
+                tryIt
+                VStack(spacing: Theme.Space.s) {
+                    if let next {
+                        SheetButton("Install the \(next.key.label)") { open(.installKey(next.id)) }
+                        TextButton("Done, I do the rest later", action: done)
+                    } else {
+                        SheetButton("Done", action: done)
+                    }
+                }
+            }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.xl)
+        }
+        .background(Theme.background)
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            header(keys.next == nil ? "Keys" : "Install the keys")
+            VStack(spacing: 0) {
+                ForEach(keys) { k in
+                    if k.id != keys.first?.id { Hairline(inset: Theme.Space.l) }
+                    Button { open(.installKey(k.id)) } label: { InstallRow(install: k, opens: true).padding(Self.padding) }.buttonStyle(PressStyle())
+                }
+            }
+            .background(Theme.surface, in: Self.shape)
+            if keys.next != nil {
+                NameText("You find this list later on the first screen, under Keys.").textRole(.note).padding(.horizontal, Theme.Space.l)
+            }
+        }
+    }
+
+    private var tryIt: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             header("Then try it")
-            Button(action: tryIt) {
-                ListRow(lead: .symbol(.commit), title: "Sign a test commit on \(relay)", second: "The first request comes to this iPhone.", opens: true).padding(Self.padding)
+            Button { open(.serverSteps(1)) } label: {
+                ListRow(lead: .symbol(.commit), title: "Sign a test commit on \(relay)", opens: true).padding(Self.padding)
             }
             .buttonStyle(PressStyle())
             .background(Theme.surface, in: Self.shape)
@@ -392,25 +440,4 @@ struct InstallKeys: View {
     private static let padding = EdgeInsets(top: Theme.Space.m, leading: Theme.Space.l, bottom: Theme.Space.m, trailing: Theme.Space.l)
 
     private func header(_ s: String) -> some View { ListHeader(s).padding(.horizontal, Theme.Space.l) }
-}
-
-/// The last screen of the setup.
-struct SetupDonePage: View {
-    let relay: String
-    let keys: [PublicKeyRow]
-    var tryIt: () -> Void = {}
-    let done: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                PairedHeader(relay: relay, isFirst: true).padding(.horizontal, Theme.Space.xs)
-                InstallKeys(relay: relay, keys: keys, tryIt: tryIt)
-                SheetButton("Done", action: done)
-            }
-            .padding(.horizontal, Theme.Space.l)
-            .padding(.vertical, Theme.Space.xl)
-        }
-        .background(Theme.background)
-    }
 }

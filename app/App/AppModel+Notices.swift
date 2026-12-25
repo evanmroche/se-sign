@@ -39,7 +39,7 @@ extension AppModel {
     func noToken(_ why: String) {
         guard why != lastPushProblem else { return }
         lastPushProblem = why
-        say(CardText.Keys.pushDidNotStart(why))
+        say(CardText.Keys.pushDidNotStart, detail: why)
     }
 
     /// Asks Apple for the channel of this build when it is not known. Nothing waits for this: the push

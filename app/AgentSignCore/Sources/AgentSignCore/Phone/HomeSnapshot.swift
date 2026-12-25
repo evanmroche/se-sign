@@ -138,12 +138,14 @@ public struct HomeSnapshot: Equatable {
     public var trustedHosts: Int
     public var historyEntries: Int
     public var setupState: SetupState
+    /// The names of the keys that are not installed yet.
+    public var keysToInstall: [String]
     public var time: TimeWords
 
     public init(deviceName: String = "iPhone", words: DeviceWords = .iPhone, keys: PhoneKeys, keyReading: KeyReading = .done, relays: [RelayState] = [], waiting: [WaitingRequest] = [],
                 clockAhead: [String: TimeInterval] = [:], access: [OpenAccess] = [], accessGiven: Int = 0,
                 notices: NoticeSettings? = NoticeSettings(.allowed), app: AppLife, trustedHosts: Int = 0, historyEntries: Int = 0,
-                setupState: SetupState = SetupState(), time: TimeWords = TimeWords()) {
+                setupState: SetupState = SetupState(), keysToInstall: [String] = [], time: TimeWords = TimeWords()) {
         self.deviceName = deviceName
         self.words = words
         self.keys = keys
@@ -158,6 +160,7 @@ public struct HomeSnapshot: Equatable {
         self.trustedHosts = trustedHosts
         self.historyEntries = historyEntries
         self.setupState = setupState
+        self.keysToInstall = keysToInstall
         self.time = time
     }
 
@@ -219,7 +222,7 @@ public struct HomeSnapshot: Equatable {
     public var accessFooter: Words? {
         let names = Set(accessRows.map(\.title)).count == 1 ? OpenAccess.open(access, now: time.now).first?.relay : nil
         guard accessGiven <= 3, !accessRows.isEmpty else { return nil }
-        return Words(.plain, "To close the normal connection now, run this on \(names ?? "the relay"). It does not cancel the approval.",
+        return Words(.plain, "To close the connection now, run this on \(names ?? "the relay"):",
                      command: "agent-sign-lock")
     }
 
@@ -253,7 +256,7 @@ public struct HomeSnapshot: Equatable {
             }
         }
         if !r.isChecked { return (.busy, "Checking") }
-        if r.relay.keysStale == true { return (.notice, "Has an old key list. Agent Sign sends it again.") }
+        if r.relay.keysStale == true { return (.notice, "Has an old key list") }
         return (.ok, "Connected")
     }
 
@@ -283,6 +286,13 @@ public struct HomeSnapshot: Equatable {
         case .sshCA?: return .access
         case nil: return .key
         }
+    }
+
+    /// Under the row that opens the steps. Nil: every key is where it belongs, so there is no row.
+    public var installText: String? {
+        let n = keys.signing.filter { $0.state == .works && keysToInstall.contains($0.key.raw) }.count
+        guard keyReading == .done, n > 0 else { return nil }
+        return n == 1 ? "1 key is not installed yet" : "\(n) keys are not installed yet"
     }
 
     /// `New key…` is the last row only when no key has trouble.

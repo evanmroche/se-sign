@@ -14,9 +14,9 @@ public struct BannerWay: View {
 
     public init(relay: String) {
         stations = [
-            Station(symbol: .relay, name: relay, does: "Seals the request"),
-            Station(symbol: .notifications, name: "Apple", does: "Delivers it. Cannot open it"),
-            Station(symbol: .iPhone, name: "This iPhone", does: "Opens it and checks it"),
+            Station(symbol: .relay, name: relay, does: "Locks the request, so that only this iPhone can read it"),
+            Station(symbol: .notifications, name: "Apple", does: "Delivers it. Cannot read it"),
+            Station(symbol: .iPhone, name: "This iPhone", does: "Unlocks it and checks it"),
         ]
     }
 
