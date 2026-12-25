@@ -45,6 +45,8 @@ protocol FleetWorker: AnyObject {
 final class FleetState: ObservableObject {
     @Published private(set) var overall = ""
     @Published private(set) var parts: [FleetPlan.Part] = []
+    /// The devices that each relay names, by rk. Each relay's own claim.
+    @Published private(set) var devices: [String: [RelayStatus.Device]] = [:]
 
     static let tickTime: TimeInterval = 5
     /// How often a relay is asked for its status: while its update runs, and at other times.
@@ -158,6 +160,8 @@ final class FleetState: ObservableObject {
             (count, target) = (results, worker.target)
             seen = await see(relays, now)
         } while count != results || target != worker.target
+        let known = looks.compactMapValues { $0.status?.devices }
+        if devices != known { devices = known }
         var actions: [FleetPlan.Action] = []
         change {
             $0.problem = worker.problem

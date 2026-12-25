@@ -2,13 +2,18 @@
 import AppKit
 import Foundation
 
-/// Opening the app again (Finder, Spotlight, `open -a`) shows the main window.
+/// Opening the app again (Finder, Spotlight, `open -a`) shows the main window. The main menu sends
+/// its own commands here.
 @MainActor
 final class DeskAppDelegate: NSObject, NSApplicationDelegate {
     private let onReopen: @MainActor () -> Void
+    private let onSettings: @MainActor () -> Void
+    private let onQuit: @MainActor () -> Void
 
-    init(onReopen: @escaping @MainActor () -> Void) {
+    init(onReopen: @escaping @MainActor () -> Void, onSettings: @escaping @MainActor () -> Void, onQuit: @escaping @MainActor () -> Void) {
         self.onReopen = onReopen
+        self.onSettings = onSettings
+        self.onQuit = onQuit
         super.init()
     }
 
@@ -16,6 +21,11 @@ final class DeskAppDelegate: NSObject, NSApplicationDelegate {
         onReopen()
         return false
     }
+
+    @objc func showSettings(_ sender: Any?) { onSettings() }
+
+    /// Not `terminate`: a restart for an update calls that, and must not wait for an answer.
+    @objc func quitByHand(_ sender: Any?) { onQuit() }
 
     /// Closing the window does not quit the app. The desk keeps watching.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

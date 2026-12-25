@@ -1,7 +1,7 @@
 import Foundation
 
 /// What guards each signature with a Mac Secure Enclave key. It is fixed when the key is made.
-public enum MacKeyProtection: String, Codable {
+public enum MacKeyProtection: String, Codable, Sendable {
     /// Touch ID, and only the fingers enrolled when the key was made.
     case touchID = "touch-id"
     /// The Mac's login password (or Touch ID, or an Apple Watch).

@@ -113,145 +113,13 @@ func die(_ s: String) -> Never {
 func pair(_ link: String, device: String, enclave: Bool, yubikey: Bool, allowPassword: Bool) async {
     let l: PairingLink
     do { l = try PairingLink(link) } catch { die("\(error)") }
-    // Before any key is made and before the one-time code goes out.
-    let paired: [Relay]
-    do { paired = try store.relaysForWrite() } catch { die("\(error)") }
-    if let r = DeskKeyRules.pairingRefusal(name: l.name, rk: l.relay.rk, paired: paired) { die(r.description) }
-    // A keys.json that cannot be read stops the pairing: it must not be replaced with less.
-    let existing: [DeskStore.DeskKey]
-    do { existing = try store.keysForWrite() } catch { die("\(error)") }
-    var stored: [DeskStore.DeskKey] = []
-    // YubiKey keys from the agent, if one is plugged in and loaded.
-    if yubikey, !sock.isEmpty, let ids = try? AgentClient(socketPath: sock).identities() {
-        for (name, id) in DeskKeys.pick(from: ids).sorted(by: { $0.key < $1.key }) {
-            guard let k = try? SSHPublicKey(blob: id.blob) else { continue }
-            stored.append(.init(name: name, line: k.line(comment: "yubikey-\(name)"), source: .agent))
-            print("key \(name): \(k.fingerprint) (YubiKey, \(id.comment))")
-        }
-    }
-    if yubikey && stored.isEmpty { print("no YubiKey keys in the agent (plug it in, then add it with ssh-add -s <PKCS#11 library>)") }
-    // The Mac's own Secure Enclave keys, made once and kept.
-    // The key files this run made. A pairing that fails before keys.json holds them destroys
-    // them again, so no key file is left without a keys.json entry (a retry would skip it).
-    // A file that existed before this run is never in this list.
-    var madeFiles: [String] = []
-    if enclave {
-        for name in ["mac-git", "mac-login"] {
-            do {
-                // makeEnclaveKey refuses when the key file exists but keys.json lacks the key.
-                let k: DeskStore.DeskKey
-                if let old = existing.first(where: { $0.name == name && $0.isEnclave }) {
-                    k = old
-                } else {
-                    k = try store.makeEnclaveKey(name, allowPassword: allowPassword)
-                    madeFiles.append(name)
-                }
-                stored.append(k)
-                print("key \(name): \((try? SSHPublicKey(line: k.line))?.fingerprint ?? "?") (Mac Secure Enclave, \(k.protectionText))")
-            } catch {
-                print("key \(name): not made (\(error))")
-            }
-        }
-    }
-    // Keys added since an earlier pairing (key new, key add) stay: every relay gets the same set.
-    for k in existing where !stored.contains(where: { $0.name == k.name || $0.blob == k.blob }) {
-        stored.append(k)
-        print("key \(k.name): kept from keys.json")
-    }
-    // The keys this run adds to keys.json: the agent's YubiKey keys and the new Mac keys. The
-    // others came from keys.json, and the merge below reads them again under the lock.
-    let added = stored.filter { k in !existing.contains(where: { $0.name == k.name && $0.blob == k.blob }) }
-    // Destroys the key files this run made, then stops.
-    func fail(_ why: String) -> Never {
-        for name in madeFiles {
-            do {
-                try store.destroyEnclaveKey(name)
-                print("key \(name): deleted again, the pairing failed")
-            } catch {
-                print("key \(name): could not delete \(store.enclaveURL(name).path) (\(error)). Delete it by hand before you pair again.")
-            }
-        }
-        die(why)
-    }
-    guard !stored.isEmpty else { fail("no keys to pair: plug in the YubiKey, or let the Mac make its own (omit --no-enclave)") }
-    var keys: [String: String] = [:]
-    for k in stored { keys[k.name] = k.line }
-    let t: TransportSigner
-    let rk: String
-    let merged: [DeskStore.DeskKey]
+    let m = DeskKeyManager(store: store, agentSocket: sock, transport: { try store.transport() })
+    if allowPassword { m.makeEnclaveKey = { try store.makeEnclaveKey($0, allowPassword: true) } }
     do {
-        t = try store.transport()
-        var relay = l.relay
-        relay.device = device
-        // A link without local= keeps the address that `agent-sign-desk local` set before.
-        relay.localURL = l.local ?? store.relays.first { $0.rk == l.relay.rk }?.localURL
-        // The one-time code goes over the main URL. The local URL gets it only after the relay
-        // proved there, with its signature, that it owns that port: the code is sent once, and
-        // a retry after a lost answer would fail anyway.
-        let res: RelayClient.PairResult
-        do {
-            res = try await RelayClient(relay: relay, signer: t)
-                .pair(code: l.code, device: device, apnsToken: "", apnsEnv: "development", keys: keys,
-                      transportKey: t.publicPoint!)
-        } catch let e as RelayError where e.unreachable && relay.localURL != nil {
-            guard await RelayClient(relay: localOnly(relay), signer: t).provesKey() else { throw e }
-            print("\(relay.url.host ?? "the main URL") cannot be reached: pairing through \(relay.localURL!.absoluteString)")
-            res = try await RelayClient(relay: localOnly(relay), signer: t)
-                .pair(code: l.code, device: device, apnsToken: "", apnsEnv: "development", keys: keys,
-                      transportKey: t.publicPoint!)
-        }
-        rk = res.rk
-        if let notice = res.updateNotice { print(notice) }
-        guard rk == l.relay.rk else { fail("the relay answered with another identity") }
-        // The local URL stays only when the relay answers through it with its signature.
-        if relay.localURL != nil, let why = await probeLocal(relay, t) {
-            print("local URL \(relay.localURL!.absoluteString) not kept: \(why)")
-            relay.localURL = nil
-        }
-        do {
-            try store.updateRelays { now in
-                // Again under the lock: another pairing may have ended meanwhile.
-                if let r = DeskKeyRules.pairingRefusal(name: relay.name, rk: relay.rk, paired: now) { throw r }
-                return now.filter { $0.rk != relay.rk } + [relay]
-            }
-        } catch {
-            // The relay holds this device already.
-            await store.undoPairing(RelayClient(relay: relay, signer: t, useLocal: true))
-            throw error
-        }
-        // Under the lock, keys.json as it is now: a key that the window added meanwhile stays,
-        // and a key that the window deleted meanwhile stays deleted. Only this run's keys are
-        // added; each replaces a key with the same name or blob.
-        merged = try store.updateKeys { now in added + now.filter { k in !added.contains(where: { $0.name == k.name || $0.blob == k.blob }) } }
-    } catch {
-        fail("\(error)")
-    }
-    // keys.json holds the new key files now: from here on, they stay.
-    // The window and the menu show this name.
-    try? Data(device.utf8).write(to: store.dir.appendingPathComponent("device"), options: .atomic)
-    print("paired \(l.name) (rk \(rk)) as \(device), keys: \(merged.map(\.name).joined(separator: ", "))")
-    // The other relays get the same key set, and so does this one when keys.json changed
-    // during the pairing.
-    var sent: [String: String] = [:]
-    for k in merged { sent[k.name] = k.line }
-    if store.relays.count > 1 || sent != keys {
-        print(await DeskKeyManager(store: store, agentSocket: sock, transport: { t }).sync().summary)
-    }
-}
-
-/// Calls the relay through its local URL only. Returns nil when the relay works and proves its
-/// key there, or the reason it does not.
-func probeLocal(_ relay: Relay, _ t: TransportSigner) async -> String? {
-    guard relay.localURL != nil else { return "no local URL" }
-    return await RelayClient(relay: localOnly(relay), signer: t).problem()
-}
-
-/// The relay with its local URL as its only URL.
-func localOnly(_ relay: Relay) -> Relay {
-    var only = relay
-    if let l = relay.localURL { only.url = l }
-    only.localURL = nil
-    return only
+        let p = try await m.pair(l, device: device, enclave: enclave, yubikey: yubikey) { print($0) }
+        print("paired \(p.relay.name) (rk \(p.relay.rk)) as \(p.relay.device ?? device), keys: \(p.keys.map(\.name).joined(separator: ", "))")
+        if let sent = await m.syncAfter(p) { print(sent.summary) }
+    } catch { die("\(error)") }
 }
 
 /// `agent-sign-desk local <relay> <url|off>`: sets or clears the loopback fallback of a relay
@@ -266,9 +134,9 @@ func localCommand(_ a: [String]) async {
         changed.localURL = nil
     } else {
         do { changed.localURL = try Relay.checkLocalURL(a[1]) } catch { die("\(error)") }
-        let t: TransportSigner
-        do { t = try store.transport() } catch { die("\(error)") }
-        if let why = await probeLocal(changed, t) { die("\(a[1]) did not answer as \(relay.name): \(why)") }
+        let why: String?
+        do { why = try await DeskKeyManager(store: store, agentSocket: sock, transport: { try store.transport() }).probeLocal(changed) } catch { die("\(error)") }
+        if let why { die("\(a[1]) did not answer as \(relay.name): \(why)") }
     }
     var found = false
     do {
@@ -497,7 +365,7 @@ func showAndFocusRunningCopy(wait: TimeInterval) -> Bool {
 }
 
 /// The app menu, Edit, and Window. An accessory app shows no menu bar, but the key
-/// equivalents (Cmd-Q, Cmd-C, Cmd-A, Cmd-W) still work while its window is key.
+/// equivalents still work while its window is key.
 @MainActor
 func deskMainMenu() -> NSMenu {
     let main = NSMenu()
@@ -508,9 +376,13 @@ func deskMainMenu() -> NSMenu {
         item.submenu = m
         main.addItem(item)
     }
-    submenu("Agent Sign Desk", [("Quit Agent Sign Desk", #selector(NSApplication.terminate(_:)), "q")])
-    submenu("Edit", [("Copy", #selector(NSText.copy(_:)), "c"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
-    submenu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w")])
+    submenu("Agent Sign Desk", [("Settings…", #selector(DeskAppDelegate.showSettings(_:)), ","),
+                                ("Quit Agent Sign Desk", #selector(DeskAppDelegate.quitByHand(_:)), "q")])
+    // A capital letter is the letter with Shift.
+    submenu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                     ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                     ("Select All", #selector(NSText.selectAll(_:)), "a")])
+    submenu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Close", #selector(NSWindow.performClose(_:)), "w")])
     return main
 }
 
@@ -539,6 +411,7 @@ func startApp(showWindow: Bool) -> Never {
         app.applicationIconImage = icon
     }
     UserDefaults.standard.register(defaults: [DeskSettings.showMenuBarIconKey: true, DeskSettings.showDetailsKey: false,
+                                              DeskSettings.soundKey: true, DeskSettings.shortcutKey: false,
                                               DeskSettings.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
     // Never on from an earlier run: the owner turns it on for each delete.
     DeskSettings.turnOffYubiKeyDelete()
@@ -552,10 +425,19 @@ func startApp(showWindow: Bool) -> Never {
         if updater.crashedBefore != nil { fleet.retry(FleetPlan.deskID) }
         fleet.updateAll()
     }
-    let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet)
+    let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet, store: store)
     let window = DeskWindowController(model: state.model)
-    let menu = MenuBarController(model: state.model, iconDir: store.dir, openWindow: { window.show() })
-    let delegate = DeskAppDelegate(onReopen: { window.show() })
+    state.model.actions.showRequest = {
+        // The card is the only panel of this kind, and only while a request waits.
+        NSApp.windows.first { $0 is DeskNSPanel && $0.isVisible }?.makeKeyAndOrderFront(nil)
+    }
+    let shortcut = RequestShortcut(pressed: { state.model.actions.showRequest() })
+    // The window has one page, so each place is the window.
+    let open: @MainActor (DeskPlace) -> Void = { _ in window.show() }
+    let settings = SettingsWindowController(model: state.model, shortcut: shortcut, open: open)
+    let menu = MenuBarController(model: state.model, iconDir: store.dir, open: open, openSettings: { settings.show() })
+    let delegate = DeskAppDelegate(onReopen: { window.show() }, onSettings: { settings.show() },
+                                   onQuit: { DeskQuit.quit(waiting: state.model.snapshot.waiting.count) })
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
     Task.detached {
@@ -575,7 +457,7 @@ func startApp(showWindow: Bool) -> Never {
     }
     if showWindow { window.show() }
     // The delegate is weak in NSApplication: keep it and the others alive.
-    withExtendedLifetime((delegate, menu, notice, state, updater, fleet, feed)) { app.run() }
+    withExtendedLifetime((delegate, menu, settings, shortcut, notice, state, updater, fleet, feed)) { app.run() }
     exit(0)
 }
 
@@ -652,17 +534,11 @@ case "phone":
 case "trust":
     guard args.count == 3, args[1].hasPrefix("SHA256:") else { die("usage: agent-sign-desk trust SHA256:<fp> <name>") }
     do {
-        try store.updatePins { pins in
-            var p = pins
-            p[args[1]] = args[2]
-            return p
-        }
+        let others = try store.trust(args[1], as: args[2])
+        print("trusted \(args[1]) as \(args[2])")
+        // One host can have several keys. A second host under this name looks the same on a card.
+        for fp in others { print("note: \(fp) has the name \(args[2]) too. If that is another host, give one of them another name.") }
     } catch { die("\(error)") }
-    print("trusted \(args[1]) as \(args[2])")
-    // One host can have several keys. A second host under this name looks the same on a card.
-    for (fp, name) in store.pins where name.lowercased() == args[2].lowercased() && fp != args[1] {
-        print("note: \(fp) has the name \(name) too. If that is another host, give one of them another name.")
-    }
 default:
     print("usage: agent-sign-desk pair '<link>' [--device name] [--no-enclave] [--no-yubikey] [--allow-password] | run | show | list | forget <relay|rk> | local <relay|rk> <url|off> | trust SHA256:<fp> <name> | key new|delete|add|remove|create|sync ... | update [now | retry <part>] | phone [channel|key|upload] ...")
     exit(args.isEmpty ? 0 : 1)
