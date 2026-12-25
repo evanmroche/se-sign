@@ -52,7 +52,7 @@ final class CardTextTests: XCTestCase {
                        Words(.danger, "Refused: this Mac marks the host key as revoked",
                              "A line in ~/.ssh/known_hosts says that this key must not be used."))
         XCTAssertEqual(CardText.refusal(.unknownKey, relay: relay, .mac).fact, "Refused: this key is not on this Mac")
-        XCTAssertEqual(CardText.refusal(.other("Something new"), relay: relay, .iPhone), 
+        XCTAssertEqual(CardText.refusal(.other("Something new"), relay: relay, .iPhone),
                        Words(.danger, "Refused: this app does not know the reason", "Update Agent Sign on this iPhone."))
     }
 

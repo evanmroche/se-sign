@@ -510,4 +510,3 @@ public struct LoginOrSignatureCheck: RequestCheck {
         inner.check(&review, request: request, data: data, context: context)
     }
 }
-
