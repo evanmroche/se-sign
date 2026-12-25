@@ -38,6 +38,9 @@ final class DeskCardController: ObservableObject {
     var onKeyboard: (Bool) -> Void = { _ in }
     var onTrust: () -> Void = {}
     var onOpenApp: () -> Void = {}
+    /// The page where the owner adds a fingerprint.
+    var onOpenSettings: () -> Void = { NSWorkspace.shared.open(DeskCardController.touchIDSettings) }
+    static let touchIDSettings = URL(string: "x-apple.systempreferences:com.apple.Touch-ID-Settings.extension")!
     var onUnexpected: () -> Void = {}
 
     private(set) var card: DeskCard
@@ -202,6 +205,7 @@ final class DeskCardController: ObservableObject {
         case .close: onClose()
         case .cancel, .checkAgain, .denyAgain: onPress(action)
         case .openApp: onOpenApp()
+        case .openSettings: onOpenSettings()
         case .copyPath: if case .signFailed(.noLibrary(let path)) = card.phase { Clipboard.copy(path) }
         case .deny, .approve, .tryAgain, .unlock:
             guard mayAnswer(byKey: byKey) else { return update() }

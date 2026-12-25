@@ -22,7 +22,7 @@ struct SampleCard: View {
         words = .iPhone
         #endif
         var s = CardState(phase: phase, timeLeft: left, now: Sample.now)
-        s.locale = Locale(identifier: "en_GB")
+        s.locale = Locale(identifier: "en_US")
         s.timeZone = .gmt
         change(&s)
         _state = State(initialValue: s)

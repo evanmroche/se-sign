@@ -166,8 +166,9 @@ public struct SampleState: Equatable {
     fit.ax3.unknown.end iphone yes
     fit.ax5.unknown iphone off
     fit.ax5.unknown.end iphone yes
-    fit.ax3.access iphone yes
-    fit.ax5.access iphone yes
+    fit.ax3.access iphone off
+    fit.ax3.access.end iphone yes
+    fit.ax5.access iphone off
     fit.unread iphone off
     phase.loading both no
     phase.loaderror both no
@@ -232,7 +233,7 @@ public struct SampleState: Equatable {
     refused.noyubikey mac no
     refused.revoked mac no
     stress.subject both off
-    stress.author both yes
+    stress.author both off
     stress.caller both yes
     stress.word both off
     stress.host both yes

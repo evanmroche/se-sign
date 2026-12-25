@@ -332,6 +332,8 @@ public struct FactGroup: View {
     private let showAll: (CheckedRow) -> Void
     private let link: String?
     private let openLink: () -> Void
+    /// The rows share the height that there is.
+    var fillsHeight = false
 
     public init(_ rows: [CheckedRow], link: String? = nil, focused: CardControl? = nil, isOpen: @escaping (CheckedRow) -> Bool = { _ in false },
                 showAll: @escaping (CheckedRow) -> Void = { _ in }, openLink: @escaping () -> Void = {}) {
@@ -343,12 +345,19 @@ public struct FactGroup: View {
         self.openLink = openLink
     }
 
+    func filling() -> Self {
+        var g = self
+        g.fillsHeight = true
+        return g
+    }
+
     public var body: some View {
         CheckedSurface {
             ForEach(rows.indices, id: \.self) { i in
                 if i > 0 { Hairline(inset: Theme.rowPadding.leading) }
                 let row = rows[i]
                 FactRow(row, isOpen: isOpen(row), isFocused: focused == .fold(.checked(row.label))) { showAll(row) }
+                    .frame(maxHeight: fillsHeight ? .infinity : nil)
             }
             if let link {
                 if !rows.isEmpty { Hairline(inset: Theme.rowPadding.leading) }

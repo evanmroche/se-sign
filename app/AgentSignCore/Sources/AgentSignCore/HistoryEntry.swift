@@ -108,7 +108,9 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         var s = state ?? CardState(phase: .ready, timeLeft: 0, now: date)
         s.choices.showDetails = true
         let card = CardModel(v, relay: relay.name, state: s, words: words)
-        let grant = card.grants.first { $0.seconds == granted }?.rows.filter { $0.label == "Where" } ?? []
+        // A card that ended has no times any more.
+        s.phase = .ready
+        let grant = CardModel(v, relay: relay.name, state: s, words: words).grants.first { $0.seconds == granted }?.rows.filter { $0.label == "Where" } ?? []
         let from = CardModel.fromRow(v, details: false)
         let files = card.files.map { [CheckedRow("Changes", CardText.filesChanged($0.count))] } ?? []
         var checked = grant + files + card.checked.filter { $0.label != "From" }

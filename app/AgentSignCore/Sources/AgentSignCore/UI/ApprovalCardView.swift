@@ -70,7 +70,7 @@ extension CardModel {
         out += times.filter(\.isEnabled).map { .time($0.seconds) }
         out += grants.filter(\.isShown).compactMap(\.notice?.toggle).filter(\.isEnabled).map { .toggle($0.danger) }
         if message.count > Self.foldedLines, !isOpen(.message) { out.append(.fold(.message)) }
-        if (files?.count ?? 0) > ChangedFilesView.folded, !isOpen(.files) { out.append(.fold(.files)) }
+        if ChangedFilesView.folds(files ?? []), !isOpen(.files) { out.append(.fold(.files)) }
         out += checked.filter { $0.value.isCut && !isOpen(.checked($0.label)) }.map { .fold(.checked($0.label)) }
         if trustLink != nil { out.append(.trust) }
         out += claims.filter { ($0.isCommand ? $0.value.text.count > 150 : $0.cut.isCut) && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
@@ -93,6 +93,8 @@ public struct ApprovalCardView<Extra: View>: View {
     @State private var viewport: CGFloat = 0
     @State private var noticeEnd = CGFloat.infinity
     @State private var sawEnd = false
+    /// The rows go on under the footer.
+    @State private var hasMoreBelow = false
     /// The result that the footer has come to rest with.
     @State private var restsWith: String?
 
@@ -194,10 +196,9 @@ public struct ApprovalCardView<Extra: View>: View {
     /// The notices that show, in the order of the card.
     private var shownNotices: [CardModel.NoticeItem] { model.notices + model.grants.filter(\.isShown).compactMap(\.notice) }
 
-    /// A switch is at the end of its own text, so nobody can turn it on without the end on the screen.
+    /// Nobody may approve before the end of the notices, or of the times and what they mean, was on the screen.
     private var mustRead: Bool {
-        guard isCompact, !sawEnd, let last = shownNotices.last else { return false }
-        return last.toggle == nil
+        isCompact && !sawEnd && (!shownNotices.isEmpty || !model.times.isEmpty)
     }
 
     private var endIsOnScreen: Bool { isCompact && viewport > 0 && noticeEnd <= viewport }
@@ -253,7 +254,7 @@ public struct ApprovalCardView<Extra: View>: View {
             }
             if !model.times.isEmpty {
                 TimePicker(model.times, focused: focused, pick: actions.pick)
-                GrantBlock(model.grants, title: model.checkedTitle, focused: focused, set: actions.set)
+                GrantBlock(model.grants, title: model.checkedTitle, line: model.sessionsLine, focused: focused, set: actions.set)
                     .background(alignment: .bottom) { endMark }
             }
         }
@@ -337,8 +338,20 @@ public struct ApprovalCardView<Extra: View>: View {
                 .modifier(CardWidth())
                 .padding(.top, isCompact ? Theme.Space.m : hasTop ? Theme.Size.blockGap : 0)
                 .padding(.bottom, Theme.Space.l)
+                .onGeometryChange(for: Bool.self) { g in
+                    guard let seen = g.bounds(of: .named(Self.scroll)) else { return false }
+                    return g.size.height - Theme.Space.l > seen.maxY + 1
+                } action: { hasMoreBelow = $0 }
             }
             .coordinateSpace(.named(Self.scroll))
+            // A line that is cut in half looks like the end of the text.
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [Theme.cardPage.opacity(0), Theme.cardPage], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Theme.Size.scrollFade)
+                    .opacity(hasMoreBelow ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(isCompact ? .visible : .automatic)

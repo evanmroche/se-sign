@@ -66,7 +66,7 @@ final class BannerTests: XCTestCase {
         // Anyone can write the time of an open push, so the relay says how it ended.
         XCTAssertEqual(step(.request(r, rid: "a", exp: 1_000), sealed: false), .fetch(r, rid: "a"))
         XCTAssertEqual(step(.ended(r, rid: "a")), .show(.over, card: false))
-        XCTAssertEqual(step(.unknown), .show(.unknownPush, card: false))
+        XCTAssertEqual(step(.unknown), .show(.unpaired, card: false))
         XCTAssertEqual(step(.unknown, sealed: false), .show(.unpaired, card: true))
         XCTAssertEqual(step(.empty, sealed: false), .show(.empty, card: false))
         // A read error is not "Not from a paired relay".
@@ -81,11 +81,11 @@ final class BannerTests: XCTestCase {
             return c
         }
         var c = written(.unpaired, card: true)
-        XCTAssertEqual([c.title, c.subtitle, c.body], ["Not from a paired relay", "", "A push came from a relay that is not paired. Open Agent Sign for help."])
+        XCTAssertEqual([c.title, c.subtitle, c.body], ["Not from a paired relay", "", "Open Agent Sign for help."])
         XCTAssertNil(c.sound)
         XCTAssertEqual(c.interruptionLevel, .passive)
         XCTAssertEqual(c.categoryIdentifier, Banners.category)
-        c = written(.unknownPush, card: false)
+        c = written(.unpaired, card: false)
         XCTAssertNil(c.sound)
         XCTAssertEqual(c.interruptionLevel, .passive)
         XCTAssertEqual(c.categoryIdentifier, "")

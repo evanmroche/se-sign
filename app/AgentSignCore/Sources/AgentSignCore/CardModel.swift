@@ -185,7 +185,8 @@ public struct CardState: Equatable, Sendable {
     /// Deny on the desk card, while only Approve waits for a look at another time.
     public var denyWorks = false
     public var locale = Locale.current
-    public var timeZone = TimeZone.current
+    /// The one of the process, which is the one of the device. The samples set it.
+    public var timeZone = NSTimeZone.default
     /// What the owner uses to sign this request. It gives Approve its symbol.
     public var signsWith = RequestPhase.Waiting.biometry
 
@@ -257,9 +258,11 @@ public struct CardModel: Equatable {
         public var sentence: String?
         /// The sentence is a name of the request, drawn in the monospaced font.
         public var mono = false
+        /// What to do, under a name.
+        public var advice: String?
         /// Nil: no switch, or the request is over.
         public var toggle: Switch?
-        public var spoken: String { [fact, sentence].compactMap { $0 }.joined(separator: ". ") }
+        public var spoken: String { [fact, sentence, advice].compactMap { $0 }.joined(separator: ". ") }
     }
 
     public struct Time: Equatable {
@@ -283,7 +286,7 @@ public struct CardModel: Equatable {
 
     public struct Button: Equatable {
         public enum Action: String, Sendable {
-            case deny, approve, denyAgain, tryAgain, checkAgain, unlock, cancel, close, openApp, copyPath
+            case deny, approve, denyAgain, tryAgain, checkAgain, unlock, cancel, close, openApp, openSettings, copyPath
         }
         public enum Look: String, Sendable { case primary, neutral, strong, outline }
 
@@ -358,9 +361,11 @@ public struct CardModel: Equatable {
     public private(set) var pinnedLine: String?
     public private(set) var times: [Time] = []
     public private(set) var grants: [Grant] = []
+    /// The gray line under the grant.
+    public private(set) var sessionsLine: String?
     public private(set) var checkedTitle: String
     /// Who asks, when it needs a group of its own, with `fromTitle`. In a login it is the first of
-    /// `checked`, and in an SSH access the first row of each grant.
+    /// `checked`.
     public private(set) var from: CheckedRow?
     public private(set) var fromTitle: String
     /// The whole message, one item for each line. The view folds it after `foldedLines`.
@@ -469,7 +474,7 @@ public struct CardModel: Equatable {
         func item(_ n: Notice, until: String = "") -> NoticeItem {
             let t = CardText.notice(n, relay: relay, kind: v.kind, until: until, w)
             var i = NoticeItem(level: n.level, fact: t.fact, sentence: t.sentence)
-            if case .unusualUser = n { i.mono = true }
+            if case .unusualUser = n { (i.mono, i.advice) = (true, "If you did not expect this name, deny.") }
             // Before the YubiKey is unlocked there is nothing to approve, so there is no switch.
             if let d = n.danger, !phase.isOver, !phase.needsYubiKey {
                 i.toggle = .init(danger: d, text: CardText.danger(d), isOn: s.choices.switches.contains(d), isEnabled: asks)
@@ -480,22 +485,26 @@ public struct CardModel: Equatable {
         level = all.map(\.level).max() ?? .routine
         notices = all.filter { if case .longAccess = $0 { return false } else { return true } }.map { item($0) }
 
-        if case .access? = v.facts, v.refusal == nil {
+        // After the end there is nothing to pick, and the result says until when.
+        if case .access? = v.facts, v.refusal == nil, !phase.isOver {
             let picked = v.time(picked: s.choices.time)
             for d in v.durations {
                 times.append(.init(seconds: d, text: CardText.time(d), spoken: CardText.spokenTime(d), isPicked: d == picked, isEnabled: asks))
                 let until = clock(s.now.addingTimeInterval(TimeInterval(d)))
                 let long = Danger.access(d) != nil
                 grants.append(.init(seconds: d, isShown: d == picked, act: CardText.act(v, picked: d) ?? [],
-                                    rows: [Self.fromRow(v, details: details)].compactMap { $0 } + (long ? [] : Self.grantRows(until: until, relay: relay)),
+                                    rows: long ? [] : Self.grantRows(until: until, relay: relay),
                                     notice: long ? item(.longAccess(d), until: until) : nil))
             }
+            // The same for every time, so it stands under all of them.
+            sessionsLine = CardText.sessionsLine
         }
         let named = notices.map(\.fact) + grants.filter(\.isShown).compactMap(\.notice?.fact)
         pinnedLine = named.count > 1 ? CardText.warnings(named.count) : named.first
 
-        // A commit has the title "What you sign" over its rows, and nobody signs this one.
-        if v.kind != .login, grants.isEmpty { from = Self.fromRow(v, details: details) }
+        // A commit has the title "What you sign" over its rows, and nobody signs this one. The rows of an
+        // SSH access follow the time, and this one does not.
+        if v.kind != .login { from = Self.fromRow(v, details: details) }
         let rows = Self.rows(v, s, details: details)
         checked = rows.filter { details || !$0.detail }
         if case .git(let f)? = v.facts {
@@ -530,7 +539,7 @@ public struct CardModel: Equatable {
     }
 
     private static func grantRows(until: String, relay: String) -> [CheckedRow] {
-        [.init("New logins", "Until about \(until)", "Open sessions can stay longer. The server decides."),
+        [.init("New logins", "Until about \(until)"),
          .init("Where", "All servers set up for \(relay)")]
     }
 
@@ -559,6 +568,9 @@ public struct CardModel: Equatable {
             var second = "Matches the key you trust"
             if s.trustedNow {
                 second = "You trusted this key now"
+            } else if !f.namesHostKey {
+                // Never "matches": the client named the key, and the signed login does not.
+                second = "You trust this key, but this login does not name it"
             } else if showsClaimedHost(v) {
                 second = "You trust this key as \(name)"
             } else if details, let d = f.pin?.trusted {
@@ -643,14 +655,24 @@ public struct CardModel: Equatable {
     /// True when the subject or the tag name is cut, and nobody opened it.
     private func subjectUnread(_ s: CardState) -> Bool { act?.subject?.text.isCut == true && !s.choices.subjectOpened }
 
+    /// The row of a name in a commit or a tag that is cut, and that nobody opened.
+    private func unreadName(_ v: Review?) -> String? {
+        guard v?.kind == .commit || v?.kind == .tag else { return nil }
+        return checked.first { ["Author", "Tagger", "Committer"].contains($0.label) && $0.value.isCut && !isOpen(.checked($0.label)) }?.label
+    }
+
     /// The switches that show now.
     var toggles: [Switch] { (notices + grants.filter(\.isShown).compactMap(\.notice)).compactMap(\.toggle) }
 
     private func right(_ v: Review?, _ relay: String, _ s: CardState, _ phase: RequestPhase) -> String? {
         if s.typing { return CardText.stopTyping }
         if phase == .ready || phase == .notReady {
-            if !s.choices.warningsSeen, pinnedLine != nil { return CardText.readWarning }
+            if !s.choices.warningsSeen {
+                if pinnedLine != nil { return CardText.readWarning }
+                if !times.isEmpty { return CardText.scrollToSeeAll }
+            }
             if subjectUnread(s) { return v?.kind == .tag ? CardText.readTagName : CardText.readSubject }
+            if let label = unreadName(v) { return CardText.readName(label) }
         }
         if s.waiting > 0 { return CardText.moreWaiting(s.waiting) }
         return s.requestNumber >= RequestCount.many ? CardText.manyRequests(s.requestNumber, relay: relay) : nil
@@ -662,7 +684,8 @@ public struct CardModel: Equatable {
         switch phase {
         case .notReady, .ready:
             // One check for every rule: all switches, the whole subject, the notices, and time.
-            let ready = phase == .ready && s.timeLeft > 0 && !subjectUnread(s) && (s.choices.warningsSeen || pinnedLine == nil)
+            let ready = phase == .ready && s.timeLeft > 0 && !subjectUnread(s) && unreadName(v) == nil
+                && (s.choices.warningsSeen || (pinnedLine == nil && times.isEmpty))
                 && toggles.allSatisfy(\.isOn)
             let kind = v?.kind ?? .unknown, time = v?.time(picked: s.choices.time)
             let high = level >= .high
@@ -678,12 +701,14 @@ public struct CardModel: Equatable {
         case .denyNotSent: return [Button(.denyAgain, "Deny again")]
         case .signFailed(let t):
             switch t {
-            case .notSetUp, .keyDead, .keyMissing, .relayRenamed: return [deny, open]
+            // iOS has no way from an app to the page of Face ID.
+            case .notSetUp where w.isMac: return [deny, Button(.openSettings, "Open System Settings")]
+            case .keyDead, .keyMissing, .relayRenamed: return [deny, open]
             case .noLibrary: return [deny, Button(.copyPath, "Copy path")]
             // It signs, so it looks like Approve.
             default: return [deny, Button(.tryAgain, "Try again", .primary)]
             }
-        case .notConfirmed(timeOver: false): return (s.canClose ? [close] : []) + [Button(.checkAgain, "Check again")]
+        case .notConfirmed(timeOver: false): return [close, Button(.checkAgain, "Check again")]
         case .timeUp(gaveUp: true), .expired, .ended: return [close]
         case .pin(let step):
             let signs = v?.signsAfterPIN(deniedMinutesAgo: s.deniedMinutesAgo) == true
