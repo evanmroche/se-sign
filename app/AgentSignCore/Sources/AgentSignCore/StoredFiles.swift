@@ -82,7 +82,7 @@ public extension CardText {
                 if !r.checked.isEmpty { lines.append("  \(r.checkedTitle)") }
                 lines += r.checked.map { "    \($0.label): \($0.value.whole)" }
                 if !r.claims.isEmpty { lines.append("  \(claimsTitle). \(claimsLine(r.relay))") }
-                lines += r.claims.map { "    \($0.label): \($0.value.text)" }
+                lines += r.claims.filter { $0.label != Origin.steps }.map { "    \($0.label): \($0.value.text)" }
             }
             return lines.joined(separator: "\n") + "\n"
         }.joined(separator: "\n")

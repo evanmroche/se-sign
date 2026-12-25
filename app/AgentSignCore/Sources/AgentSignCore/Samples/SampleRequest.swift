@@ -63,7 +63,7 @@ enum SampleRequest {
         var r = request("login", w.data)
         r.binds = [.init(hostKey: hostKey(5).base64EncodedString(), sessionID: session.base64EncodedString(),
                          signature: sig.data.base64EncodedString(), forwarding: forwarded)]
-        r.caller = .init(user: "ops", cmdline: command, cwd: "/home/ops", chain: ["ssh", "bash", "agent"])
+        r.caller = .init(user: "ops", cmdline: command, cwd: "/home/ops", chain: ["ssh", "bash", "claude", "zsh"])
         return r
     }
 
@@ -98,7 +98,7 @@ enum SampleRequest {
         var r = request("git", Data("SSHSIG".utf8) + w.data)
         r.payload = p.base64EncodedString()
         r.remote = "git@github.com:example/widgets.git"
-        r.caller = .init(user: "ops", cmdline: "git commit -S", cwd: "/home/ops/widgets", chain: ["agent-sign-git", "git", "agent"])
+        r.caller = .init(user: "ops", cmdline: "git commit -S", cwd: "/home/ops/widgets", chain: ["agent-sign-git", "git", "bash", "claude", "zsh"])
         return r
     }
 
@@ -116,7 +116,7 @@ enum SampleRequest {
 
     static func access(_ key: String = "ssh-ca", change: (inout SignRequest) -> Void = { _ in }) -> Review {
         var r = request(key, hostKey(6))
-        r.caller = .init(user: "ops", cmdline: "agent-sign-unlock", cwd: "/home/ops", chain: ["agent-sign-unlock", "agent"])
+        r.caller = .init(user: "ops", cmdline: "agent-sign-unlock", cwd: "/home/ops", chain: ["agent-sign-unlo", "bash", "claude", "zsh"])
         change(&r)
         return review(r)
     }

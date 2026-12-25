@@ -33,15 +33,21 @@ public struct ClaimRow: Equatable, Codable, Sendable {
     public var mono: Bool
     /// Only with details on.
     public var detail: Bool
-    /// The programs of `Started by`, the first one first. `value` has them as text, for a copy.
-    public var chain: [Claim]?
+    /// The row says which program asked, or shows its steps. `value` has it as text, for a copy.
+    public var origin: Origin?
 
-    public init(_ label: String, _ value: Claim, mono: Bool = false, detail: Bool = false, chain: [Claim]? = nil) {
+    public init(_ label: String, _ value: Claim, mono: Bool = false, detail: Bool = false, origin: Origin? = nil) {
         self.label = label
         self.value = value
         self.mono = mono
         self.detail = detail
-        self.chain = chain
+        self.origin = origin
+    }
+
+    /// Which program asked, and with details every program.
+    public static func startedBy(_ o: Origin) -> [ClaimRow] {
+        [Claim(o.text).map { ClaimRow("Started by", $0, origin: o) },
+         Claim(o.programs.map(\.text).joined(separator: ", ")).map { ClaimRow(Origin.steps, $0, detail: true, origin: o) }].compactMap { $0 }
     }
 
     /// The value as the card first draws it.
@@ -81,12 +87,14 @@ public struct RelayClaims: Equatable, Sendable {
     public var account: Claim?
     public var command: Claim?
     public var others: [Claim] = []
+    /// True for the claims of a request, also when the relay named no program.
+    private var ofRequest = false
 
     public init() {}
 
     /// The longest name of a program, a user or a device.
     static let maxName = 64
-    /// The most programs of a chain. A relay sends 5.
+    /// The most programs of a chain. A relay sends 9.
     static let maxPrograms = 32
 
     /// The repo of a commit or tag: the remote, or the folder when there is none to show.
@@ -103,10 +111,8 @@ public struct RelayClaims: Equatable, Sendable {
         account = r.caller?.user.flatMap { HostName.isPlainUser($0) ? nil : Claim($0, max: Self.maxName) }
         command = Claim(r.caller?.cmdline)
         others = (r.others ?? []).compactMap { Claim($0, max: Self.maxName) }
+        ofRequest = true
     }
-
-    /// "agent, bash, ssh": the text of the chain.
-    private var startedBy: Claim? { Claim(programs.map(\.text).joined(separator: ", ")) }
 
     /// "mac-desk, ipad", at most 4 names.
     var alsoAsked: Claim? {
@@ -123,7 +129,7 @@ public struct RelayClaims: Equatable, Sendable {
     }
 
     /// The rows in their order. `showHost`: the host in the command says something new.
-    func rows(_ kind: RequestKind, showHost: Bool, details: Bool) -> [ClaimRow] {
+    func rows(_ kind: RequestKind, relay: String, showHost: Bool, details: Bool) -> [ClaimRow] {
         var out: [ClaimRow] = []
         func add(_ label: String, _ c: Claim?, mono: Bool = false, detail: Bool = false) {
             if let c, details || !detail { out.append(.init(label, c, mono: mono, detail: detail)) }
@@ -134,7 +140,7 @@ public struct RelayClaims: Equatable, Sendable {
             add("Folder", folder, detail: true)
         }
         add("Account", account)
-        if let startedBy { out.append(.init("Started by", startedBy, chain: programs)) }
+        if ofRequest { out += ClaimRow.startedBy(.init(programs, for: kind, relay: relay)).filter { details || !$0.detail } }
         add("Command", command, mono: true, detail: true)
         add("Also asked", alsoAsked)
         return out

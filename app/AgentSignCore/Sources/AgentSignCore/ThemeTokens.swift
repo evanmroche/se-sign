@@ -132,6 +132,8 @@ public enum Symbols: String, CaseIterable, Sendable {
     case touchID = "touchid"
     case mac = "laptopcomputer"
     case iPhone = "iphone"
+    /// A program on another machine.
+    case program = "macwindow"
     case password = "ellipsis.rectangle"
     case camera
     case pushService = "cloud"
@@ -167,8 +169,5 @@ public enum Symbols: String, CaseIterable, Sendable {
     case add = "plus"
     case opensPage = "chevron.right"
     case unfold = "chevron.down"
-    /// Between two programs: the first one ran the second one. The other is for a column.
-    case ran = "chevron.compact.right"
-    case ranBelow = "chevron.compact.down"
     case opensSafari = "arrow.up.right"
 }

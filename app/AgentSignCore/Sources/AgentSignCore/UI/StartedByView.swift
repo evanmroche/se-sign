@@ -1,128 +1,76 @@
-import Foundation
 #if canImport(SwiftUI)
 import SwiftUI
-#endif
 
-/// The programs that led to a request, the first one first: small quiet pills with a chevron between
-/// them. They wrap as whole pills. In large text they stand in a column. The names are claims.
-public struct ProgramChain {
-    /// The most pills with details off, and the most characters of a name in one.
-    static let most = 4, maxName = 24
+/// Which program asked: its name, and what it did in plain words. Only `ClaimGroup` draws it, because
+/// a program can change its name.
+struct StartedByView: View {
+    @Environment(\.dynamicTypeSize) private var size
+    private let origin: Origin
+    private let whole: Bool
 
-    let programs: [Claim]
-    let all: Bool
-
-    /// `all`: every program, with its whole name.
-    public init(_ programs: [Claim], all: Bool = false) {
-        self.programs = programs
-        self.all = all
+    /// `whole`: a long name is not cut.
+    init(_ origin: Origin, whole: Bool = false) {
+        self.origin = origin
+        self.whole = whole
     }
 
-    /// Cut in the middle: a name often ends in what tells it from another one.
-    static func short(_ name: String) -> String {
-        guard name.count > maxName else { return name }
-        let half = (maxName - 1) / 2
-        return "\(name.prefix(maxName - 1 - half))…\(name.suffix(half))"
-    }
-
-    /// The text of each pill. The last one can be "+2".
-    static func pills(_ programs: [Claim], all: Bool) -> [String] {
-        let shown = (all ? programs[...] : programs.prefix(most)).map { all ? $0.text : short($0.text) }
-        return shown + (shown.count < programs.count ? ["+\(programs.count - shown.count)"] : [])
-    }
-
-    /// "Started by agent, which ran bash, which ran ssh."
-    static func spoken(_ programs: [Claim], all: Bool) -> String {
-        let shown = all ? programs[...] : programs.prefix(most)
-        let more = programs.count - shown.count
-        return "Started by \(shown.map(\.text).joined(separator: ", which ran "))" + (more > 0 ? ", and \(more) more." : ".")
-    }
-}
-
-#if canImport(SwiftUI)
-extension ProgramChain: View {
-    public var body: some View { Pills(names: Self.pills(programs, all: all), spoken: Self.spoken(programs, all: all)) }
-
-    private struct Pills: View {
-        @Environment(\.dynamicTypeSize) private var size
-        @Environment(\.increasedContrast) private var more
-        let names: [String]
-        let spoken: String
-
-        var body: some View {
-            let column = size.isAccessibilitySize
-            let layout = column ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs)) : AnyLayout(WrappingRow(gap: Theme.Space.xs))
-            layout {
-                ForEach(names.indices, id: \.self) { i in
-                    let next = i < names.count - 1
-                    if column {
-                        pill(names[i], isFirst: i == 0)
-                        if next { chevron(.ranBelow).padding(.leading, Theme.Space.m) }
-                    } else {
-                        // The chevron stays with the pill before it, so a line never starts with one.
-                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
-                            pill(names[i], isFirst: i == 0)
-                            if next { chevron(.ran) }
-                        }
-                    }
-                }
+    var body: some View {
+        // Gray as every claim: in black it would look like something that this device checked.
+        let gray = Theme.Ink.secondary
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Theme.Space.s))
+        layout {
+            Image(origin.main == .notKnown ? .unknown : .program).textRole(.value, color: gray)
+            VStack(alignment: .leading, spacing: 2) {
+                LongText(origin.name(whole: whole)).textRole(.value, color: gray).fontWeight(.medium)
+                NameText(origin.did).textRole(.note)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: spoken))
-        }
-
-        /// An outline and gray words: a button of the card has a fill.
-        private func pill(_ name: String, isFirst: Bool) -> some View {
-            Text(verbatim: name)
-                .textRole(.note)
-                .fontWeight(isFirst ? .semibold : .regular)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Theme.Space.s)
-                .padding(.vertical, 2)
-                .overlay(RoundedRectangle(cornerRadius: Theme.Space.s, style: .continuous).strokeBorder(more ? Theme.controlBorder : Theme.hairline))
-        }
-
-        private func chevron(_ s: Symbols) -> some View {
-            Image(s).textRole(.note).imageScale(.small)
         }
     }
 }
 
-/// Views in a row that go on in the next line, each one whole.
-struct WrappingRow: Layout {
-    let gap: CGFloat
+/// Every program between the first one and the request, from top to bottom. A thin line joins the
+/// numbers.
+struct StepList: View {
+    @ScaledMetric(relativeTo: .footnote) private var column = Theme.Size.leadColumn
+    #if os(macOS)
+    private let line: CGFloat = 15
+    #else
+    @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 18
+    #endif
+    private let programs: [Claim]
 
-    private func places(_ width: CGFloat, _ subviews: Subviews) -> (points: [CGPoint], size: CGSize) {
-        var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
-        for view in subviews {
-            let s = view.sizeThatFits(.init(width: width, height: nil))
-            if x > 0, x + s.width > width {
-                x = 0
-                y += line + gap
-                line = 0
+    init(_ programs: [Claim]) { self.programs = programs }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: Origin.steps).textRole(.note).padding(.bottom, Theme.Space.xs)
+                .accessibilityLabel(Text(verbatim: "\(CardText.spokenClaim) \(Origin.steps)"))
+            ForEach(programs.indices, id: \.self) { i in step(i, programs[i].text) }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func step(_ i: Int, _ name: String) -> some View {
+        let isLast = i == programs.count - 1
+        return HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+            Text(verbatim: "\(i + 1)").textRole(.note).monospacedDigit().frame(width: column)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) { words(name) }
+                VStack(alignment: .leading, spacing: 0) { words(name) }
             }
-            points.append(CGPoint(x: x, y: y))
-            x += s.width + gap
-            line = max(line, s.height)
-            widest = max(widest, x - gap)
         }
-        return (points, CGSize(width: widest, height: y + line))
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        places(proposal.width ?? .infinity, subviews).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, p) in zip(subviews, places(bounds.width, subviews).points) {
-            view.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), proposal: .init(width: bounds.width, height: nil))
+        .padding(.bottom, isLast ? 0 : Theme.Space.s)
+        .background(alignment: .leading) {
+            if !isLast { Theme.controlBorder.opacity(0.5).frame(width: 1).padding(.top, line).frame(width: column) }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: Origin.spokenStep(i, name)))
     }
 
-    /// The label beside the row stands on the line of the first one.
-    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? {
-        guard guide == .firstTextBaseline, let first = subviews.first else { return nil }
-        return bounds.minY + first.dimensions(in: .init(width: bounds.width, height: nil))[.firstTextBaseline]
+    @ViewBuilder private func words(_ name: String) -> some View {
+        LongText(name).textRole(.note).fontWeight(.medium)
+        if let note = Origin.note(name) { Text(verbatim: note).textRole(.note).fixedSize(horizontal: false, vertical: true) }
     }
 }
 #endif

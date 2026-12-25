@@ -76,7 +76,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         var checked = grant + card.checked.filter { $0 != from }
         for i in checked.indices { checked[i].value = CutText(ShownText.clean(checked[i].value.whole, max: Self.maxStored)) }
         let claims = card.claims.compactMap { row in
-            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail, chain: row.chain) }
+            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail, origin: row.origin) }
         }
         let why = v.refusal.map { CardText.refusal($0, relay: relay.name, words).fact }
         self.init(id: id, date: date, .request(.init(

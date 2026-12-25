@@ -119,6 +119,13 @@ public struct SampleState: Equatable {
     card.access.desk mac yes
     card.access.2min mac yes
     card.access.desk.8h mac off
+    card.startedby.agent both yes
+    card.startedby.script both yes
+    card.startedby.shell both yes
+    card.startedby.unknown both yes
+    card.startedby.steps both yes
+    card.startedby.hostile both yes
+    card.startedby.long both yes
     card.others both yes
     card.nocaller both yes
     card.more both yes

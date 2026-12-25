@@ -51,7 +51,9 @@ extension HistoryEntry {
 
     static let sampleUnknownHost = sample(21, "Log in to an unknown host as root", .denied, checked: [
         CheckedRow("User", "root"), CheckedRow("Host key", "SHA256:Zm3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469", mono: true),
-    ], claims: [ClaimRow("Host", Claim("db-02")!), ClaimRow("Started by", Claim("agent, bash, ssh")!, chain: ["agent", "bash", "ssh"].compactMap { Claim($0) })])
+    ], claims: [ClaimRow("Host", Claim("db-02")!)] + ClaimRow.startedBy(sampleOrigin))
+
+    static let sampleOrigin = Origin(["zsh", "claude", "bash", "ssh"].compactMap { Claim($0) }, for: .login, relay: "build-vm")
 }
 
 /// The pages Overview and History, and the first start.
