@@ -228,7 +228,7 @@ final class DeskPhaseTests: XCTestCase {
 }
 
 /// An ssh-agent with one key, whose YubiKey does what the test says.
-private final class FakeAgent: @unchecked Sendable {
+final class FakeAgent: @unchecked Sendable {
     let path: String
     private let key: Data, fd: Int32, lock = NSLock()
     private var _hasKey = true, _signed = 0
