@@ -79,7 +79,8 @@ final class Gallery {
         let size = Self.argument("-gallery-size") ?? "large"
         let w = UIWindow(windowScene: scene)
         w.overrideUserInterfaceStyle = look == "dark" ? .dark : .light
-        w.traitOverrides.preferredContentSizeCategory = Self.sizes[size] ?? .large
+        // Only on request: with a fixed size, the audit says that no text can grow.
+        if Self.argument("-gallery-size") != nil { w.traitOverrides.preferredContentSizeCategory = Self.sizes[size] ?? .large }
         if contrast { w.traitOverrides.accessibilityContrast = .high }
         w.rootViewController = UIHostingController(rootView: sample.screen(defaults: .appGroup))
         w.makeKeyAndVisible()
