@@ -50,6 +50,9 @@ public struct DeskActions {
     /// Reads the serial again. For the settings page: a poll never does it.
     public var readYubiKey: @MainActor () -> Void = {}
 
+    /// Gives the card of the oldest waiting request the keyboard. It answers nothing.
+    public var showRequest: @MainActor () -> Void = {}
+
     public init() {}
 }
 

@@ -37,14 +37,14 @@ final class WindowSamples: SampleSet {
             page("desk.alloffline") { s in
                 for i in s.relays.indices { s.relays[i].reachable = false }
             },
-            Sample("desk.norelay", .window(520, 800)) { DeskWindowView(model: DeskModel(.sampleEmpty)) },
+            Sample("desk.norelay", .window(520, 600)) { DeskWindowView(model: DeskModel(.sampleEmpty)) },
         ]
     }
 
     private func page(_ id: String, _ change: @escaping (inout DeskSnapshot) -> Void) -> Sample {
         var s = DeskSnapshot.sampleReady
         change(&s)
-        return Sample(id, .window(520, 920), ends: ["Quit Agent Sign Desk"]) { DeskWindowView(model: DeskModel(s)) }
+        return Sample(id, .window(520, 700), ends: ["Check for updates"]) { DeskWindowView(model: DeskModel(s)) }
     }
 }
 #endif

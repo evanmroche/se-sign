@@ -49,9 +49,6 @@ public final class DeskWindowController {
 /// under small gray labels. "Show details" adds URLs, fingerprints, and the full log lines.
 struct DeskWindowView: View {
     @ObservedObject var model: DeskModel
-    @AppStorage(DeskSettings.showDetailsKey) private var showDetails = false
-    @AppStorage(DeskSettings.showMenuBarIconKey) private var showMenuBarIcon = true
-    @AppStorage(DeskSettings.allowYubiKeyDeleteKey) private var allowYubiKeyDelete = false
 
     var body: some View {
         ScrollView {
@@ -60,48 +57,12 @@ struct DeskWindowView: View {
                 RelaysPage(desk: model.snapshot)
                 KeysPage(desk: model.snapshot, actions: model.actions)
                 HistoryPage(desk: model.snapshot)
-                DeskSection("Settings") { settings }
+                DeskSection("Updates") { UpdatesPage(fleet: model.snapshot.fleet, actions: model.actions) }
             }
             .padding(20)
         }
         .frame(minWidth: 420, minHeight: 380)
         .background(Theme.background)
-    }
-
-    @ViewBuilder private var settings: some View {
-        DeskRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Show in menu bar", isOn: $showMenuBarIcon).toggleStyle(.switch)
-                Text("When it is off, open Agent Sign Desk again to see this window.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        Hairline()
-        DeskRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Show details", isOn: $showDetails).toggleStyle(.switch)
-                Text("Shows URLs, fingerprints, and every row of a request.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        Hairline()
-        DeskRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle("Allow deleting keys from the YubiKey", isOn: $allowYubiKeyDelete).toggleStyle(.switch)
-                Text("Shows Delete from YubiKey on YubiKey keys. A delete cannot be undone. This turns itself off after each delete, when the window closes, and when the desk starts.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        Hairline()
-        UpdatesPage(fleet: model.snapshot.fleet, actions: model.actions)
-        Hairline()
-        DeskRow {
-            HStack {
-                Text("Stops the desk until you open it again.").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Quit Agent Sign Desk") { NSApp.terminate(nil) }
-            }
-        }
     }
 }
 #endif

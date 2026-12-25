@@ -11,11 +11,11 @@ public enum DeskSettings {
     /// "Install updates automatically". Off by default.
     public static let autoKey = "autoUpdate"
     /// "Allow deleting keys from the YubiKey". Off by default, off at each launch, off when the
-    /// window closes, and off again after each delete.
+    /// main window or the settings close, and off again after each delete.
     public static let allowYubiKeyDeleteKey = "allowYubiKeyDelete"
-    /// "Play a sound for a request". Nothing reads it yet.
+    /// "Play a sound for a request". On by default.
     public static let soundKey = "requestSound"
-    /// The shortcut that gives the waiting card the keyboard. Nothing reads it yet.
+    /// The shortcut that gives the waiting card the keyboard. Off by default.
     public static let shortcutKey = "showRequestShortcut"
 
     public static func turnOffYubiKeyDelete() {

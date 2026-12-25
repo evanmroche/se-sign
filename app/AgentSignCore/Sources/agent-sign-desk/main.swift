@@ -365,7 +365,7 @@ func showAndFocusRunningCopy(wait: TimeInterval) -> Bool {
 }
 
 /// The app menu, Edit, and Window. An accessory app shows no menu bar, but the key
-/// equivalents (Cmd-Q, Cmd-C, Cmd-A, Cmd-W) still work while its window is key.
+/// equivalents still work while its window is key.
 @MainActor
 func deskMainMenu() -> NSMenu {
     let main = NSMenu()
@@ -376,9 +376,13 @@ func deskMainMenu() -> NSMenu {
         item.submenu = m
         main.addItem(item)
     }
-    submenu("Agent Sign Desk", [("Quit Agent Sign Desk", #selector(NSApplication.terminate(_:)), "q")])
-    submenu("Edit", [("Copy", #selector(NSText.copy(_:)), "c"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
-    submenu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w")])
+    submenu("Agent Sign Desk", [("Settings…", #selector(DeskAppDelegate.showSettings(_:)), ","),
+                                ("Quit Agent Sign Desk", #selector(DeskAppDelegate.quitByHand(_:)), "q")])
+    // A capital letter is the letter with Shift.
+    submenu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                     ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                     ("Select All", #selector(NSText.selectAll(_:)), "a")])
+    submenu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Close", #selector(NSWindow.performClose(_:)), "w")])
     return main
 }
 
@@ -407,6 +411,7 @@ func startApp(showWindow: Bool) -> Never {
         app.applicationIconImage = icon
     }
     UserDefaults.standard.register(defaults: [DeskSettings.showMenuBarIconKey: true, DeskSettings.showDetailsKey: false,
+                                              DeskSettings.soundKey: true, DeskSettings.shortcutKey: false,
                                               DeskSettings.autoKey: false, DeskSettings.allowYubiKeyDeleteKey: false])
     // Never on from an earlier run: the owner turns it on for each delete.
     DeskSettings.turnOffYubiKeyDelete()
@@ -422,8 +427,17 @@ func startApp(showWindow: Bool) -> Never {
     }
     let feed = FleetFeed(model: state.model, updater: updater, fleet: fleet, store: store)
     let window = DeskWindowController(model: state.model)
-    let menu = MenuBarController(model: state.model, iconDir: store.dir, openWindow: { window.show() })
-    let delegate = DeskAppDelegate(onReopen: { window.show() })
+    state.model.actions.showRequest = {
+        // The card is the only panel of this kind, and only while a request waits.
+        NSApp.windows.first { $0 is DeskNSPanel && $0.isVisible }?.makeKeyAndOrderFront(nil)
+    }
+    let shortcut = RequestShortcut(pressed: { state.model.actions.showRequest() })
+    // The window has one page, so each place is the window.
+    let open: @MainActor (DeskPlace) -> Void = { _ in window.show() }
+    let settings = SettingsWindowController(model: state.model, shortcut: shortcut, open: open)
+    let menu = MenuBarController(model: state.model, iconDir: store.dir, open: open, openSettings: { settings.show() })
+    let delegate = DeskAppDelegate(onReopen: { window.show() }, onSettings: { settings.show() },
+                                   onQuit: { DeskQuit.quit(waiting: state.model.snapshot.waiting.count) })
     let notice = DeskNotice.Listener(onShow: { window.show() })
     app.delegate = delegate
     Task.detached {
@@ -443,7 +457,7 @@ func startApp(showWindow: Bool) -> Never {
     }
     if showWindow { window.show() }
     // The delegate is weak in NSApplication: keep it and the others alive.
-    withExtendedLifetime((delegate, menu, notice, state, updater, fleet, feed)) { app.run() }
+    withExtendedLifetime((delegate, menu, settings, shortcut, notice, state, updater, fleet, feed)) { app.run() }
     exit(0)
 }
 
