@@ -258,7 +258,7 @@ func updateCommand(_ a: [String]) {
     case nil:
         // The setting of the app, also when this command does not run in its bundle.
         let automatic = UserDefaults(suiteName: launchAgentLabel)?.bool(forKey: DeskSettings.autoKey) ?? UserDefaults.standard.bool(forKey: DeskSettings.autoKey)
-        print(FleetPlan.report(r, automatic: automatic))
+        print(FleetPlan.report(r, automatic: automatic, delivery: PhoneDelivery.load(store.dir), done: store.data.update))
         if !deskRuns() { print("Agent Sign Desk does not run, so this is the last known state.") }
         return
     case "now" where a.count == 1:
@@ -431,11 +431,13 @@ func startApp(showWindow: Bool) -> Never {
     let approver = PanelApprover(hooks: .init(playsSound: { UserDefaults.standard.bool(forKey: DeskSettings.soundKey) },
                                               openApp: { window.show(.keys) }, unexpected: { window.show(.history) }))
     state.model.actions.showRequest = { approver.showRequest() }
+    updater.willRestart = { window.keepForRestart() }
     let shortcut = RequestShortcut(pressed: { state.model.actions.showRequest() })
     state.model.actions.showPairing = { window.show(.pair) }
     state.model.actions.showSample = { if state.model.snapshot.waiting.isEmpty { DeskSampleRequest.show() } }
     let open: @MainActor (DeskPlace) -> Void = { window.show($0) }
     let settings = SettingsWindowController(model: state.model, shortcut: shortcut, open: open)
+    state.model.actions.showPhoneSettings = { settings.showPhone(addKey: $0) }
     let menu = MenuBarController(model: state.model, iconDir: store.dir, open: open, openSettings: { settings.show() })
     let delegate = DeskAppDelegate(onReopen: { window.show() }, onSettings: { settings.show() },
                                    onQuit: { DeskQuit.quit(waiting: state.model.snapshot.waiting.count) })
@@ -468,7 +470,7 @@ func startApp(showWindow: Bool) -> Never {
     } else {
         fleet.start()
     }
-    if showWindow { window.show() }
+    if showWindow { window.show() } else if !rolledBack { window.showAfterRestart() }
     if !rolledBack, state.isNew, !UserDefaults.standard.bool(forKey: DeskSettings.startedKey) {
         // The first start: the owner sees the setup. Once, because launchd starts the desk at each login.
         UserDefaults.standard.set(true, forKey: DeskSettings.startedKey)

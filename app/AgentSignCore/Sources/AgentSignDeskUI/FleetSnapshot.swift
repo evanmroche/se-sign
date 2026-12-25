@@ -24,18 +24,23 @@ public struct FleetSnapshot: Equatable {
     public var notes: Set<FleetNote>
     /// A check or an install runs on this Mac.
     public var busy: Bool
-    /// Why this Mac cannot update itself, in the words of the engine. nil: it can.
-    public var unavailable: String?
-    /// The commit, short, that "Install and restart" installs on this Mac.
-    public var installable: String?
-    /// The state of this Mac's app and of the iPhone app in one sentence each, from the engine.
-    public var summary: String
-    public var phoneNote: String?
+    /// The update began: automatic updates are on, the owner clicked, or a part works.
+    public var started: Bool
+    /// This process has checked the release, and the last check did not refuse it. Only then a command
+    /// may hold its commit.
+    public var checked: Bool
+    /// The source that this Mac follows, when it is not the usual one and a server can read it.
+    public var repo: String?
+    /// The engine's own words about the last check and the trusted signers, for the details only.
+    public var rawProblem: String
+    /// The name of a relay that this Mac is too old for: it cannot answer its requests.
+    public var newerRelay: String?
+    public var phone: PhoneWay
 
     public init(release: ReleasePhase = .unchecked, target: ReleaseTarget? = nil, version: String = "", checkedAt: Date? = nil,
                 doneAt: Date? = nil, doneParts: Int = 0, automatic: Bool = false, parts: [PartSnapshot] = [], otherDevices: [OtherDevice] = [],
-                notes: Set<FleetNote> = [], busy: Bool = false, unavailable: String? = nil, installable: String? = nil,
-                summary: String = "", phoneNote: String? = nil) {
+                notes: Set<FleetNote> = [], busy: Bool = false, started: Bool = false, checked: Bool = false, repo: String? = nil,
+                rawProblem: String = "", newerRelay: String? = nil, phone: PhoneWay = PhoneWay()) {
         self.release = release
         self.target = target
         self.version = version
@@ -47,13 +52,58 @@ public struct FleetSnapshot: Equatable {
         self.otherDevices = otherDevices
         self.notes = notes
         self.busy = busy
-        self.unavailable = unavailable
-        self.installable = installable
-        self.summary = summary
-        self.phoneNote = phoneNote
+        self.started = started
+        self.checked = checked
+        self.repo = repo
+        self.rawProblem = rawProblem
+        self.newerRelay = newerRelay
+        self.phone = phone
     }
 
-    public var canUpdate: Bool { unavailable == nil }
+    public var canUpdate: Bool { release != .unavailable && release != .noSigners }
+}
+
+/// How the iPhone gets a new version, and what this Mac has for that.
+public struct PhoneWay: Equatable {
+    public var testFlight: Bool
+    /// False: the file with this setting cannot be read, so nothing starts for the iPhone.
+    public var readable: Bool
+    /// The ID of the upload key. Nil: there is no key.
+    public var keyID: String?
+    /// The owner agreed that this Mac sends each version without a question.
+    public var sendsAlone: Bool
+    /// Touch ID cannot be used, so the login password opens the key.
+    public var usesPassword: Bool
+    /// Apple's number for the app.
+    public var appNumber: String?
+    /// Nil: not read yet.
+    public var signing: Signing?
+    /// Xcode is on this Mac, chosen or not.
+    public var hasXcode: Bool
+    /// The file with the build settings is there.
+    public var hasSettings: Bool
+
+    public enum Signing: Equatable {
+        case ready
+        case endsSoon(Date)
+        case missing
+    }
+
+    public init(testFlight: Bool = false, readable: Bool = true, keyID: String? = nil, sendsAlone: Bool = false, usesPassword: Bool = false,
+                appNumber: String? = nil, signing: Signing? = nil, hasXcode: Bool = false, hasSettings: Bool = true) {
+        self.testFlight = testFlight
+        self.readable = readable
+        self.keyID = keyID
+        self.sendsAlone = sendsAlone
+        self.usesPassword = usesPassword
+        self.appNumber = appNumber
+        self.signing = signing
+        self.hasXcode = hasXcode
+        self.hasSettings = hasSettings
+    }
+
+    /// What the owner uses to open the key.
+    public var opener: String { usesPassword ? "login password" : "Touch ID" }
 }
 
 public struct ReleaseTarget: Equatable {
@@ -125,14 +175,31 @@ public struct PartSnapshot: Equatable, Identifiable {
     public var started: Date?
     /// The next automatic try.
     public var nextTry: Date?
-    /// When the app on the iPhone stops working.
+    /// When the app on the iPhone stops working. In the phase `signing`: when this Mac can sign no new one.
     public var ends: Date?
+    /// When it got another version, and when the last try failed.
+    public var updated: Date?
+    public var failed: Date?
+    /// No try starts by itself any more. A relay then skips this release until its owner allows it.
+    public var stopped: Bool
+    /// The iPhone app for TestFlight: its build number, if a built copy waits here, and when Apple got
+    /// it and ended its check.
+    public var build: String?
+    public var hasCopy: Bool
+    public var sent: Date?
+    public var ready: Date?
+    /// Of a relay: it no longer knows this Mac, when it answered last, and why it does not now, in our words.
+    public var unpaired = false
+    public var lastAnswer: Date?
+    public var trouble: String?
     /// The engine's own text, for the details only. It can hold words of a relay: never build a
     /// title, a button, or a command from it.
     public var rawReason: String
 
     public init(id: String, name: String, kind: Kind, version: String = "", state: State, phase: PartPhase, step: PartStep? = nil,
-                started: Date? = nil, nextTry: Date? = nil, ends: Date? = nil, rawReason: String = "") {
+                started: Date? = nil, nextTry: Date? = nil, ends: Date? = nil, updated: Date? = nil,
+                failed: Date? = nil, stopped: Bool = false, build: String? = nil, hasCopy: Bool = false, sent: Date? = nil, ready: Date? = nil,
+                rawReason: String = "") {
         self.id = id
         self.name = name
         self.kind = kind
@@ -143,6 +210,13 @@ public struct PartSnapshot: Equatable, Identifiable {
         self.started = started
         self.nextTry = nextTry
         self.ends = ends
+        self.updated = updated
+        self.failed = failed
+        self.stopped = stopped
+        self.build = build
+        self.hasCopy = hasCopy
+        self.sent = sent
+        self.ready = ready
         self.rawReason = rawReason
     }
 }
@@ -177,7 +251,7 @@ public enum PartPhase: Equatable, CaseIterable {
     case noGo, asRoot, notFound
 
     // The iPhone app.
-    case locked, battery, notTrusted, noDevMode, noXcode, noXcodeGen, noSettings, noIdentity, checkingVersion, notChosen
+    case locked, battery, notTrusted, noDevMode, noXcode, noXcodeGen, noSettings, noIdentity, checkingVersion, notInstalled, notChosen
     /// The app stops soon, or stopped.
     case expires, ended
 

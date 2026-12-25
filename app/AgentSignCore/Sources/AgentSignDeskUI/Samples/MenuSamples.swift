@@ -42,6 +42,10 @@ final class MenuSamples: SampleSet {
         .sample(1500, "Let build-vm log in to your servers", .expired),
     ]
 
+    static func updates(_ all: [(String, FleetSnapshot)]) -> [Sample] {
+        all.map { id, fleet in MenuSamples().menu(id, ends: ["Quit Agent Sign Desk"]) { $0.fleet = fleet } }
+    }
+
     private func menu(_ id: String, submenus: Bool = false, ends: [String], _ change: (inout DeskSnapshot) -> Void) -> Sample {
         var desk = DeskSnapshot.sampleReady
         desk.device = "mac-desk"

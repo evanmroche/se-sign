@@ -58,6 +58,13 @@ final class RelaySamples: SampleSet {
         return [
             page("desk.relays.empty", .relays, ends: ["requests to this Mac."]) { $0.relays = [] },
             page("desk.relay.open", .relays, open: [first], ends: ["Up to date"]) { $0.relays[1].viaLocal = false },
+            page("desk.relay.behind", .relays, open: [first], ends: ["is behind.", "release is 1.4.0."]) { s in
+                s.relays[1].viaLocal = false
+                s.fleet = .sample(behind: true, automatic: false)
+                for i in 0..<2 { (s.fleet.parts[i].id, s.fleet.parts[i].kind) = (s.relays[i].rk, .relay) }
+                s.fleet.parts[1].version = "1.4.0+\(FleetSnapshot.sampleCommit)"
+                (s.fleet.parts[1].state, s.fleet.parts[1].phase) = (.current, .current)
+            },
             page("desk.vialocal", .relays, open: [second], ends: ["without the internet"]),
             page("desk.relay.trouble", .relays, open: [first], ends: ["every 30 seconds.", "Pair it again."]) { s in
                 s.relays[0].reachable = false

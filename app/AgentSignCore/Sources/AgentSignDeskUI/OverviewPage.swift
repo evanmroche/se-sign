@@ -7,7 +7,7 @@ import SwiftUI
 /// own card.
 struct DeskStatus: Equatable {
     enum Step: Equatable {
-        case tryAgain, pairAgain, setUp, showKeys, showFile(String)
+        case tryAgain, pairAgain, setUp, showKeys, showFile(String), updateAll
 
         var title: String {
             switch self {
@@ -16,6 +16,7 @@ struct DeskStatus: Equatable {
             case .setUp: return "Set up…"
             case .showKeys: return "Show keys"
             case .showFile: return "Show in Finder"
+            case .updateAll: return "Update everything"
             }
         }
     }
@@ -26,7 +27,8 @@ struct DeskStatus: Equatable {
     var text: String?
     var step: Step?
 
-    init(_ desk: DeskSnapshot, time: ListTime) {
+    /// `showsDone`: the row for an update that ended stands under it.
+    init(_ desk: DeskSnapshot, time: ListTime, showsDone: Bool = true) {
         let away = desk.relays.filter { $0.reachable == false }
         let all = desk.relays.count, waiting = desk.waiting.count
         if let path = desk.unreadableFile {
@@ -42,6 +44,9 @@ struct DeskStatus: Equatable {
             self.init(level: .danger, title: "The Mac keys no longer work", text: "Touch ID was set up again on this Mac.", step: .showKeys)
         } else if let r = desk.relays.first(where: \.unpaired) {
             self.init(level: .danger, title: "Pair \(r.name) again", text: "\(r.name) no longer knows this Mac.", step: .pairAgain)
+        } else if let name = desk.fleet.newerRelay {
+            self.init(level: .notice, title: "Update this Mac",
+                      text: "\(name) runs a newer Agent Sign. This Mac cannot answer its requests until it is updated.", step: .updateAll)
         } else if away.count > 1, away.count == all {
             self.init(level: .notice, title: "Cannot reach your relays", text: "Is Tailscale on?", step: .tryAgain)
         } else if let r = away.first {
@@ -58,9 +63,9 @@ struct DeskStatus: Equatable {
         relays += all == 1 ? " relay" : " relays"
         if desk.keys.contains(where: { !$0.isEnclave }) { relays += desk.yubiKey.plugged ? ", YubiKey plugged in" : ", YubiKey not plugged in" }
         lines = [relays]
-        if level == .ok, desk.fleet.release == .current, desk.fleet.parts.allSatisfy({ $0.state == .current }), !desk.fleet.version.isEmpty {
-            lines.append("Everything is up to date (\(desk.fleet.version))")
-        }
+        // One place at a time says it: after an update, the row under this one does.
+        let line = FleetText.line(desk.fleet, time)
+        if level == .ok, [.current, .notARelease].contains(line.kind) || (line.kind == .done && !showsDone), !desk.fleet.version.isEmpty { lines.append(line.title) }
     }
 
     private init(level: StatusMark.Level?, title: String, text: String? = nil, step: Step? = nil) {
@@ -105,9 +110,10 @@ private struct StatusPage: View {
         TimelineView(.periodic(from: .now, by: desk.waiting.isEmpty ? 20 : 1)) { _ in
             let time = ListTime(now: now(), locale: locale, timeZone: timeZone)
             let access = desk.access.filter { $0.until > now() }
+            let update = notice(time)
             let latest = Array(desk.history.lazy.filter(\.isRequest).prefix(Self.latest))
-            DeskPage(desk.device, rows: latest.map { Self.row($0) }) {
-                DeskGroup { status(DeskStatus(desk, time: time)) }
+            DeskPage(desk.device, rows: (update.map { Self.opens($0) } == true ? [Self.updateRow] : []) + latest.map { Self.row($0) }) {
+                DeskGroup { status(DeskStatus(desk, time: time, showsDone: update != nil)) }
                 if !desk.waiting.isEmpty { DeskGroup("Waiting") { waiting } }
                 if !access.isEmpty {
                     DeskGroup("SSH access") {
@@ -122,6 +128,7 @@ private struct StatusPage: View {
                         accessHelp(access).padding(Theme.Space.m)
                     }
                 }
+                if let update, !desk.relays.isEmpty { DeskGroup("Update") { row(update) } }
                 if desk.unreadableFile == nil || !latest.isEmpty {
                     DeskGroup("Latest requests") {
                         if latest.isEmpty { Text("No requests yet").textRole(.note).padding(Theme.rowPadding) }
@@ -138,7 +145,33 @@ private struct StatusPage: View {
         }
     }
 
+    /// Nothing when the status above says it, or when the owner has seen the end.
+    private func notice(_ time: ListTime) -> FleetText.Notice? {
+        guard let n = FleetText.notice(desk.fleet, time) else { return nil }
+        if n.kind == .ready, desk.fleet.newerRelay != nil { return nil }
+        return n.kind == .done && navigation.seenUpdate == desk.fleet.doneAt ? nil : n
+    }
+
     private static func row(_ e: HistoryEntry) -> String { "latest.\(e.id)" }
+    private static let updateRow = "update"
+    /// The whole row opens the page. The other ones have a button, or nothing to open.
+    private static func opens(_ n: FleetText.Notice) -> Bool { n.kind == .running || n.kind == .left }
+
+    @ViewBuilder private func row(_ n: FleetText.Notice) -> some View {
+        let label = RowLabel(n.title, n.second) {
+            if let level = StatusMark.Level(n.tone), n.kind == .needsYou || n.kind == .done { StatusMark(level) } else { RowSymbol(.update) }
+        }
+        if Self.opens(n) {
+            ActiveRow(id: Self.updateRow) { navigation.go(n.part.map { .part($0) } ?? .updates) } label: { label }
+        } else {
+            HStack(spacing: Theme.Space.s) {
+                label.accessibilityElement(children: .combine)
+                if n.kind == .ready { Button("Update everything") { actions.updateAll() }.buttonStyle(.borderedProminent).tint(Theme.Fill.accent) }
+                if n.kind == .needsYou { Button("Show") { navigation.go(n.part.map { .part($0) } ?? .updates) } }
+            }
+            .padding(Theme.rowPadding)
+        }
+    }
 
     private func status(_ s: DeskStatus) -> some View {
         StatusHeader(asking ? .checking : s.level, s.title, lines: s.lines, text: s.text, steps: s.step.map { step in [.init(step.title) { run(step) }] } ?? [])
@@ -157,6 +190,7 @@ private struct StatusPage: View {
         case .pairAgain: actions.showPairing()
         case .setUp: navigation.go(.setup)
         case .showKeys: navigation.go(.keys)
+        case .updateAll: actions.updateAll()
         case .showFile(let path): NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
     }

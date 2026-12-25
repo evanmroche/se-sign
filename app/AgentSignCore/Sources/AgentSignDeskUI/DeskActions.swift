@@ -22,6 +22,18 @@ public struct DeskActions {
     public var restart: @MainActor () -> Void = {}
     /// Sends the built iPhone app to TestFlight.
     public var sendPhone: @MainActor () -> Void = {}
+    public var showUpdateFile: @MainActor (UpdateFile) -> Void = { _ in }
+
+    // How the iPhone gets a new version. nil: it worked. Else why not.
+    /// Looks at the certificate, the profiles and Xcode again.
+    public var readPhone: @MainActor () -> Void = {}
+    public var setTestFlight: @MainActor (Bool) -> String? = { _ in nil }
+    public var addUploadKey: @MainActor (UploadKeyForm) async -> UploadKeyForm.Problem? = { _ in nil }
+    public var removeUploadKey: @MainActor () -> String? = { nil }
+    /// "Send without asking". On: Touch ID comes first, and the owner has read the text.
+    public var setSendsAlone: @MainActor (Bool) async -> String? = { _ in nil }
+    /// Opens the page of the settings, also with the sheet for a new key.
+    public var showPhoneSettings: @MainActor (_ addKey: Bool) -> Void = { _ in }
 
     // Keys. `keyMessage` has the end of each change too.
     public var addFromYubiKey: @MainActor (_ name: String) async -> Void = { _ in }
@@ -72,6 +84,9 @@ public struct DeskActions {
 
     public init() {}
 }
+
+/// A file that the owner must correct.
+public enum UpdateFile: Equatable { case buildSettings, delivery }
 
 /// Holds the newest snapshot for the views, and the actions. Use it on the main thread only.
 @MainActor

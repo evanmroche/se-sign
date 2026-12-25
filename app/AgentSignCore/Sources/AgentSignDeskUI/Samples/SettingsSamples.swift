@@ -27,6 +27,12 @@ final class SettingsSamples: SampleSet {
         return Sample(id, .window(SettingsView.width, height), settings: on, ends: ends) { page.background(SampleToolbar(tab: tab)) }
     }
 
+    static func page(_ phone: PhoneWay) -> SettingsView {
+        var desk = DeskSnapshot.sampleReady
+        desk.fleet.phone = phone
+        return SettingsView(model: DeskModel(desk), shortcut: shortcut(taken: false), tab: .phone, open: { _ in })
+    }
+
     /// It registers nothing.
     private static func shortcut(taken: Bool) -> RequestShortcut {
         final class Fixed: UserDefaults {
@@ -40,7 +46,7 @@ final class SettingsSamples: SampleSet {
 }
 
 /// Gives the window of a sample the title and the tabs of the settings window.
-private struct SampleToolbar: NSViewRepresentable {
+struct SampleToolbar: NSViewRepresentable {
     let tab: SettingsTab
 
     final class View: NSView {

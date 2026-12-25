@@ -55,9 +55,9 @@ final class FleetPlanTests: XCTestCase {
     func testNothingStartsWithoutACheckedRelease() {
         XCTAssertEqual(Plan.step(&r, target: nil, seen: [relay(), desk()], automatic: true, running: [], now: now), [])
         check("rk1", .waiting, "No checked release")
-        XCTAssertEqual(Plan.overall(r, automatic: true), "No checked release yet")
-        r.problem = "The last check for a release failed"
-        XCTAssertEqual(Plan.overall(r, automatic: true), "No checked release yet. The last check for a release failed")
+        XCTAssertEqual(Plan.overall(r, automatic: true).title, "Not checked yet")
+        r.trouble = .checkFailed
+        XCTAssertEqual(Plan.overall(r, automatic: true).title, "Could not check for updates")
     }
 
     func testRelaysGoTogetherThenTheMacThenTheDeskThenTheIPhone() {
@@ -86,7 +86,7 @@ final class FleetPlanTests: XCTestCase {
         apply(.done, .installPhone(b))
         XCTAssertEqual(part("iphone").version, "1.5.0+\(new)")
         step(relay(.current), mac(.current), desk(.current), phone(.current))
-        XCTAssertEqual(Plan.overall(r, automatic: true), "Everything is up to date (1.5.0)")
+        XCTAssertEqual(Plan.overall(r, automatic: true).title, "Everything is up to date (1.5.0)")
     }
 
     func testOnlyOneStepRunsOnThisMac() {
@@ -522,10 +522,10 @@ final class FleetPlanTests: XCTestCase {
         automatic = false
         XCTAssertEqual(step(relay(), mac(), desk(), phone()), [])
         for id in ["rk1", "rkm", "desk", "iphone"] { check(id, .needsYou, "1.5.0 is available", "Update everything") }
-        XCTAssertEqual(Plan.overall(r, automatic: false), "Update 1.5.0 is available: 0 of 4 parts have it")
+        XCTAssertEqual(Plan.overall(r, automatic: false).title, "Update 1.5.0 is ready")
         Plan.updateAll(&r)
         XCTAssertEqual(step(relay(), mac(), desk(), phone()), [.ask("rk1")])
-        XCTAssertEqual(Plan.overall(r, automatic: false), "Update 1.5.0: 0 of 4 done")
+        XCTAssertEqual(Plan.overall(r, automatic: false).title, "Update 1.5.0: 0 of 4 done")
         XCTAssertTrue(r.owner)
         step(relay(.current), desk(.current))
         step(relay(.current), desk(.current), after: 60)
@@ -768,13 +768,13 @@ final class FleetPlanTests: XCTestCase {
         XCTAssertEqual(Plan.label("odd"), "odd")
         step(relay(.current), relay(.behind, update("idle", mode: "off"), id: "rk2", name: "long-name"), desk(crashed: true))
         XCTAssertEqual(Plan.report(r, automatic: true), """
-        Update 1.5.0: 1 of 3 done, 1 failed, 1 needs you
+        Update 1.5.0: 1 of 3 done. long-name needs you: turn updates on there, once. 1 more below.
         vm         1.4.0  up to date
         long-name  1.4.0  needs you: Updates are off on long-name. On long-name, run: sudo agent-sign-update enable \(new)
         desk       1.4.0  failed: This version crashed at launch, so the desk put the old one back. Wait for the next release, or choose Retry
         """)
         step(relay(.behind, update("idle", mode: "off")), relay(.behind, update("idle", mode: "off"), id: "rk2"))
-        XCTAssertEqual(Plan.overall(r, automatic: true), "Update 1.5.0: 0 of 2 done, 2 need you")
+        XCTAssertEqual(Plan.overall(r, automatic: true).sentence, "vm needs you: turn updates on there, once. 1 more below.")
         // A part that tries again by itself says when. Its line in the log does not.
         r = .init()
         step(relay())

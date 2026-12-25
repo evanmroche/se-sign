@@ -128,9 +128,12 @@ struct UpdateError: Error, CustomStringConvertible {
     let description: String
     /// True: a check refused the commit (not signed, rewritten). False: a step failed.
     let refused: Bool
-    init(_ s: String, refused: Bool = false) {
+    /// The history of the branch was rewritten. It is refused too.
+    let rewritten: Bool
+    init(_ s: String, refused: Bool = false, rewritten: Bool = false) {
         description = s
-        self.refused = refused
+        self.refused = refused || rewritten
+        self.rewritten = rewritten
     }
 
     static func text(_ e: Error) -> String { (e as? UpdateError)?.description ?? e.localizedDescription }
@@ -353,7 +356,7 @@ enum UpdateWorker {
                 return false
             }
             throw UpdateError("\(s.branch) was rewritten: \(UpdateLogic.short(s.commit)) is not an ancestor of "
-                              + UpdateLogic.short(newest), refused: true)
+                              + UpdateLogic.short(newest), rewritten: true)
         }
         guard a.status == 0 else { throw UpdateError("git merge-base failed: \(a.output)") }
         log("fast-forward ok: \(s.commit)..\(newest)")
@@ -1093,8 +1096,6 @@ final class Updater: ObservableObject {
     @Published private(set) var source: UpdateLogic.Source?
     /// nil: updates can work. Else why they cannot.
     @Published private(set) var unavailableReason: String?
-    /// Set when the iPhone app is not up to date. `FleetState` knows.
-    @Published var phoneNote: String?
     /// The newest release that a check trusted. The other parts get it too.
     @Published private(set) var target: FleetPlan.Target?
     /// "Install and restart": the update of every part, the relays first. nil: only this app.
@@ -1104,6 +1105,14 @@ final class Updater: ObservableObject {
     @Published private(set) var checked = false
     /// Why the last check gave no answer, or refused the newest commit.
     @Published private(set) var checkProblem: String?
+    /// The same as a reason, for the screens. A missing setup comes first.
+    var trouble: FleetPlan.Trouble? {
+        guard canUpdate else { return source != nil && installed.pathExtension == "app" ? .noSigners : .unavailable }
+        return checkTrouble
+    }
+    @Published private var checkTrouble: FleetPlan.Trouble?
+    /// Called before each restart into another version.
+    var willRestart: (() -> Void)?
     /// Set when the installed app's commit is not the one in source.json.
     @Published private(set) var mismatchNote: String?
     /// Set when the pinned signers are not the ones of the installed commit.
@@ -1305,7 +1314,7 @@ final class Updater: ObservableObject {
             }.value
             lastChecked = Date()
             autoFailures = 0
-            checkProblem = nil
+            (checkProblem, checkTrouble) = (nil, nil)
             checked = true
             if let t = found.target, t != target { target = t }
             crashedBefore = found.newest == failed ? failed : nil
@@ -1334,6 +1343,7 @@ final class Updater: ObservableObject {
             let refused = (error as? UpdateError)?.refused == true
             phase = refused ? .refused(UpdateError.text(error)) : .failed(UpdateError.text(error))
             if refused { checked = false }
+            checkTrouble = (error as? UpdateError)?.rewritten == true ? .rewritten : refused ? .refused : .checkFailed
             checkProblem = refused ? UpdateError.text(error) : "The last check for a release failed. The log has the reason"
         }
         return nil
@@ -1509,6 +1519,7 @@ final class Updater: ObservableObject {
     /// loaded but this is another copy: start the job, then quit. Without the LaunchAgent: open
     /// the new app after this copy quits.
     private func restart(_ app: URL) {
+        willRestart?()
         let target = "gui/\(getuid())/\(UpdateWorker.bundleID)"
         let printed = UpdateWorker.run("/bin/launchctl", ["print", target])
         let loaded = printed.status == 0

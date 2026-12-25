@@ -98,8 +98,8 @@ agent-sign-desk update retry <part>    # try one part again: a relay's name, des
 - The desk must run. When it does not, it takes the request at its next start.
 - With **Install updates automatically** on, the desk does this by itself. The setting is off by
   default. When it is off, the desk still looks for a release each 6 hours and shows what is behind.
-- **Install and restart** in the window does the same as `update now`. Where a text says **Update
-  everything** or **Retry**, use `update now` or `update retry <part>`.
+- The page **Updates** in the window shows the same state. **Update everything** there does the same as
+  `update now`, and **Try again** in a row does the same as `update retry <part>`.
 - An open request, an open card, or a key change goes first.
 
 What each part needs once:
@@ -199,7 +199,8 @@ it needs your key, and Touch ID for each upload. No command submits the app to t
    provisioning profiles (the app, `.service`, and `.content`), and an app record in App Store Connect.
 2. Put the three profiles and the app's number in `~/.config/agent-sign/build.env`. The keys are in
    [app/README.md](../app/README.md#build-and-install-on-the-mac).
-3. Make an API key in App Store Connect and download the `.p8` file. At a terminal, run:
+3. Make an API key in App Store Connect and download the `.p8` file. In the settings of the desk, open
+   **iPhone app**, choose **TestFlight**, and add the key. Or run at a terminal:
 
    ```sh
    agent-sign-desk phone key AuthKey_ABC123DEFG.p8    # asks for the issuer ID
@@ -214,8 +215,8 @@ it needs your key, and Touch ID for each upload. No command submits the app to t
 
 1. Run `agent-sign-desk update now`. The desk builds and checks the app, and keeps it. This sends
    nothing. The clone needs its whole history, because the number of commits is the build number.
-2. When the iPhone row says that the build is ready, run `agent-sign-desk phone upload` and confirm with
-   Touch ID. The desk must run.
+2. When the iPhone row says that the build is ready, click **Send to TestFlight…** and confirm with
+   Touch ID. `agent-sign-desk phone upload` does the same. The desk must run.
 3. When the row says that the build is in TestFlight, open TestFlight on the iPhone and tap **Update**.
 4. Open Agent Sign once. Each relay then gets the new push address and the notification key. The first
    time, no banner comes before that.
@@ -231,8 +232,10 @@ install with a cable.
 - A TestFlight build works for 90 days. The desk builds the same release again with a new number 14 days
   before the end. You then send it as above.
 - After an upload, iOS picks the time of the install, also while a request is open.
+- **Send without asking** in the settings sends each release with no click. A program that runs as you on
+  the Mac could then also use the key. Only the window can turn it on, after Touch ID. A new key turns it off.
 - The desk can ask Apple about a build for 20 minutes after the upload. After that, the row says
-  `was sent to Apple`. Open TestFlight to see the build.
+  `Sent to Apple`. Open TestFlight to see the build.
 - **A lost or old upload key:** run `agent-sign-desk phone key --remove`, and revoke the key in App Store
   Connect. Then add a new one.
 - The setting is in `~/.config/agent-sign/desk/phone-delivery.json`. When the desk cannot read the file, no
