@@ -43,7 +43,7 @@ extension HistoryEntry {
         var e = HistoryEntry(date: end, review, request: request, relay: from, result: result, asked: end, words: .mac)
         if case .request(var r) = e.content {
             (r.act, r.reason, r.kind, r.checked, r.claims) = (act, reason, kind, checked, claims)
-            r.from = CheckedRow("From", "ops on \(relay)", "Signed with the key of \(relay)")
+            r.from = CheckedRow("From", "ops on \(relay)")
             e.content = .request(r)
         }
         return e
@@ -51,9 +51,9 @@ extension HistoryEntry {
 
     static let sampleUnknownHost = sample(21, "Log in to an unknown host as root", .denied, checked: [
         CheckedRow("User", "root"), CheckedRow("Host key", "SHA256:Zm3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469", mono: true),
-    ], claims: [ClaimRow("Host", Claim("db-02")!)] + ClaimRow.startedBy(sampleOrigin))
+    ], claims: [ClaimRow.agent(sampleOrigin), ClaimRow("Host", Claim("db-02")!), ClaimRow.steps(sampleOrigin)].compactMap { $0 })
 
-    static let sampleOrigin = Origin(["zsh", "claude", "bash", "ssh"].compactMap { Claim($0) }, for: .login, relay: "build-vm")
+    static let sampleOrigin = Origin(["zsh", "claude", "bash", "ssh"].compactMap { Claim($0) })
 }
 
 /// The pages Overview and History, and the first start.
@@ -136,10 +136,7 @@ final class WindowSamples: SampleSet {
                            key: isCommit ? "mac-git" : "mac-login")
         }
         return [
-            // As high as the open row with its steps.
-            Sample("desk.history", .window(Theme.Desk.window.width, 700), ends: ["can change these."]) {
-                Self.window(.history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)]) { _ in }
-            },
+            page("desk.history", .history, open: [DeskNavigation.historyRow(HistoryEntry.sampleUnknownHost.id)], ends: ["Show details"]) { _ in },
             page("desk.history.empty", .history, ends: ["when they expire."]) { $0.history = [] },
             // As high as the list, so that every kind shows.
             Sample("desk.history.kinds", .window(Theme.Desk.window.width, 1200), ends: ["signature: approved"]) { Self.window(.history) { $0.history = kinds } },

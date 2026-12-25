@@ -386,25 +386,19 @@ public enum CardText {
 
     /// Over what only the relay reports.
     public static let claimsTitle = "Reported details"
-    /// Under it.
-    public static func claimsLine(_ relay: String) -> String { "A program on \(relay) can change these." }
     /// Before each of its rows, for VoiceOver.
     public static let spokenClaim = "Reported:"
 
     public static func filesChanged(_ n: Int) -> String { n == 0 ? "No file changed" : "\(n) file\(n == 1 ? "" : "s") changed" }
     public static func moreFiles(_ n: Int) -> String { "+\(n) file\(n == 1 ? "" : "s"). Show all" }
 
-    /// The gray line under the rows of a commit or tag.
-    static func gitLine(_ f: GitFacts, relay: String) -> String {
-        if f.tag != nil { return "The agent chose this text and the tagger name." }
-        let why: String
-        switch f.files {
-        case .files: return "Checked against the hash that you sign. The agent chose the text and the author name."
-        case .none(.tooMany): why = "too many changes"
-        case .none: why = "the git helper on \(relay) sent none"
-        case .mismatch: why = "the list does not match the commit"
+    /// In place of the files, when this device has no checked list.
+    static func noFiles(_ f: FileList) -> String? {
+        switch f {
+        case .files: return nil
+        case .none(.tooMany): return "Not shown: too many changes"
+        case .none, .mismatch: return "Not shown"
         }
-        return "The agent chose this text and the author name. Agent Sign cannot show which files changed: \(why)."
     }
 
     // MARK: Notices

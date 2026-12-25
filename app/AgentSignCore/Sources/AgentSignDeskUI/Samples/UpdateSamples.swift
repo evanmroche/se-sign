@@ -227,7 +227,7 @@ final class UpdateSamples: SampleSet {
         let failed = Fleet.sample(.relay, .failed, .failed) { ($0.rawReason, $0.failed, $0.stopped) = (raw, Self.now - 60, true) }
         return [
             page("update.extremes", many, size: Theme.Desk.smallest),
-            Sample("update.details", .window(Theme.Desk.window.width, Theme.Desk.window.height), ends: ["can change these."]) {
+            Sample("update.details", .window(Theme.Desk.window.width, Theme.Desk.window.height), ends: ["Reported details"]) {
                 Self.window(failed, nil).sheet(isPresented: .constant(true)) {
                     UpdateDetailsSheet(details: UpdateDetails(failed.parts[0], failed, ListTime(now: Self.now, locale: Locale(identifier: "en_US"), timeZone: .gmt)))
                 }

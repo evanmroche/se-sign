@@ -128,7 +128,7 @@ struct EntryPage: View {
                     ListHeader(g.title)
                 }
             }
-            if !page.claims.isEmpty { ClaimsSection(claims: page.claims, relay: page.relay) }
+            if !page.claims.isEmpty { ClaimsSection(claims: page.claims) }
             Section {
                 NavigationLink(value: help) { ListRow(lead: .symbol(.unknown), title: CardText.unexpectedLink) }
                 if page.unknownHostKey != nil, let trust {

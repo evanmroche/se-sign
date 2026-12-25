@@ -43,8 +43,11 @@ enum PageData {
 
     // MARK: History
 
-    static func startedBy(_ programs: String..., for kind: RequestKind, relay: String = "build-vm") -> [ClaimRow] {
-        ClaimRow.startedBy(Origin(programs.compactMap { Claim($0) }, for: kind, relay: relay))
+    /// `programs`: the first one first. `runs`: the command on the server.
+    static func reported(_ programs: String..., runs: String? = nil, repo: String? = nil, host: String? = nil) -> [ClaimRow] {
+        let origin = Origin(programs.compactMap { Claim($0) })
+        return [Claim(runs).map { ClaimRow("Command", $0, mono: true) }, Claim(repo).map { ClaimRow("Repo", $0) }, ClaimRow.agent(origin),
+                Claim(host).map { ClaimRow("Host", $0) }, ClaimRow.steps(origin)].compactMap { $0 }
     }
 
     static func entry(_ minutes: Double, _ act: String, _ result: HistoryEntry.Result, _ kind: RequestKind = .login, relay: String = "build-vm", reason: String? = nil,
@@ -57,17 +60,18 @@ enum PageData {
         guard case .request(var r) = e.content else { return e }
         (r.act, r.kind, r.reason, r.checked, r.unknownHostKey, r.rk) = (act, kind, reason, checked, unknown, id)
         r.checkedTitle = CardText.checkedTitle(kind, .iPhone)
-        r.claims = claims ?? startedBy("zsh", "claude", "bash", kind == .commit ? "git" : "ssh", for: kind, relay: relay)
-        r.from = CheckedRow("From", "ops on \(relay)", "Signed with the key of \(relay)")
+        r.claims = claims ?? (kind == .commit ? reported("zsh", "claude", "bash", "git", repo: "github.com/example/widgets")
+            : reported("zsh", "claude", "bash", "ssh", runs: "systemctl restart nginx"))
+        r.from = CheckedRow("From", "ops on \(relay)")
         e.content = .request(r)
         return e
     }
 
     static let hostKey = "SHA256:Zm3v8Kq1rT5yUeWx0aBcDfGhJkLmNpQsTuVwXyZ2469"
     static let unknownHost = entry(21, "Log in to an unknown host as root", .denied, checked: [CheckedRow("User", "root"), CheckedRow("Host key", hostKey, mono: true)],
-                                   claims: [ClaimRow("Host", Claim("db-02")!)] + startedBy("zsh", "claude", "bash", "ssh", for: .login), unknown: hostKey)
+                                   claims: reported("zsh", "claude", "bash", "ssh", host: "db-02"), unknown: hostKey)
     static let access = entry(5, "Let build-vm log in to your servers", .approved, .access, checked: [CheckedRow("Where", "Each server that trusts your SSH access key")],
-                              claims: startedBy("zsh", "claude", "bash", "agent-sign-unlo", for: .access))
+                              claims: reported("zsh", "claude", "bash", "agent-sign-unlo"))
 
     /// With the ID that git gives the signed commit.
     static let commit: HistoryEntry = {

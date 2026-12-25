@@ -220,7 +220,7 @@ final class StoredDataTests: XCTestCase {
         let lines = text.components(separatedBy: "\n")
         XCTAssertTrue(lines[0].hasPrefix("2027-01-15 08:00:00 "), lines[0])
         XCTAssertEqual(lines[1], "  Approved with mac-git, vm")
-        let claims = try XCTUnwrap(lines.firstIndex(of: "  Reported details. A program on vm can change these."), text)
+        let claims = try XCTUnwrap(lines.firstIndex(of: "  Reported details"), text)
         XCTAssertGreaterThan(try XCTUnwrap(lines.firstIndex { $0.contains("bash, git") }), claims)
         XCTAssertLessThan(try XCTUnwrap(lines.firstIndex(of: "  From: ops on vm"), text), claims, "the relay signed this one")
         XCTAssertTrue(text.contains("\n2027-01-15 08:00:00 Paired vm\n\n1 Dec 10:00:00 Old\n"), text)

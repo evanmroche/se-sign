@@ -365,13 +365,11 @@ public struct CardModel: Equatable {
     /// The whole message, one item for each line. The view folds it after `foldedLines`.
     public private(set) var message: [String] = []
     public static let foldedLines = 6
-    /// The files that a commit changes. Nil: nobody knows, and `gitLine` says why.
+    /// The files that a commit changes. Nil: nobody knows, and the row `Changes` says so.
     public private(set) var files: [FileLine]?
     /// The rows to draw now.
     public private(set) var checked: [CheckedRow] = []
     public private(set) var trustLink: String?
-    /// The gray line under a commit or tag.
-    public private(set) var gitLine: String?
     public private(set) var claims: [ClaimRow] = []
     /// The technical text of a refusal or an error, only with details on.
     public private(set) var reason: CheckedRow?
@@ -487,7 +485,7 @@ public struct CardModel: Equatable {
                 let until = clock(s.now.addingTimeInterval(TimeInterval(d)))
                 let long = Danger.access(d) != nil
                 grants.append(.init(seconds: d, isShown: d == picked, act: CardText.act(v, picked: d) ?? [],
-                                    rows: [Self.fromRow(v)].compactMap { $0 } + (long ? [] : Self.grantRows(until: until, relay: relay)),
+                                    rows: [Self.fromRow(v, details: details)].compactMap { $0 } + (long ? [] : Self.grantRows(until: until, relay: relay)),
                                     notice: long ? item(.longAccess(d), until: until) : nil))
             }
         }
@@ -495,20 +493,19 @@ public struct CardModel: Equatable {
         pinnedLine = named.count > 1 ? CardText.warnings(named.count) : named.first
 
         // A commit has the title "What you sign" over its rows, and nobody signs this one.
-        if v.kind != .login, grants.isEmpty { from = Self.fromRow(v) }
+        if v.kind != .login, grants.isEmpty { from = Self.fromRow(v, details: details) }
         let rows = Self.rows(v, s, details: details)
         checked = rows.filter { details || !$0.detail }
         if case .git(let f)? = v.facts {
             message = Self.message(f)
-            gitLine = CardText.gitLine(f, relay: relay)
             if case .files(let l) = f.files { files = l }
         }
         if case .login(let f)? = v.facts, f.host == .unknown, v.refusal == nil { trustLink = CardText.trustLink }
-        claims = v.claims.rows(v.kind, relay: v.relayName, showHost: Self.showsClaimedHost(v), details: details)
+        claims = v.claims.rows(v.kind, showHost: Self.showsClaimedHost(v), details: details)
 
         let more = Self.rows(v, s, details: true)
         hasDetails = Self.rows(v, s, details: false).filter { !$0.detail } != more
-            || v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: false) != v.claims.rows(v.kind, relay: v.relayName, showHost: false, details: true)
+            || v.claims.rows(v.kind, showHost: false, details: false) != v.claims.rows(v.kind, showHost: false, details: true)
             || message.count > Self.foldedLines || files?.isEmpty == false || act?.subject?.text.isCut == true
             || more.contains { $0.value.isCut } || claims.contains { $0.cut.isCut }
     }
@@ -526,8 +523,8 @@ public struct CardModel: Equatable {
     }
 
     /// The device checked the signature of the relay over all of this.
-    static func fromRow(_ v: Review) -> CheckedRow? {
-        v.origin.map { .init("From", $0.text, "Signed with the key of \($0.relay)") }
+    static func fromRow(_ v: Review, details: Bool) -> CheckedRow? {
+        v.origin.map { .init("From", $0.text, details ? "Signed with the key of \($0.relay)" : nil) }
     }
 
     private static func grantRows(until: String, relay: String) -> [CheckedRow] {
@@ -543,7 +540,7 @@ public struct CardModel: Equatable {
     }
 
     private static func rows(_ v: Review, _ s: CardState, details: Bool) -> [CheckedRow] {
-        let from = v.kind == .login ? [fromRow(v)].compactMap { $0 } : []
+        let from = v.kind == .login ? [fromRow(v, details: details)].compactMap { $0 } : []
         switch v.facts {
         case .login(let f)?: return from + loginRows(f, v, s, details: details)
         case .git(let f)?: return gitRows(f)
@@ -578,7 +575,7 @@ public struct CardModel: Equatable {
         }
         out.append(.init("User", f.account, detail: true))
         if !f.namesHostKey, f.pin?.namedHostKey != true {
-            out.append(.init("Host check", "Basic", "This server does not name its key in the login. Agent Sign checked the server’s own proof."))
+            out.append(.init("Host check", "Basic", "This server does not name its key in the login. Agent Sign checked the server’s own proof.", detail: true))
         }
         if f.isCertificate {
             out.append(.init("Certificate", "The server sent one. Agent Sign checked the key in it, not who signed it.", detail: true))
@@ -594,6 +591,7 @@ public struct CardModel: Equatable {
     private static func gitRows(_ f: GitFacts) -> [CheckedRow] {
         var out: [CheckedRow] = []
         if let t = f.tag { out.append(.init("Points to", t.object, mono: true)) }
+        if f.tag == nil, let why = CardText.noFiles(f.files) { out.append(.init("Changes", why)) }
         if let who = f.author { out.append(.init(f.tag == nil ? "Author" : "Tagger", who)) }
         if f.tag == nil {
             // The notice has room for a short name only. The whole name must be here to open.

@@ -73,7 +73,7 @@ extension CardModel {
         if (files?.count ?? 0) > ChangedFilesView.folded, !isOpen(.files) { out.append(.fold(.files)) }
         out += checked.filter { $0.value.isCut && !isOpen(.checked($0.label)) }.map { .fold(.checked($0.label)) }
         if trustLink != nil { out.append(.trust) }
-        out += claims.filter { $0.cut.isCut && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
+        out += claims.filter { ($0.isCommand ? $0.value.text.count > 150 : $0.cut.isCut) && !isOpen(.claim($0.label)) }.map { .fold(.claim($0.label)) }
         if hasDetails { out.append(.details) }
         if footer.link != nil { out.append(.unexpected) }
         return out + footer.buttons.filter(\.isReady).map { .button($0.action) }
@@ -295,7 +295,7 @@ public struct ApprovalCardView<Extra: View>: View {
         return s
     }
 
-    private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil || model.gitLine != nil }
+    private var hasChecked: Bool { !model.message.isEmpty || !model.checked.isEmpty || model.trustLink != nil }
     private var hasMiddle: Bool { openedSubject != nil || model.from != nil || hasChecked || model.reason != nil || !model.claims.isEmpty || model.hasDetails }
 
     private var scrollingPart: some View {
@@ -314,7 +314,7 @@ public struct ApprovalCardView<Extra: View>: View {
                     }
                     if let reason = model.reason { FactGroup([reason], isOpen: { _ in true }) }
                     if !model.claims.isEmpty {
-                        ClaimGroup(model.claims, relay: model.header.relay ?? "", focused: focused,
+                        ClaimGroup(model.claims, focused: focused,
                                    isOpen: { model.isOpen(.claim($0.label)) }, showAll: { actions.open(.claim($0.label)) })
                     }
                     if model.hasDetails {
@@ -352,7 +352,6 @@ public struct ApprovalCardView<Extra: View>: View {
                     FactGroup(model.checked, link: model.trustLink, focused: focused, isOpen: { model.isOpen(.checked($0.label)) },
                               showAll: { actions.open(.checked($0.label)) }, openLink: actions.trust)
                 }
-                if let line = model.gitLine { NameText(line).textRole(.note) }
             }
         }
     }

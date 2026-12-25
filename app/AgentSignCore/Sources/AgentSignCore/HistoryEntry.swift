@@ -78,12 +78,12 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         s.choices.showDetails = true
         let card = CardModel(v, relay: relay.name, state: s, words: words)
         let grant = card.grants.first { $0.seconds == granted }?.rows.filter { $0.label == "Where" } ?? []
-        let from = CardModel.fromRow(v)
+        let from = CardModel.fromRow(v, details: false)
         let files = card.files.map { [CheckedRow("Changes", CardText.filesChanged($0.count))] } ?? []
-        var checked = grant + files + card.checked.filter { $0 != from }
+        var checked = grant + files + card.checked.filter { $0.label != "From" }
         for i in checked.indices { checked[i].value = CutText(ShownText.clean(checked[i].value.whole, max: Self.maxStored)) }
         let claims = card.claims.compactMap { row in
-            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, mono: row.mono, detail: row.detail, origin: row.origin) }
+            Claim(row.value.text, max: Self.maxStored).map { ClaimRow(row.label, $0, second: row.second, mono: row.mono, detail: row.detail, steps: row.steps) }
         }
         let why = v.refusal.map { CardText.refusal($0, relay: relay.name, words).fact }
         self.init(id: id, date: date, .request(.init(

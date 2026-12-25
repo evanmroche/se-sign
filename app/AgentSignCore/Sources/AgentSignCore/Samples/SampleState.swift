@@ -133,14 +133,16 @@ public struct SampleState: Equatable {
     card.access.phone.8h.on iphone yes
     card.access.desk mac yes
     card.access.desk.8h mac off
-    card.startedby.agent both yes
-    card.startedby.script both yes
-    card.startedby.shell both yes
-    card.startedby.unknown both yes
-    card.startedby.steps both yes
-    card.startedby.list both no
-    card.startedby.hostile both yes
-    card.startedby.long both yes
+    card.agent.command both yes
+    card.agent.shell both yes
+    card.agent.folder both yes
+    card.agent.long both yes
+    card.agent.details both yes
+    card.agent.hostile both yes
+    card.agent.program both yes
+    card.agent.none both yes
+    card.agent.longname both yes
+    card.agent.steps both no
     card.others both yes
     card.nocaller both yes
     card.more both yes

@@ -62,7 +62,7 @@ struct UpdateDetailsSheet: View {
     var body: some View {
         DeskSheet(details.title, details.text) {
             if let relay = details.relay {
-                ClaimGroup(details.rows.compactMap { r in Claim(r.value).map { ClaimRow(r.label, $0, mono: r.mono) } }, relay: relay,
+                ClaimGroup(details.rows.compactMap { r in Claim(r.value).map { ClaimRow(r.label, $0, mono: r.mono) } },
                            isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })
             } else {
                 FactGroup(details.rows.map { CheckedRow($0.label, $0.value, mono: $0.mono) }, isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })

@@ -154,13 +154,11 @@ struct OpenFact: View {
 
 /// What a program on the relay could change, in an open row. There is no bare page here, so it stands in a cut-out.
 struct OpenClaims: View {
-    let relay: String
     let rows: [ClaimRow]
-    @State private var open: Set<String> = []
 
     var body: some View {
         if !rows.isEmpty {
-            ClaimGroup(rows, relay: relay, isOpen: { open.contains($0.label) }, showAll: { open.insert($0.label) })
+            ReportedDetails(rows)
                 .padding(.vertical, Theme.Space.s)
                 .padding(.horizontal, Theme.Space.m)
                 .background(Theme.cardPage, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))

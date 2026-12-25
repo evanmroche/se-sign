@@ -256,7 +256,7 @@ final class CardModelTests: XCTestCase {
             for p in CardTextTests.phases {
                 let m = card(v, p) { $0.choices.showDetails = true }
                 let frame = Self.strings(m.header) + Self.strings(m.footer) + m.checked.map(\.label) + m.notices.compactMap(\.toggle?.text)
-                    + [m.checkedTitle, m.gitLine, m.trustLink].compactMap { $0 }
+                    + [m.checkedTitle, m.trustLink].compactMap { $0 }
                 XCTAssertFalse(frame.contains { $0.contains(mark) }, "\(p): \(frame)")
             }
         }
@@ -267,20 +267,19 @@ final class CardModelTests: XCTestCase {
     func testLoginRows() {
         let known = checks.login(pins: [fp: "web-01"]) { $0.caller?.cmdline = "ssh web-01" }
         XCTAssertEqual(card(known).act?.lines, ["Log in to web-01", "as root"])
-        let from = CheckedRow("From", "dev on build-vm", "Signed with the key of build-vm")
+        let from = CheckedRow("From", "dev on build-vm")
         XCTAssertEqual(card(known).checked, [from, .init("Host", "web-01", "Matches the key you trust")])
-        XCTAssertEqual(card(known).claims.map(\.label), ["Started by"])
-        XCTAssertEqual(card(known).claims[0].value.text, "Claude Code (claude, bash, ssh)")
-        XCTAssertEqual(card(known).claims[0].origin?.programs.map(\.text), ["claude", "bash", "ssh"])
+        XCTAssertEqual(card(known).claims, [.init("Agent", Claim("Claude Code")!, second: Claim("~/project")!)])
         let open = card(known) { $0.choices.showDetails = true }
         XCTAssertEqual(open.checked.map(\.label), ["From", "Host", "Host key", "User", "Service"])
-        XCTAssertEqual(open.claims.map(\.label), ["Started by", "Steps", "Command"])
+        XCTAssertEqual(open.checked[0].second, "Signed with the key of build-vm")
+        XCTAssertEqual(open.claims.map(\.label), ["Agent", "Steps", "ssh command"])
         XCTAssertNil(open.trustLink)
         // An alias in the command is normal: a second line, and no notice.
         let alias = card(checks.login(pins: [fp: "web-01"]))
         XCTAssertEqual(alias.level, .routine)
         XCTAssertEqual(alias.checked[1].second, "You trust this key as web-01")
-        XCTAssertEqual(alias.claims.first, .init("Host", Claim("server")!))
+        XCTAssertEqual(alias.claims.last, .init("Host", Claim("server")!))
         XCTAssertEqual(card(known) { $0.trustedNow = true }.checked[1].second, "You trusted this key now")
 
         let unknown = card(checks.login())
@@ -302,7 +301,7 @@ final class CardModelTests: XCTestCase {
             })
         }
         let plain = from("ops")
-        XCTAssertEqual(plain.from, .init("From", "ops on build-vm", "Signed with the key of build-vm"))
+        XCTAssertEqual(plain.from, .init("From", "ops on build-vm"))
         XCTAssertEqual(plain.fromTitle, "Checked on this iPhone")
         XCTAssertFalse(plain.checked.contains { $0.label == "From" }, "nobody signs it")
         XCTAssertFalse(plain.claims.contains { $0.label == "Account" })
@@ -321,60 +320,104 @@ final class CardModelTests: XCTestCase {
     }
 
     func testWhichProgramAsked() {
-        func origin(_ names: [String], _ kind: RequestKind = .commit) -> Origin {
-            Origin(names.compactMap { Claim($0) }, for: kind, relay: "build-vm")
-        }
         // The oldest program first.
-        let cases: [([String], RequestKind, String, String)] = [
-            (["zsh", "claude", "bash", "git", "agent-sign-git"], .commit, "Claude Code", "used git to make this commit"),
-            (["zsh", "claude", "bash", "git", "agent-sign-git"], .tag, "Claude Code", "used git to make this tag"),
-            (["claude", "bash", "ssh"], .login, "Claude Code", "used ssh to log in"),
-            (["systemd", "sshd", "sshd-session", "-zsh", "tmux: server", "bash", "claude", "agent-sign-unlo"], .access, "Claude Code", "asked for SSH access"),
+        let cases: [([String], String?, String)] = [
+            (["zsh", "claude", "bash", "git", "agent-sign-git"], "Agent", "Claude Code"),
+            (["systemd", "sshd", "sshd-session", "-zsh", "tmux: server", "bash", "claude", "agent-sign-unlo"], "Agent", "Claude Code"),
             // An agent wins over a program before it.
-            (["wrapper", "codex", "ssh"], .login, "Codex", "used ssh to log in"),
-            (["bash", "deploy.sh", "make", "ssh"], .login, "deploy.sh", "used ssh to log in"),
-            (["bash", "node", "git", "agent-sign-git"], .commit, "node", "used git to make this commit"),
-            (["zsh", "sudo", "env", "timeout", "xargs", "ssh"], .login, "A person or script in a shell", "used ssh to log in"),
-            (["git", "agent-sign-git"], .commit, "A person or script", "used git to make this commit"),
-            // Only what the names say.
-            (["python3"], .login, "python3", "asked to log in"),
-            (["python3"], .commit, "python3", "asked to sign this commit"),
-            ([], .login, "Not known", "build-vm did not say which program asked."),
+            (["wrapper", "codex", "ssh"], "Agent", "Codex"),
+            (["bash", "deploy.sh", "make", "ssh"], "Program", "deploy.sh"),
+            (["bash", "node", "git", "agent-sign-git"], "Program", "node"),
             // A name that only looks like a known one stays as it is.
-            (["claude-approved", "git"], .commit, "claude-approved", "used git to make this commit"),
-            (["agent-sign-approved", "ssh"], .login, "agent-sign-approved", "used ssh to log in"),
-            (["Approved", "ssh"], .login, "Approved", "used ssh to log in"),
+            (["claude-approved", "git"], "Program", "claude-approved"),
+            (["agent-sign-approved", "ssh"], "Program", "agent-sign-approved"),
+            (["Approved", "ssh"], "Program", "Approved"),
+            // Nothing to say, so no row.
+            (["zsh", "sudo", "env", "timeout", "xargs", "ssh"], nil, ""), (["git", "agent-sign-git"], nil, ""), ([], nil, ""),
         ]
-        for (names, kind, name, did) in cases {
-            let o = origin(names, kind)
-            XCTAssertEqual(o.name(whole: false), name, "\(names)")
-            XCTAssertEqual(o.did, did, "\(names)")
+        for (names, label, name) in cases {
+            let row = ClaimRow.agent(Origin(names.compactMap { Claim($0) }))
+            XCTAssertEqual(row?.label, label, "\(names)")
+            if label != nil { XCTAssertEqual(row?.value.text, name, "\(names)") }
         }
-        let claude = origin(["claude", "bash", "git", "agent-sign-git"])
-        XCTAssertEqual(claude.text, "Claude Code (claude, bash, git, agent-sign-git)")
-        XCTAssertEqual(claude.spoken, "started by Claude Code, which used git to make this commit.")
-        XCTAssertEqual(origin(["bash", "git"]).spoken, "started by a person or script in a shell, which used git to make this commit.")
         XCTAssertEqual(Origin.note("agent-sign-git"), "Agent Sign’s helper for git")
         XCTAssertNil(Origin.note("agent-sign-approved"), "not a program of ours")
         XCTAssertNil(Origin.note("git"), "the name says it")
         XCTAssertNil(Origin.note("node"))
+    }
 
-        let long = "the-start-of-a-long-program-name-and-its-end"
-        XCTAssertEqual(origin([long]).name(whole: false), "the-start-of…and-its-end")
-        XCTAssertEqual(origin([long]).name(whole: true), long)
+    /// The folder stands under the agent only when no other row says it.
+    func testTheFolderOfTheAgent() {
+        func second(_ folder: String, user: String = "dev", remote: String? = nil, git: Bool = false) -> String? {
+            let change: (inout SignRequest) -> Void = { r in
+                r.caller?.cwd = folder
+                r.caller?.user = user
+                r.remote = remote
+            }
+            let v = git ? checks.git(Data(checks.commit().utf8), change: change) : checks.login(change: change)
+            return card(v).claims.first { $0.label == "Agent" }?.second?.text
+        }
+        XCTAssertEqual(second("/home/dev/infra"), "~/infra")
+        XCTAssertEqual(second("/Users/dev/a/b"), "~/a/b")
+        XCTAssertEqual(second("/root/x", user: "root"), "~/x")
+        XCTAssertEqual(second("/home/device/x"), "/home/device/x")
+        XCTAssertEqual(second("/srv/x"), "/srv/x")
+        for nothing in ["/home/dev", "/", ""] { XCTAssertNil(second(nothing), nothing) }
+        XCTAssertNil(second("/home/dev/w", remote: "https://github.com/acme/w.git", git: true), "Repo says it")
+        XCTAssertEqual(second("/home/dev/other", remote: "https://github.com/acme/w.git", git: true), "~/other")
+        XCTAssertNil(second("/home/dev/w", git: true), "it is the row Repo")
+    }
+
+    /// A row that is not certain does not show.
+    func testTheCommandOnTheServer() {
+        let read = { SSHLoginCheck.remoteCommand($0, user: "deploy") }
+        for (line, command) in [
+            ("ssh web-01 uptime", "uptime"), ("/usr/bin/ssh deploy@web-01 systemctl restart nginx", "systemctl restart nginx"),
+            ("ssh -At -p 2222 -o BatchMode=yes -oUser=deploy -i /k -- deploy@web-01 ls -la", "ls -la"), ("ssh web-01 -- ls -l", "ls -l"),
+            ("ssh web-01 -v -p 22 ls", "ls"), ("ssh -p2222 -vl deploy ssh://deploy@web-01:22 git-receive-pack 'a b'", "git-receive-pack 'a b'"),
+            ("ssh web-01 a  b", "a  b"), ("ssh web-01 a\nb", "a\nb"), ("ssh web-01 sh -c 'ssh -N x'", "sh -c 'ssh -N x'"),
+        ] { XCTAssertEqual(read(line), command, line) }
+        for line in [
+            "ssh web-01", "ssh web-01 ", "ssh", "", "ssh -p", "bash -c ssh web-01 ls", "git push",
+            // They change what runs, or run nothing.
+            "ssh -N web-01 x", "ssh -s web-01 sftp", "ssh web-01 -s sftp", "ssh -W a:1 web-01 x", "ssh -O exit web-01 x", "ssh -G web-01 x", "ssh -tN web-01 x",
+            // The end of a value cannot be seen.
+            "ssh -o ProxyCommand=ssh -p 2 jump web-01 ls", "ssh -o proxycommand=x web-01 ls", "ssh -oRemoteCommand=x web-01 ls", "ssh -o User root web-01 ls", "ssh -o SetEnv=A=b c web-01 ls",
+            // Not the signed login, an unknown option, and a host that is none.
+            "ssh root@web-01 ls", "ssh -l root web-01 ls", "ssh -Z web-01 ls", "ssh - web-01 ls", "ssh a;b ls", "ssh -- web-01 -x", "ssh  web-01 ls",
+            "ssh web-01 " + String(repeating: "a", count: 4100),
+        ] { XCTAssertNil(read(line), line) }
+    }
+
+    func testTheCommandOnTheCard() {
+        let v = checks.login(pins: [fp: "server"]) { $0.caller?.cmdline = "ssh root@server true # fine\nrm -rf /srv" }
+        let m = card(v)
+        XCTAssertEqual(m.claims.map(\.label), ["Command", "Agent"])
+        XCTAssertEqual(m.claims[0].value.text, "true # fine ↵ rm -rf /srv", "a second line is a second command")
+        XCTAssertTrue(m.claims[0].mono)
+        XCTAssertEqual(m.level, .routine)
+        XCTAssertEqual(ClaimGroup.spoken(m.claims[0], isOpen: false), "Reported: Command, true # fine ↵ rm -rf /srv")
+        XCTAssertEqual(card(v) { $0.choices.showDetails = true }.claims.map(\.label), ["Command", "Agent", "Steps", "ssh command"])
+        // A long command is whole in the model, and the order is the same with a host that differs.
+        let long = "echo " + String(repeating: "word ", count: 500) + "END"
+        let other = card(checks.login { $0.caller?.cmdline = "ssh other \(long)" })
+        XCTAssertEqual(other.claims.map(\.label), ["Command", "Agent", "Host"])
+        XCTAssertTrue(other.claims[0].value.text.hasSuffix(" END"))
+        XCTAssertTrue(other.controls.contains(.fold(.claim("Command"))))
+        // Both devices show the same rows in the same order.
+        for v in Self.reviews(checks) { XCTAssertEqual(card(v).claims, card(v, .ready, .mac).claims) }
     }
 
     /// With details off there is no technical name. With them, every program shows.
     func testTheStepsAreDetails() {
         let chain = (1...20).map { "program-\($0)" }
         let v = checks.login(pins: [fp: "server"]) { $0.caller?.chain = chain }
-        XCTAssertEqual(card(v).claims.map(\.label), ["Started by"])
+        XCTAssertEqual(card(v).claims.map(\.label), ["Program"])
         XCTAssertTrue(card(v).hasDetails)
         let open = card(v) { $0.choices.showDetails = true }
-        XCTAssertEqual(open.claims.map(\.label), ["Started by", "Steps", "Command"])
-        XCTAssertEqual(open.claims[1].origin?.programs.map(\.text), chain.reversed())
-        let none = card(checks.login(pins: [fp: "server"]) { $0.caller = nil }) { $0.choices.showDetails = true }
-        XCTAssertEqual(none.claims.map(\.value.text), ["Not known"])
+        XCTAssertEqual(open.claims.map(\.label), ["Program", "Steps", "ssh command"])
+        XCTAssertEqual(open.claims[1].steps?.programs.map(\.text), chain.reversed())
+        XCTAssertEqual(card(checks.login(pins: [fp: "server"]) { $0.caller = nil }) { $0.choices.showDetails = true }.claims, [])
         // A relay cannot fill the card with programs.
         XCTAssertEqual(checks.login { $0.caller?.chain = Array(repeating: "x", count: 100_000) }.claims.programs.count, RelayClaims.maxPrograms)
     }
@@ -417,7 +460,6 @@ final class CardModelTests: XCTestCase {
         func review(_ objects: String?) -> Review { checks.git(payload) { $0.objects = objects } }
         let good = card(review(tree.base64EncodedString()))
         XCTAssertEqual(good.files?.map(\.spoken), ["Added, executable, run.sh"])
-        XCTAssertEqual(good.gitLine, "Checked against the hash that you sign. The agent chose the text and the author name.")
         XCTAssertEqual(good.checked.map(\.value.whole), ["Ada <a@x>", "First commit"])
         XCTAssertEqual(good.checkedTitle, "What you sign")
         XCTAssertEqual(good.level, .routine)
@@ -427,11 +469,11 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(open.checked.last?.value.whole, Data(SHA512.hash(data: payload)).hex)
 
         // No list: the card says so, and nothing of the objects shows.
-        for (objects, why, level) in [(nil, "the git helper on build-vm sent none", RiskLevel.routine), (Data("too many".utf8), "too many changes", .routine),
-                                      (tree + tree, "the list does not match the commit", .notice), (tree.dropLast() + [9], "the list does not match the commit", .notice)] {
+        for (objects, why, level) in [(nil, "Not shown", RiskLevel.routine), (Data("too many".utf8), "Not shown: too many changes", .routine),
+                                      (tree + tree, "Not shown", .notice), (tree.dropLast() + [9], "Not shown", .notice)] {
             let m = card(review(objects?.base64EncodedString()))
             XCTAssertNil(m.files, why)
-            XCTAssertEqual(m.gitLine, "The agent chose this text and the author name. Agent Sign cannot show which files changed: \(why).")
+            XCTAssertEqual(m.checked.first, .init("Changes", why))
             XCTAssertEqual(m.level, level)
             XCTAssertEqual(m.notices.map(\.fact), level == .notice ? ["The file list does not match this commit"] : [])
             XCTAssertFalse(Self.strings(m, skip: []).contains { $0.contains("run.sh") })
@@ -450,7 +492,7 @@ final class CardModelTests: XCTestCase {
         XCTAssertEqual(card(checks.git(checks.commit()), .approved) { $0.signedID = id }.footer.result?.words.sentence, "The commit is signed.\nCommit ababababab")
     }
 
-    /// The memory of the pin decides between a gray row and a notice.
+    /// The memory of the pin decides between a row in the details and a notice.
     func testHostCheck() {
         func review(_ info: PinInfo?) -> Review {
             let r = core.request(key: "login", data: core.userAuth(session: checks.session), publicKey: core.loginBlob, binds: [core.bind(session: checks.session)])
@@ -461,7 +503,8 @@ final class CardModelTests: XCTestCase {
         for info in [nil, PinInfo(), PinInfo(namedHostKey: false)] {
             let m = card(review(info))
             XCTAssertEqual(m.level, .routine)
-            XCTAssertEqual(m.checked.last?.label, "Host check")
+            XCTAssertFalse(m.checked.contains { $0.label == "Host check" })
+            XCTAssertTrue(card(review(info)) { $0.choices.showDetails = true }.checked.contains { $0.label == "Host check" })
         }
         let changed = card(review(PinInfo(trusted: Date(timeIntervalSince1970: 0), namedHostKey: true)))
         XCTAssertEqual(changed.notices.map(\.fact), ["This login does not name the host key"])
@@ -476,8 +519,7 @@ final class CardModelTests: XCTestCase {
 
     func testGitRowsAndNotices() {
         let m = card(checks.git(checks.commit(extra: "mergetag x\nodd y\nodd z\n")))
-        XCTAssertEqual(m.checked.map(\.label), ["Author"])
-        XCTAssertEqual(m.gitLine, "The agent chose this text and the author name. Agent Sign cannot show which files changed: the git helper on build-vm sent none.")
+        XCTAssertEqual(m.checked.map(\.label), ["Changes", "Author"])
         XCTAssertEqual(m.notices.map(\.fact), ["Unusual commit field: mergetag", "Unusual commit field: odd, 2 times"])
         XCTAssertEqual(m.footer.buttons.map(\.look), [.neutral, .primary])
         let many = card(checks.git(checks.commit(extra: (1...9).map { "x\($0) y\n" }.joined())))
@@ -500,7 +542,7 @@ final class CardModelTests: XCTestCase {
         XCTAssertNil(early.reason)
         XCTAssertTrue(early.hasDetails)
         XCTAssertEqual(early.footer.keys, "Click the card to use Return or Esc.")
-        XCTAssertEqual(early.claims.map(\.label), ["Started by"])
+        XCTAssertEqual(early.claims.map(\.label), ["Agent"])
         XCTAssertNil(card(checks.git(Data("hi".utf8))).act)
         // The content that was on the screen stays, with the reason over it.
         let changed = card(checks.login(), .changed) { $0.choices.showDetails = true }

@@ -82,8 +82,8 @@ public extension CardText {
                 if let from = r.from { lines.append("  \(from.label): \(from.value.whole)") }
                 if !r.checked.isEmpty { lines.append("  \(r.checkedTitle)") }
                 lines += r.checked.map { "    \($0.label): \($0.value.whole)" }
-                if !r.claims.isEmpty { lines.append("  \(claimsTitle). \(claimsLine(r.relay))") }
-                lines += r.claims.filter { $0.label != Origin.steps }.map { "    \($0.label): \($0.value.text)" }
+                if !r.claims.isEmpty { lines.append("  \(claimsTitle)") }
+                lines += r.claims.map { "    \($0.label): \($0.text)" }
             }
             return lines.joined(separator: "\n") + "\n"
         }.joined(separator: "\n")

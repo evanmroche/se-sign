@@ -66,7 +66,7 @@ private struct EntryRow: View {
                     let row = checked[i]
                     OpenFact(row.label, row.value.whole, second: row.second, mono: row.mono, copies: row.mono)
                 }
-                OpenClaims(relay: r.relay, rows: r.claims)
+                OpenClaims(rows: r.claims)
             }
             .contextMenu { Button("Copy details") { DeskPasteboard.copy(details) } }
         } else {

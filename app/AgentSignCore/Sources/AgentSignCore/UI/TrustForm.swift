@@ -111,7 +111,7 @@ public struct TrustForm: View {
             // With a name from known_hosts, the sentence stands under the title.
             if key.knownAs.isEmpty { NameText(Texts.effect).textRole(.note) }
         } else if let host = key.claimed {
-            ClaimGroup([.init("Host", host)], relay: key.relay).padding(.top, Theme.Space.s)
+            ClaimGroup([.init("Host", host)]).padding(.top, Theme.Space.s)
         }
     }
 
