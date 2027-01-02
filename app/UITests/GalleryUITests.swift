@@ -206,30 +206,58 @@ final class GalleryUITests: XCTestCase {
 
     /// Scrolls the texts that the end of the screen cuts into view, and looks at the contrast there. Empty: they are good.
     /// What is not clear is a fault: a text that does not come into view, and each finding there, with any name or with none.
-    /// Two kinds do not count, and only when they have an element that is clear of the cut texts: one with its top under y 130,
-    /// and one that an exception fits.
+    /// An exception holds only for an element that is clear of the texts.
     private func inView(_ cut: [Finding], _ app: XCUIApplication, _ state: SampleState, _ name: String) -> [String] {
-        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        guard let up = scroll(app, by: -200, to: cut, state, name, fits: { $0.minY > $1.height / 4 && $0.maxY < $1.maxY - 60 }) else {
+            return cut.map { "\($0.line), and no audit saw it in view" }
+        }
+        // The bar of iOS ends near y 130. What this scroll put under it gets another look in its place, after a scroll back.
+        let isUnderTheBar = { (f: Finding) in !f.isExcused && !Self.touches(f, up.places) && (f.element?.frame.minY ?? 130) < 130 }
+        let under = up.found.filter(isUnderTheBar)
+        var bad = up.found.filter { !isUnderTheBar($0) && (!$0.isExcused || Self.touches($0, up.places)) }.map { "\($0.line), in view" }
+        if bad.isEmpty { for (f, place) in zip(cut, up.places) { print("audit, good in view at \(place): \(f.line)") } }
+        if under.isEmpty { return bad }
+
+        guard let back = scroll(app, by: 200, to: under, state, name, fits: { $0.minY >= 130 && $0.maxY <= $1.maxY }) else {
+            return bad + under.map { "\($0.line), under the bar, and no audit saw it in its place" }
+        }
+        // The end of the screen cuts the first texts again. They had their look.
+        let again = back.found.filter { f in
+            let isDone = f.isExcused || Self.isCut(f, back.screen) && cut.contains { Self.isSame($0, f.element) }
+            return !isDone || Self.touches(f, back.places)
+        }
+        if again.isEmpty { for (f, place) in zip(under, back.places) { print("audit, good in its place at \(place): \(f.line)") } }
+        bad += again.map { "\($0.line), after the scroll back" }
+        return bad
+    }
+
+    /// Moves the page, and looks at its contrast. Nil: one of the texts is not at a place that fits, or no audit ended.
+    private func scroll(_ app: XCUIApplication, by points: CGFloat, to texts: [Finding], _ state: SampleState, _ name: String,
+                        fits: (CGRect, CGRect) -> Bool) -> (screen: Screen, places: [CGRect], found: [Finding])? {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: points < 0 ? 0.7 : 0.4))
         // The finger stops before it goes up, so the page does not roll on.
-        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -200)), withVelocity: .slow, thenHoldForDuration: 0.3)
-        guard let screen = try? Screen(app) else { return cut.map { "\($0.line), and nothing shows it in view" } }
-        var texts: [CGRect] = []
-        for f in cut {
-            let same = screen.elements.filter { $0.label == f.element?.label && $0.elementType == f.element?.elementType }
-            guard same.count == 1, let now = same.first?.frame, now.minY > screen.frame.height / 4, now.maxY < screen.frame.maxY - 60 else {
-                return cut.map { "\($0.line), and it does not come into view" }
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        guard let screen = try? Screen(app) else { return nil }
+        var places: [CGRect] = []
+        for f in texts {
+            let same = screen.elements.filter { Self.isSame(f, $0) }
+            guard same.count == 1, let place = same.first?.frame, fits(place, screen.frame) else {
+                print("audit, after a scroll by \(points), at \(same.map(\.frame)): \(f.line)")
+                return nil
             }
-            texts.append(now)
+            places.append(place)
         }
-        guard let found = findings(app, screen, state, name, .contrast) else { return cut.map { "\($0.line), and no audit of it in view ended" } }
-        // This scroll can put texts under the bar of iOS, which ends near y 130. The audits before it looked at them in their
-        // place. Nothing here checks that the scroll moved them. An exception holds here only for a text clear of the cut ones.
-        let bad = found.filter { f in
-            guard let e = f.element, !e.frame.isEmpty, !texts.contains(where: e.frame.intersects) else { return true }
-            return !f.isExcused && e.frame.minY >= 130
-        }
-        if bad.isEmpty { for (f, now) in zip(cut, texts) { print("audit, good in view at \(now): \(f.line)") } }
-        return bad.map { "\($0.line), in view" }
+        return findings(app, screen, state, name, .contrast).map { (screen, places, $0) }
+    }
+
+    private static func isSame(_ f: Finding, _ e: XCUIElementAttributes?) -> Bool {
+        f.element != nil && f.element?.label == e?.label && f.element?.elementType == e?.elementType
+    }
+
+    /// Also true when it is not clear: the finding names no element, or one with no place.
+    private static func touches(_ f: Finding, _ places: [CGRect]) -> Bool {
+        guard let e = f.element, !e.frame.isEmpty else { return true }
+        return places.contains(where: e.frame.intersects)
     }
 
     /// Two audits of the contrast can name another element for the same fault. So with sameElement false, a fault counts when
@@ -248,8 +276,8 @@ final class GalleryUITests: XCTestCase {
     /// Screens with no picture, or whose audit never ended. A few can happen on a busy machine.
     private var slow: [String] = []
 
-    /// isExcused: an exception fits it, so it is only printed. In view after the scroll, it is a fault all the same when it has
-    /// no element or touches a cut text.
+    /// isExcused: an exception fits it, so it is only printed. After a scroll, it is a fault all the same when it has no
+    /// element or touches a text that the scroll is for.
     private typealias Finding = (key: String, line: String, element: XCUIElementAttributes?, isExcused: Bool)
 
     private func faults(_ app: XCUIApplication, _ screen: Screen, _ state: SampleState, _ name: String, _ checks: XCUIAccessibilityAuditType) -> [Finding]? {

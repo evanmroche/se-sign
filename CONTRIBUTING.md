@@ -5,7 +5,6 @@ Report a security problem in private: see [SECURITY.md](SECURITY.md).
 
 ## Before you write code
 
-- For a larger change, open an issue first.
 - Read [docs/design.md](docs/design.md). It is the contract between the relay and the devices. When
   you change what goes over the wire, change that file in the same pull request.
 - Keep the release before in mind. An update must not need a new pairing, and a new relay must accept
