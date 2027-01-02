@@ -26,7 +26,9 @@ if [ -t 0 ]; then echo "a terminal"; read -r line; echo "typed <$line>"; else ec
 if [ -e "$T/wait" ]; then
   [ ! -e "$T/own-trap" ] || trap 'echo stopped; exit 9' INT
   touch "$T/waits"
-  while :; do sleep 0.05; done
+  while [ -e "$T/own-trap" ]; do sleep 0.05; done
+  # The signal must end this process itself. A bash with no trap can miss a SIGINT that comes as its "sleep" ends.
+  exec sleep 60
 fi
 exit "$(cat "$T/code")"
 RELAY
@@ -233,7 +235,7 @@ test_no_folder() {
   clean
 }
 test_stop_in_the_download() {
-  tool curl 'touch "$T/waits"; while :; do sleep 0.05; done'
+  tool curl 'touch "$T/waits"; exec sleep 60' # see the relay above
   start
   until_there "$T/waits"
   [ -n "$(ls -A "$T/tmp")" ] || fail "no temporary folder"
