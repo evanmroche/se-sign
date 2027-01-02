@@ -46,7 +46,7 @@ CI does not test the same files again, and it leaves out tests that a change can
 - The job `changes` always checks the guides (`.github/scripts/guides_test.sh`) and the keys that sign updates.
 
 A draft does not run the macOS jobs: `macos`, `apps`, `ui-build`, and `ui`. GitHub runs only five of them at a time, and a
-full run has eight. The job `check` of a draft is red when one of them still has to run, so a draft is never the proof for a
+full run has six. The job `check` of a draft is red when one of them still has to run, so a draft is never the proof for a
 landing. Look at the other jobs. `gh pr ready <number>` starts the full run.
 
 `.github/scripts/preflight.sh` runs the jobs that your change can break on your own machines, also before you commit. It takes

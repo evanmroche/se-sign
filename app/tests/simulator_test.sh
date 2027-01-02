@@ -89,5 +89,5 @@ grep -q '^root=.*:-/private/var/tmp}' "$here/ui/simulator.sh" || fail "the folde
 # The names: each one time, in order, and none of those that the tests need.
 names | LC_ALL=C sort -uc || fail "the list is not sorted, or has a name twice"
 if names | grep -vE '^com\.apple\.[A-Za-z0-9._-]+$'; then fail "a wrong name"; fi
-if names | grep -E '^com\.apple\.(apsd|usernotificationsd|gamed|assistantd|sharingd|donotdisturbd|sleepd|nano.*)$'; then fail "a service that must stay on"; fi
+if names | grep -E '^com\.apple\.(usernotificationsd|gamed|assistantd|sharingd|donotdisturbd|sleepd|nano.*)$'; then fail "a service that must stay on"; fi
 echo "PASS"

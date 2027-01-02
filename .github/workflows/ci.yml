@@ -1,7 +1,7 @@
 # Every check of this repo. It runs for each pull request, for each push to main, and for the branches of a
 # release. Files that a run tested do not run again on the way to main: see "landed". A job of a pull request or a landing
 # does not run when it passed before with the same files, on main or in an earlier pull request run: see "changes".
-# A draft does not run the macOS jobs. GitHub runs only five of them at a time, and a full run has eight.
+# A draft does not run the macOS jobs. GitHub runs only five of them at a time, and a full run has six.
 # The last job, "check", passes only when every other job passes: make that one the required check.
 # It has no secrets, and it publishes nothing. No cache is shared between runs.
 name: ci
@@ -354,7 +354,7 @@ jobs:
         run: e2e/onboarding.sh
 
   # GitHub runs 5 macOS jobs at a time, and all other runs of the account count too. So the work is in jobs of about
-  # the same length, the app for the UI tests has one build, and the long parts of "ui" come first.
+  # the same length, and the app for the UI tests has one build.
   macos:
     needs: [landed, changes]
     if: ${{ !cancelled() && needs.landed.outputs.tested != 'true' && needs.changes.outputs.macos != 'same' && !github.event.pull_request.draft }}
@@ -474,8 +474,8 @@ jobs:
           retention-days: 7 # for a new run of failed jobs
 
   ui:
-    # The iPhone screens in the simulator: the buttons, and Apple's accessibility audit. In parts,
-    # because each screen takes a few seconds. A new group of screens needs a place in one of them.
+    # The iPhone screens in the simulator: the buttons, and Apple's accessibility audit. In parts, because each screen takes
+    # a few seconds. A new group of screens needs a place in one of them. Each Mac runs two parts, on two simulators.
     needs: ui-build
     # Without this line, GitHub skips the job when "landed" did not run.
     if: ${{ !cancelled() && needs.ui-build.result == 'success' }}
@@ -485,15 +485,12 @@ jobs:
       fail-fast: false
       matrix:
         screens:
-          # Each part needs some minutes besides its tests. The first three have more tests and get a Mac at once. The last
-          # two have fewer, because they wait for the Macs of "macos" and "apps".
-          # "rest": also the tests that choose their screens themselves: the room of the cards, and the notifications.
+          # <part>-with-<part>, see app/ui/parts.sh. Keep the parts about the same length. With "macos" and "apps", these
+          # three jobs need 5 Macs, so no job waits for a Mac of its own run.
           # "motion." has recordings and no still screens, so it cannot be a part of its own.
-          - "rest,motion.,icons."
-          - "card.,demo.,install.,selftest."
-          - "phase.,banner.,refused.,setup.,pair."
-          - "home.,sheet.,fit."
-          - "detail.,stress."
+          - "rest,motion.,icons.,setup.,pair.-with-rooms,banner."
+          - "card.-with-detail."
+          - "home.,demo.,install.,refused.-with-sheet.,phase.,stress.,fit.,selftest."
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -508,25 +505,16 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/products"
           tar -xzf "$RUNNER_TEMP/ui-products.tgz" -C "$RUNNER_TEMP/products"
-      - name: Start a simulator without the services that the tests do not need
-        run: app/ui/simulator.sh agent-sign-ui
       - name: UI tests
         env:
-          AGENT_SIGN_SIMULATOR: agent-sign-ui
-          AGENT_SIGN_UI_RESULT: ${{ runner.temp }}/ui.xcresult
           SCREENS: ${{ matrix.screens }}
-        run: |
-          export GALLERY_ONLY=${SCREENS#rest,}
-          tests=() # every test, so a new test class runs in "rest"
-          [ "$GALLERY_ONLY" != "$SCREENS" ] || tests=(-only-testing:AgentSignUITests/GalleryUITests/testEverySample)
-          # build.sh names each failed check on stderr, which "tail" does not cut.
-          app/build.sh ui-test "$RUNNER_TEMP/products" ${tests[@]+"${tests[@]}"} | tail -n 200
+        run: app/ui/parts.sh "$RUNNER_TEMP/products" "$RUNNER_TEMP/ui" "${SCREENS%-with-*}" "${SCREENS#*-with-}"
       - name: Keep the pictures of a failed run
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-pictures-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/ui.xcresult
+          path: ${{ runner.temp }}/ui
           retention-days: 7
 
   check:

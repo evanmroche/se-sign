@@ -301,14 +301,23 @@ if command -v jq >/dev/null; then
 fi
 
 # Every group of iPhone screens has a place in one part of the job "ui".
+# $each: one line for each part. Two parts share a Mac.
+each=$(sed -n '/^        screens:/,/^    steps:/p' "$here/../workflows/ci.yml" | sed -nE 's/^ +- "(.*)"$/\1/p' |
+  awk '{gsub("-with-", "\n"); print}')
+words=$(tr , '\n' <<<"$each")
 missing=""
-parts=$(sed -n '/^        screens:/,/^    steps:/p' "$here/../workflows/ci.yml")
 while IFS= read -r group; do
-  [[ "$parts" == *"$group"* ]] || missing="$missing $group"
+  grep -qxF "$group" <<<"$words" || missing="$missing $group"
 done < <(sed -nE 's/^ +([a-z]+\.)[a-z0-9.]+ (iphone|both) .*/\1/p' "$here/../../app/AgentSignCore/Sources/AgentSignCore/Samples/SampleState.swift" | sort -u)
 want 0 "" "the job ui has every group of screens, without:$missing" [ -z "$missing" ]
+twice=$(sort <<<"$words" | uniq -d | tr '\n' ' ')
+want 0 "" "no screens run in two parts of the job ui: $twice" [ -z "$twice" ]
+# app/ui/parts.sh runs the tests besides the walk through the screens only for these two.
+for tests in rest rooms; do
+  want 0 "" "one part of the job ui has the tests \"$tests\"" [ "$(grep -c "^$tests," <<<"$each")" = 1 ]
+done
 # The states of "motion." are recordings, and a part with no still screen fails.
-want 1 "" "no part of the job ui has only recordings" grep -E '^ +- "(rest,)?motion\."$' <<<"$parts"
+want 1 "" "no part of the job ui has only recordings" grep -xE '((rest|rooms),)?motion\.' <<<"$each"
 
 # CONTRIBUTING.md waits for the job "check" on these branches, and they have no pull request.
 want 0 "" "a push of a release branch starts the CI" \
