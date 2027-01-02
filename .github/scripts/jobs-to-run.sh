@@ -128,7 +128,7 @@ github=$(git rev-parse --verify -q HEAD:.github) || answer
 github="$github $(git rev-parse --verify -q 'HEAD^2:.github' || true)"
 # A run from before the newest release had the version before it.
 release=$(git log -1 --no-show-signature --format=%ct --grep='^Agent Sign release: ' HEAD) || answer
-# How many parts each job has in ci.yml, as {"fuzz": 5, "ui": 5}. The run has the same file.
+# How many parts each job has in ci.yml, as {"fuzz": 5, "ui": 3}. The run has the same file.
 parts=$(awk '/^  [a-z0-9-]+:$/ {job = $1; sub(":", "", job); list = 0}
   /^    env:|^    steps:/ {list = 0}
   /^        part: \[.*\]$/ {print job, gsub(",", "") + 1}

@@ -231,23 +231,29 @@ final class GalleryUITests: XCTestCase {
         return bad
     }
 
-    /// Moves the page, and looks at its contrast. Nil: one of the texts is not at a place that fits, or no audit ended.
+    /// Moves the page until each of the texts is at a place that fits, and looks at its contrast there. Nil: one of them does
+    /// not get there, or no audit ended.
     private func scroll(_ app: XCUIApplication, by points: CGFloat, to texts: [Finding], _ state: SampleState, _ name: String,
                         fits: (CGRect, CGRect) -> Bool) -> (screen: Screen, places: [CGRect], found: [Finding])? {
-        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: points < 0 ? 0.7 : 0.4))
-        // The finger stops before it goes up, so the page does not roll on.
-        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow, thenHoldForDuration: 0.3)
-        guard let screen = try? Screen(app) else { return nil }
-        var places: [CGRect] = []
-        for f in texts {
-            let same = screen.elements.filter { Self.isSame(f, $0) }
-            guard same.count == 1, let place = same.first?.frame, fits(place, screen.frame) else {
-                print("audit, after a scroll by \(points), at \(same.map(\.frame)): \(f.line)")
+        // The audit of the text sizes can move the page after the finding, so nobody knows how far the way is.
+        for _ in 0..<3 {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: points < 0 ? 0.7 : 0.4))
+            // The finger stops before it goes up, so the page does not roll on.
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            guard let screen = try? Screen(app) else { return nil }
+            let same = texts.map { f in screen.elements.filter { Self.isSame(f, $0) }.map(\.frame) }
+            // Two texts with one name: it is not clear which one the finding means.
+            if same.contains(where: { $0.count > 1 }) {
+                print("audit, two texts of \(name) with one name, at \(same)")
                 return nil
             }
-            places.append(place)
+            let places = same.compactMap(\.first)
+            if places.count == texts.count, places.allSatisfy({ fits($0, screen.frame) }) {
+                return findings(app, screen, state, name, .contrast).map { (screen, places, $0) }
+            }
+            print("audit, after a scroll by \(points) of \(name), at \(same)")
         }
-        return findings(app, screen, state, name, .contrast).map { (screen, places, $0) }
+        return nil
     }
 
     private static func isSame(_ f: Finding, _ e: XCUIElementAttributes?) -> Bool {
